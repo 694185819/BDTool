@@ -27,8 +27,15 @@
         <!-- Toolbar -->
         <Border Grid.Row="0" Background="#F5F5F5" BorderBrush="#DCDCDC" BorderThickness="0,0,0,1" Padding="8,6">
             <DockPanel LastChildFill="True">
-                <Button x:Name="BtnOpen" DockPanel.Dock="Left"
-                        Padding="14,5" Click="BtnOpen_Click"/>
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="BtnOpen" Padding="14,5" Click="BtnOpen_Click"/>
+                    <Button x:Name="BtnChapters" Padding="12,5" Margin="8,0,0,0"
+                            Click="BtnChapters_Click" IsEnabled="False"/>
+                    <Button x:Name="BtnSupShift" Padding="12,5" Margin="6,0,0,0"
+                            Click="BtnSupShift_Click"/>
+                    <Button x:Name="BtnBranchWizard" Padding="12,5" Margin="6,0,0,0"
+                            Click="BtnBranchWizard_Click" Visibility="Collapsed"/>
+                </StackPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"
                             Margin="12,0,4,0">
                     <TextBlock x:Name="TxtLangLabel" VerticalAlignment="Center" Margin="0,0,6,0"
@@ -37,7 +44,7 @@
                               SelectionChanged="CmbLang_SelectionChanged"/>
                 </StackPanel>
                 <TextBlock x:Name="TxtHint" DockPanel.Dock="Right" Margin="12,0,4,0" VerticalAlignment="Center"
-                           Foreground="#888" FontSize="12" MaxWidth="560"
+                           Foreground="#888" FontSize="12" MaxWidth="320"
                            TextTrimming="CharacterEllipsis"/>
                 <TextBlock x:Name="TxtPath" Margin="12,0,0,0" VerticalAlignment="Center"
                            Foreground="#555" TextTrimming="CharacterEllipsis"/>
@@ -98,23 +105,30 @@
 
                         <Border Grid.Row="0" Background="#F0F0F0" Padding="6,4">
                             <DockPanel LastChildFill="True">
-                                <TextBlock x:Name="TxtNewTrackCaption" DockPanel.Dock="Left" FontWeight="SemiBold"
-                                           VerticalAlignment="Center" Margin="2,0,10,0"/>
-                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                    <Button x:Name="BtnAddSub" Padding="10,3" Margin="4,0,0,0" Click="BtnAddSub_Click"/>
-                                    <Button x:Name="BtnAddAudio" Padding="10,3" Margin="4,0,0,0" Click="BtnAddAudio_Click"/>
-                                    <Button x:Name="BtnConvert" Padding="10,3" Margin="4,0,0,0" Click="BtnConvert_Click"/>
-                                    <Button x:Name="BtnReplace" Padding="10,3" Margin="12,0,0,0" Click="BtnReplace_Click" FontWeight="SemiBold"/>
-                                    <Button x:Name="BtnRemove" Padding="10,3" Margin="4,0,0,0" Click="BtnRemove_Click"/>
-                                    <Button x:Name="BtnValidate" Padding="10,3" Margin="4,0,0,0" Click="BtnValidate_Click"/>
-                                    <CheckBox x:Name="ChkDual3D" Padding="2,0,0,0"
-                                              Margin="12,0,0,0" VerticalAlignment="Center"
-                                              Visibility="Collapsed"/>
-                                    <Button x:Name="BtnBuild" Padding="14,4" Margin="12,0,0,0"
-                                            Click="BtnBuild_Click" FontWeight="Bold" MinWidth="110"/>
+                                <StackPanel DockPanel.Dock="Left" VerticalAlignment="Center">
+                                    <TextBlock x:Name="TxtNewTrackCaption" FontWeight="SemiBold" Margin="2,0,10,0"/>
+                                    <TextBlock x:Name="TxtNewCount" Foreground="#666" Margin="2,0,0,0"/>
                                 </StackPanel>
-                                <TextBlock x:Name="TxtNewCount" Foreground="#666"
-                                           VerticalAlignment="Center" Margin="10,0,0,0"/>
+                                <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                        <Button x:Name="BtnAddSub" Padding="10,3" Margin="4,0,0,0" Click="BtnAddSub_Click"/>
+                                        <Button x:Name="BtnAddAudio" Padding="10,3" Margin="4,0,0,0" Click="BtnAddAudio_Click"/>
+                                        <Button x:Name="BtnAddPair" Padding="10,3" Margin="4,0,0,0" Click="BtnAddPair_Click"/>
+                                        <Button x:Name="BtnConvert" Padding="10,3" Margin="4,0,0,0" Click="BtnConvert_Click"/>
+                                        <Button x:Name="BtnReplace" Padding="10,3" Margin="12,0,0,0" Click="BtnReplace_Click" FontWeight="SemiBold"/>
+                                        <Button x:Name="BtnRemove" Padding="10,3" Margin="4,0,0,0" Click="BtnRemove_Click"/>
+                                        <Button x:Name="BtnValidate" Padding="10,3" Margin="4,0,0,0" Click="BtnValidate_Click"/>
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,4,0,0">
+                                        <Button x:Name="BtnMakeAc3" Padding="10,3" Margin="4,0,0,0" Click="BtnMakeAc3_Click"/>
+                                        <Button x:Name="BtnPickAc3" Padding="10,3" Margin="4,0,0,0" Click="BtnPickAc3_Click"/>
+                                        <CheckBox x:Name="ChkDual3D" Padding="2,0,0,0"
+                                                  Margin="12,0,0,0" VerticalAlignment="Center"
+                                                  Visibility="Collapsed"/>
+                                        <Button x:Name="BtnBuild" Padding="14,4" Margin="12,0,0,0"
+                                                Click="BtnBuild_Click" FontWeight="Bold" MinWidth="110"/>
+                                    </StackPanel>
+                                </StackPanel>
                             </DockPanel>
                         </Border>
 
@@ -141,6 +155,7 @@
                                 <DataGridTextColumn Binding="{Binding FrameRateText}" Width="70" IsReadOnly="True"/>
                                 <DataGridTextColumn Binding="{Binding DurationText}" Width="100" IsReadOnly="True"/>
                                 <DataGridTextColumn Binding="{Binding SizeText}" Width="80" IsReadOnly="True"/>
+                                <DataGridTextColumn Binding="{Binding Ac3Display}" Width="150" IsReadOnly="True"/>
                                 <DataGridTextColumn Binding="{Binding LanguageDisplay, Converter={StaticResource EngineText}}" Width="*" IsReadOnly="True"/>
                             </DataGrid.Columns>
                         </DataGrid>

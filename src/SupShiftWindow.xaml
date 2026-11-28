@@ -1,0 +1,51 @@
+<Window x:Class="BDTool.SupShiftWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Subtitle Shift"
+        Height="520" Width="760"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        FontFamily="Microsoft YaHei UI" FontSize="13">
+    <Grid Margin="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <DockPanel Grid.Row="0" Margin="0,0,0,6">
+            <TextBlock x:Name="LblSource" DockPanel.Dock="Left" VerticalAlignment="Center" Width="96"/>
+            <Button x:Name="BtnBrowseSrc" DockPanel.Dock="Right" Padding="10,3" Margin="6,0,0,0"
+                    Click="BtnBrowseSrc_Click"/>
+            <TextBox x:Name="TxtSource" VerticalContentAlignment="Center"/>
+        </DockPanel>
+
+        <DockPanel Grid.Row="1" Margin="0,0,0,6">
+            <TextBlock x:Name="LblOutput" DockPanel.Dock="Left" VerticalAlignment="Center" Width="96"/>
+            <Button x:Name="BtnBrowseOut" DockPanel.Dock="Right" Padding="10,3" Margin="6,0,0,0"
+                    Click="BtnBrowseOut_Click"/>
+            <TextBox x:Name="TxtOutput" VerticalContentAlignment="Center"/>
+        </DockPanel>
+
+        <DockPanel Grid.Row="2" Margin="0,0,0,6">
+            <TextBlock x:Name="LblOffset" DockPanel.Dock="Left" VerticalAlignment="Center" Width="96"/>
+            <TextBox x:Name="TxtOffset" Width="140" HorizontalAlignment="Left" VerticalContentAlignment="Center"/>
+        </DockPanel>
+
+        <TextBlock x:Name="TxtHint" Grid.Row="3" Foreground="#888" FontSize="12" TextWrapping="Wrap"
+                   Margin="0,0,0,6"/>
+
+        <StackPanel Grid.Row="4" Orientation="Horizontal" Margin="0,2,0,6">
+            <Button x:Name="BtnRun" Padding="16,4" FontWeight="Bold" Click="BtnRun_Click"/>
+            <Button x:Name="BtnClose" Padding="16,4" Margin="8,0,0,0" Click="BtnClose_Click" IsCancel="True"/>
+            <ProgressBar x:Name="Bar" Width="220" Height="16" Margin="16,0,0,0" VerticalAlignment="Center"
+                         Minimum="0" Maximum="100" IsIndeterminate="False"/>
+        </StackPanel>
+
+        <TextBox x:Name="Log" Grid.Row="5" IsReadOnly="True" AcceptsReturn="True"
+                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                 FontFamily="Consolas" FontSize="12"/>
+    </Grid>
+</Window>

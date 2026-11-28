@@ -109,6 +109,12 @@ public partial class MainWindow : Window
 
         BtnOpen.Content = L.T("main.open");
         BtnOpen.ToolTip = L.T("main.openTip");
+        BtnChapters.Content = L.T("main.chapters");
+        BtnChapters.ToolTip = L.T("main.chaptersTip");
+        BtnSupShift.Content = L.T("main.supShift");
+        BtnSupShift.ToolTip = L.T("main.supShiftTip");
+        BtnBranchWizard.Content = L.T("main.branchWizard");
+        BtnBranchWizard.ToolTip = L.T("main.branchWizardTip");
         TxtHint.Text = L.T("main.hint");
         TxtLangLabel.Text = L.T("main.language");
         TxtPath.Text = _bdmvRoot ?? L.T("main.notLoaded");
@@ -116,6 +122,12 @@ public partial class MainWindow : Window
         TxtNewTrackCaption.Text = L.T("newTrack.title");
         BtnAddSub.Content = L.T("main.addSub");
         BtnAddAudio.Content = L.T("main.addAudio");
+        BtnAddPair.Content = L.T("main.addPair");
+        BtnAddPair.ToolTip = L.T("main.addPairTip");
+        BtnMakeAc3.Content = L.T("main.makeAc3");
+        BtnMakeAc3.ToolTip = L.T("main.makeAc3Tip");
+        BtnPickAc3.Content = L.T("main.pickAc3");
+        BtnPickAc3.ToolTip = L.T("main.pickAc3Tip");
         BtnConvert.Content = L.T("main.convert");
         BtnConvert.ToolTip = L.T("main.convertTip");
         BtnReplace.Content = L.T("main.replace");
@@ -147,7 +159,8 @@ public partial class MainWindow : Window
         GridNew.Columns[5].Header = L.T("grid.frameRate");   // 帧率
         GridNew.Columns[6].Header = L.T("grid.duration");    // 时长
         GridNew.Columns[7].Header = L.T("grid.size");        // 大小
-        GridNew.Columns[8].Header = L.T("grid.displayName"); // 中名
+        GridNew.Columns[8].Header = L.T("grid.ac3");         // AC-3 伴轨
+        GridNew.Columns[9].Header = L.T("grid.displayName"); // 中名
 
         UpdateNewTrackCount();
         UpdateClipText();
@@ -233,6 +246,9 @@ public partial class MainWindow : Window
             case "完成": return L.T("progress.done");
             case "封装中": return L.T("progress.iso");
             case "校验 UDF": return L.T("progress.verifyUdf");
+            case "拆分字幕": return L.T("progress.split");
+            case "注入 clip": return L.T("progress.inject");
+            case "重建 CLPI": return L.T("progress.finish");
         }
         int sp = raw.IndexOf(' ');
         if (sp > 0)
@@ -293,6 +309,8 @@ public partial class MainWindow : Window
         UpdateDiscTypeText();
         ChkDual3D.Visibility = Visibility.Collapsed;
         ChkDual3D.IsChecked = false;
+        BtnChapters.IsEnabled = false;
+        BtnBranchWizard.Visibility = Visibility.Collapsed;
 
         var bdmv = Bdmv.Resolve(path);
         if (bdmv == null)
@@ -310,6 +328,7 @@ public partial class MainWindow : Window
         {
             var diag = DiscDiagnosis.Run(bdmv);
             bool is3D = diag.Kind == "3D 盘";
+            bool isBranch = diag.Kind == "肉酱盘";
             _discKind = diag.Kind;
             _discIs3D = is3D;
             _discFailed = false;
@@ -318,6 +337,9 @@ public partial class MainWindow : Window
             ChkDual3D.Visibility = is3D ? Visibility.Visible : Visibility.Collapsed;
             ChkDual3D.IsEnabled = is3D;
             if (!is3D) ChkDual3D.IsChecked = false;
+            // 肉酱盘才显示「肉酱盘一键注入…」按钮
+            BtnBranchWizard.Visibility = isBranch ? Visibility.Visible : Visibility.Collapsed;
+            if (isBranch) LogLine(L.T("log.branchDetected"));
         }
         catch (Exception ex)
         {
@@ -325,6 +347,7 @@ public partial class MainWindow : Window
             UpdateDiscTypeText();
             ChkDual3D.Visibility = Visibility.Collapsed;
             ChkDual3D.IsChecked = false;
+            BtnBranchWizard.Visibility = Visibility.Collapsed;
             LogLine(L.T("log.discFail", ex.Message));
         }
 
@@ -408,10 +431,20 @@ public partial class MainWindow : Window
         _currentPiIndex = _currentPlaylist?.PlayItems.IndexOf(pi) ?? 0;
         UpdateClipText();
         Grid1.ItemsSource = pi.Streams;
+        BtnChapters.IsEnabled = _currentPlaylist != null && ResolveMplsPath(_currentPlaylist) is { } m && File.Exists(m);
 
         var v = pi.Streams.FirstOrDefault(s => s.Kind == "主视频");
         if (v != null)
             LogLine(L.T("log.selected", pi.Clip, v.Codec, v.Attributes));
+    }
+
+    /// <summary>播放列表对应的 mpls 完整路径（解析时已记录 FullPath；兜底用 BDMV/PLAYLIST/名字）。</summary>
+    private string? ResolveMplsPath(Playlist pl)
+    {
+        if (!string.IsNullOrWhiteSpace(pl.FullPath) && File.Exists(pl.FullPath)) return pl.FullPath;
+        if (_bdmvRoot == null) return null;
+        var p = Path.Combine(_bdmvRoot, "PLAYLIST", pl.Name);
+        return File.Exists(p) ? p : null;
     }
 
     // ---------- 新增轨道 ----------
@@ -597,6 +630,208 @@ public partial class MainWindow : Window
         }
     }
 
+    // ---------- TrueHD + AC-3 伴轨（--mkac3 / AUDPAIR 的界面入口） ----------
+
+    private void BtnAddPair_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = L.T("dlg.thdTitle"),
+            Filter = L.T("dlg.thdFilter"),
+            Multiselect = true,
+        };
+        if (dlg.ShowDialog() != true) return;
+        foreach (var f in dlg.FileNames) AddPair(f);
+    }
+
+    /// <summary>新增一条「音轨（TrueHD+AC3）」：THD 为 Path，AC-3 伴轨为 Path2。</summary>
+    private void AddPair(string path)
+    {
+        var lang = LanguageDetect.Detect(path);
+        var t = new NewTrack
+        {
+            FilePath = path,
+            MediaKind = NewTrack.KindAudioPair,
+            FileSize = new FileInfo(path).Length,
+            Language = lang,
+        };
+        var ac3 = GuiTasks.CompanionAc3Path(path);
+        if (File.Exists(ac3)) t.Ac3Path = ac3;
+        _newTracks.Add(t);
+
+        LogLine(L.T("log.addPair", t.FileName, lang, t.SizeText));
+        if (t.Ac3Path.Length > 0)
+            LogLine(L.T("log.pairAc3Exists", Path.GetFileName(ac3), new FileInfo(ac3).Length / 1024.0 / 1024));
+        else
+            LogLine(L.T("log.pairNeedAc3Hint"));
+    }
+
+    /// <summary>对选中的 TrueHD+AC3 轨道生成伴轨：等价于 --mkac3 &lt;THD&gt; &lt;同目录同名.ac3&gt; 640 &lt;报告&gt;。</summary>
+    private async void BtnMakeAc3_Click(object sender, RoutedEventArgs e)
+    {
+        if (GridNew.SelectedItem is not NewTrack t || !t.IsAudioPair)
+        {
+            LogLine(L.T("log.ac3NeedPair"));
+            return;
+        }
+        if (!File.Exists(t.FilePath))
+        {
+            LogLine(L.T("log.ac3ThdMissing", t.FilePath));
+            return;
+        }
+
+        var outPath = GuiTasks.CompanionAc3Path(t.FilePath);
+        if (File.Exists(outPath)
+            && MessageBox.Show(this, L.T("log.ac3OverwriteConfirm", Path.GetFileName(outPath)),
+                    L.T("main.makeAc3"), MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            return;
+
+        SetBusy(true);
+        Bar.IsIndeterminate = true;
+        SetStatus("status.ac3");
+        LogLine("");
+        LogLine(L.T("log.makeAc3Start", t.FileName, outPath, GuiTasks.DefaultAc3Kbps));
+        try
+        {
+            var r = await Task.Run(() => GuiTasks.CreateAc3Companion(t.FilePath, GuiTasks.DefaultAc3Kbps,
+                s => Dispatcher.Invoke(() => LogLine("  " + s))));
+            t.Ac3Path = r.OutputPath;
+            LogLine(L.T("log.makeAc3Done", r.OutputPath, new FileInfo(r.OutputPath).Length / 1024.0 / 1024));
+            SetStatus("status.ac3Done");
+        }
+        catch (Ac3Creator.CreateException ex)
+        {
+            // 报告里已有完整过程与 ffmpeg stderr 摘要，挑前几行展示
+            LogLine(L.T("log.makeAc3Fail", ex.Message));
+            foreach (var line in ex.Report.Split('\n').Take(8)) LogLine("  " + line.TrimEnd());
+            SetStatus("status.ac3Fail");
+        }
+        catch (Exception ex)
+        {
+            LogLine(L.T("log.makeAc3Fail", ex.Message));
+            SetStatus("status.ac3Fail");
+        }
+        finally
+        {
+            Bar.IsIndeterminate = false;
+            Bar.Value = 0;
+            SetBusy(false);
+        }
+    }
+
+    /// <summary>手动指定已有的 AC-3 伴轨文件。</summary>
+    private void BtnPickAc3_Click(object sender, RoutedEventArgs e)
+    {
+        if (GridNew.SelectedItem is not NewTrack t || !t.IsAudioPair)
+        {
+            LogLine(L.T("log.ac3NeedPair"));
+            return;
+        }
+        var dlg = new OpenFileDialog
+        {
+            Title = L.T("dlg.ac3Title"),
+            Filter = L.T("dlg.ac3Filter"),
+        };
+        if (dlg.ShowDialog() != true) return;
+        t.Ac3Path = dlg.FileName;
+        LogLine(L.T("log.ac3Picked", t.FileName, Path.GetFileName(dlg.FileName)));
+    }
+
+    /// <summary>生成/构建这类耗时操作期间锁住相关按钮。</summary>
+    private void SetBusy(bool busy)
+    {
+        BtnMakeAc3.IsEnabled = !busy;
+        BtnPickAc3.IsEnabled = !busy;
+        BtnBuild.IsEnabled = !busy;
+        BtnAddPair.IsEnabled = !busy;
+        BtnAddSub.IsEnabled = !busy;
+        BtnAddAudio.IsEnabled = !busy;
+        BtnConvert.IsEnabled = !busy;
+        BtnRemove.IsEnabled = !busy;
+        BtnValidate.IsEnabled = !busy;
+    }
+
+    // ---------- 章节 / 字幕偏移 / 肉酱盘向导 ----------
+
+    private void BtnChapters_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentPlaylist == null || _bdmvRoot == null)
+        {
+            LogLine(L.T("log.needPlaylist"));
+            return;
+        }
+        var mpls = ResolveMplsPath(_currentPlaylist);
+        if (mpls == null)
+        {
+            LogLine(L.T("log.chapterNoFile", _currentPlaylist.Name));
+            return;
+        }
+
+        // 编辑前先备份，再明确提示“会直接改写源播放列表”
+        string bak;
+        try
+        {
+            bak = mpls + ".bak";
+            File.Copy(mpls, bak, true);
+        }
+        catch (Exception ex)
+        {
+            LogLine(L.T("log.chapterBackupFail", ex.Message));
+            return;
+        }
+        LogLine(L.T("log.chapterBackup", Path.GetFileName(bak)));
+
+        var ok = MessageBox.Show(this, L.T("chapter.confirmText", Path.GetFileName(mpls)),
+            L.T("chapter.confirmTitle"), MessageBoxButton.OKCancel, MessageBoxImage.Warning) == MessageBoxResult.OK;
+        if (!ok) return;
+
+        var w = new ChapterWindow(mpls, LogLine) { Owner = this };
+        w.ShowDialog();
+        if (w.Saved)
+        {
+            LogLine(L.T("log.chapterSaved", Path.GetFileName(mpls), w.SavedCount));
+            SetStatus("status.chapterSaved");
+        }
+    }
+
+    private void BtnSupShift_Click(object sender, RoutedEventArgs e)
+    {
+        var w = new SupShiftWindow(LogLine) { Owner = this };
+        w.ShowDialog();
+        if (w.Done) SetStatus("status.supShiftDone");
+    }
+
+    private void BtnBranchWizard_Click(object sender, RoutedEventArgs e)
+    {
+        if (_bdmvRoot == null)
+        {
+            LogLine(L.T("log.needLoad"));
+            return;
+        }
+        var w = new BranchWizardWindow(_bdmvRoot, _currentPlaylist, LogLine,
+            (pct, msg) =>
+            {
+                Bar.Value = pct;
+                SetProgressStatus(msg, pct);
+            })
+        { Owner = this };
+        w.ShowDialog();
+        if (w.Result is { Ok: true } r)
+        {
+            _lastBuildRoot = Directory.GetParent(r.OutputBdmv.TrimEnd('\\', '/'))?.FullName;
+            BtnIso.IsEnabled = _lastBuildRoot != null && Directory.Exists(Path.Combine(_lastBuildRoot, "BDMV"));
+            LogLine("========== " + r.Summary + " ==========");
+            SetStatus("status.branchDone");
+            Bar.Value = 0;
+        }
+        else if (w.Result != null)
+        {
+            LogLine(L.T("log.branchResultFail", w.Result.Summary));
+            SetStatus("status.branchFailed");
+            Bar.Value = 0;
+        }
+    }
+
     // ---------- 校验 ----------
 
     private void BtnValidate_Click(object sender, RoutedEventArgs e)
@@ -629,6 +864,20 @@ public partial class MainWindow : Window
         double addMbps = 0;
         foreach (var t in _newTracks)
         {
+            if (t.IsAudioPair)
+            {
+                if (string.IsNullOrWhiteSpace(t.Ac3Path) || !File.Exists(t.Ac3Path))
+                {
+                    LogLine(L.T("log.errPairNoAc3", t.FileName));
+                    err++;
+                }
+                else
+                {
+                    LogLine(L.T("log.pairInfo", t.FileName, Path.GetFileName(t.Ac3Path),
+                        new FileInfo(t.Ac3Path).Length / 1024.0 / 1024));
+                }
+            }
+
             if (t.Sup is { DurationSeconds: > 0 } s)
             {
                 double mb = t.FileSize * 8.0 / s.DurationSeconds / 1_000_000;
@@ -786,14 +1035,22 @@ public partial class MainWindow : Window
         }
 
         var tracks = new List<TrackSpec>();
+        bool pairMissing = false;
         foreach (var t in _newTracks)
         {
+            if (t.IsAudioPair && (string.IsNullOrWhiteSpace(t.Ac3Path) || !File.Exists(t.Ac3Path)))
+            {
+                LogLine(L.T("log.errPairNoAc3", t.FileName));
+                pairMissing = true;
+                continue;
+            }
+
             ushort pid = t.TargetPid;
             if (pid == 0)
             {
                 var used = _currentPi.Streams.Select(s => s.Pid).ToHashSet();
                 foreach (var x in tracks) used.Add(x.Pid);
-                ushort b = t.MediaKind == "字幕" ? (ushort)0x12A0 : (ushort)0x1100;
+                ushort b = t.IsSubtitle ? (ushort)0x12A0 : (ushort)0x1100;
                 pid = b;
                 for (int i = 0; i < 32; i++) { if (!used.Contains((ushort)(b + i))) { pid = (ushort)(b + i); break; } }
             }
@@ -803,14 +1060,23 @@ public partial class MainWindow : Window
                 LogLine(L.T("log.badLangCode", t.Language));
                 langCode = "und";
             }
+            var kind = t.IsSubtitle ? TrackKind.Subtitle
+                     : t.IsAudioPair ? TrackKind.AudioPairThdAc3
+                     : TrackKind.Audio;
             tracks.Add(new TrackSpec
             {
-                Kind = t.MediaKind == "字幕" ? TrackKind.Subtitle : TrackKind.Audio,
+                Kind = kind,
                 Path = t.FilePath,
+                Path2 = t.IsAudioPair ? t.Ac3Path : "",
                 Pid = pid,
                 Language = langCode,
                 DelayMs = t.DelayMs,
             });
+        }
+        if (pairMissing)
+        {
+            LogLine(L.T("log.buildAborted"));
+            return;
         }
 
         var useDual = ChkDual3D.IsChecked == true && ChkDual3D.Visibility == Visibility.Visible;

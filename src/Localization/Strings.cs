@@ -128,6 +128,7 @@ public static class Strings
         ["菜单"] = ("菜单", "Menu"),
         ["DV 增强层"] = ("DV 增强层", "DV enhancement layer"),
         ["音轨"] = ("音轨", "Audio"),
+        ["音轨（TrueHD+AC3）"] = ("音轨（TrueHD+AC3）", "Audio (TrueHD+AC3)"),
         ["单片盘"] = ("单片盘", "Single-clip disc"),
         ["肉酱盘"] = ("肉酱盘", "Seamless-branching disc"),
         ["3D 盘"] = ("3D 盘", "3D disc"),
@@ -248,6 +249,227 @@ public static class Strings
             "Copy the disc to the output folder and apply the track removal/addition results"),
         ["main.newTrackCount"] = ("{0} 条", "{0} item(s)"),
         ["newTrack.title"] = ("新增轨道", "New Tracks"),
+
+        // ==== TrueHD + AC-3 伴轨 / 章节 / 字幕偏移 / 肉酱盘向导（工具栏与新增轨道区） ====
+        ["main.chapters"] = ("章节…", "Chapters…"),
+        ["main.chaptersTip"] = (
+            "编辑当前播放列表的章节标记（保存时直接改写源 mpls，编辑前自动备份为 .bak）",
+            "Edit the current playlist's chapter marks (saving rewrites the source mpls; a .bak backup is made first)"),
+        ["main.supShift"] = ("字幕偏移…", "Subtitle Shift…"),
+        ["main.supShiftTip"] = (
+            "把整份 SUP 的时间轴整体前移 / 后移若干毫秒，另存为新文件",
+            "Shift a whole SUP timeline earlier/later by milliseconds and save it to a new file"),
+        ["main.branchWizard"] = ("肉酱盘一键注入…", "Branching Inject…"),
+        ["main.branchWizardTip"] = (
+            "肉酱盘专用：复制盘结构 → 按 clip 拆字幕 → 逐 clip 注入 → 重建 CLPI / MPLS",
+            "For seamless-branching discs: copy structure → split subtitles per clip → inject each clip → rebuild CLPI/MPLS"),
+        ["main.addPair"] = ("添加音轨(TrueHD+AC3)…", "Add Audio (TrueHD+AC3)…"),
+        ["main.addPairTip"] = (
+            "加入一条 TrueHD 主音轨 + AC-3 伴轨（构建时两条子流交织进同一个 PID：0x72 / 0x76）",
+            "Add a TrueHD track with an AC-3 companion (both substreams are interleaved into one PID at build time: 0x72 / 0x76)"),
+        ["main.makeAc3"] = ("生成 AC-3 伴轨", "Create AC-3 Companion"),
+        ["main.makeAc3Tip"] = (
+            "对选中的 TrueHD 轨道调 ffmpeg 生成伴轨，默认 640 kbps，输出到 THD 同目录 <name>.ac3",
+            "Run ffmpeg for the selected TrueHD track to create its companion at 640 kbps (default), written next to the THD as <name>.ac3"),
+        ["main.pickAc3"] = ("指定 AC-3…", "Pick AC-3…"),
+        ["main.pickAc3Tip"] = (
+            "手动指定已有的 AC-3 伴轨文件",
+            "Pick an existing AC-3 companion file"),
+        ["grid.ac3"] = ("AC-3 伴轨", "AC-3 Companion"),
+
+        ["status.ac3"] = ("生成 AC-3 伴轨中…", "Creating AC-3 companion…"),
+        ["status.ac3Done"] = ("AC-3 伴轨已生成", "AC-3 companion created"),
+        ["status.ac3Fail"] = ("AC-3 伴轨生成失败", "AC-3 companion creation failed"),
+        ["status.chapterSaved"] = ("章节已保存", "Chapters saved"),
+        ["status.supShiftDone"] = ("字幕偏移完成", "Subtitle shift complete"),
+        ["status.branchDone"] = ("肉酱盘注入完成", "Branching injection complete"),
+        ["status.branchFailed"] = ("肉酱盘注入失败", "Branching injection failed"),
+
+        ["progress.split"] = ("拆分字幕", "Splitting subtitles"),
+        ["progress.inject"] = ("注入 clip", "Injecting clips"),
+        ["progress.finish"] = ("重建 CLPI", "Rebuilding CLPI"),
+
+        ["dlg.thdTitle"] = ("选择 TrueHD / MLP 音轨文件", "Select a TrueHD / MLP audio file"),
+        ["dlg.thdFilter"] = (
+            "TrueHD / MLP (*.thd;*.truehd;*.mlp)|*.thd;*.truehd;*.mlp|所有文件 (*.*)|*.*",
+            "TrueHD / MLP (*.thd;*.truehd;*.mlp)|*.thd;*.truehd;*.mlp|All files (*.*)|*.*"),
+        ["dlg.ac3Title"] = ("选择已有的 AC-3 伴轨", "Select an existing AC-3 companion"),
+        ["dlg.ac3Filter"] = ("AC-3 (*.ac3)|*.ac3|所有文件 (*.*)|*.*", "AC-3 (*.ac3)|*.ac3|All files (*.*)|*.*"),
+        ["dlg.supOutTitle"] = ("选择输出 SUP 路径", "Select the output SUP path"),
+        ["dlg.supOutFilter"] = ("PGS 字幕 (*.sup)|*.sup|所有文件 (*.*)|*.*", "PGS subtitles (*.sup)|*.sup|All files (*.*)|*.*"),
+
+        ["log.addPair"] = (
+            "＋ 音轨（TrueHD+AC3）{0}  语言 {1}  大小 {2}",
+            "＋ Audio (TrueHD+AC3) {0}  language {1}  size {2}"),
+        ["log.pairAc3Exists"] = (
+            "   伴轨已存在：{0}（{1:F1} MB），可直接构建",
+            "   Companion already exists: {0} ({1:F1} MB); ready to build"),
+        ["log.pairNeedAc3Hint"] = (
+            "   点「生成 AC-3 伴轨」（默认 640 kbps）或「指定 AC-3…」补上伴轨",
+            "   Use \"Create AC-3 Companion\" (640 kbps default) or \"Pick AC-3…\" to add the companion"),
+        ["log.ac3NeedPair"] = (
+            "请先在新增轨道表里选中一条「音轨（TrueHD+AC3）」轨道",
+            "Select a \"TrueHD+AC3\" track in the new-tracks table first"),
+        ["log.ac3ThdMissing"] = ("✗ THD 源文件不存在：{0}", "✗ TrueHD source file not found: {0}"),
+        ["log.ac3OverwriteConfirm"] = (
+            "伴轨 {0} 已存在，重新生成会覆盖它。继续？",
+            "Companion {0} already exists and will be overwritten. Continue?"),
+        ["log.makeAc3Start"] = (
+            "生成 AC-3 伴轨：{0} → {1}（{2} kbps）…",
+            "Creating AC-3 companion: {0} → {1} ({2} kbps)…"),
+        ["log.makeAc3Done"] = (
+            "✔ AC-3 伴轨已生成：{0}（{1:F1} MB）",
+            "✔ AC-3 companion created: {0} ({1:F1} MB)"),
+        ["log.makeAc3Fail"] = ("✗ 生成 AC-3 伴轨失败：{0}", "✗ AC-3 companion creation failed: {0}"),
+        ["log.ac3Picked"] = ("AC-3 伴轨 ← {1}（{0}）", "AC-3 companion ← {1} ({0})"),
+        ["log.errPairNoAc3"] = (
+            "  ✗ {0} 缺少 AC-3 伴轨（先点「生成 AC-3 伴轨」或「指定 AC-3…」）",
+            "  ✗ {0}: AC-3 companion missing (use \"Create AC-3 Companion\" or \"Pick AC-3…\")"),
+        ["log.pairInfo"] = (
+            "  {0}：伴轨 {1}（{2:F1} MB）→ AUDPAIR",
+            "  {0}: companion {1} ({2:F1} MB) → AUDPAIR"),
+        ["log.buildAborted"] = (
+            "✗ 有音轨缺少 AC-3 伴轨，构建已取消",
+            "✗ Some audio tracks are missing their AC-3 companion; build cancelled"),
+
+        ["log.chapterNoFile"] = ("✗ 找不到播放列表文件：{0}", "✗ Playlist file not found: {0}"),
+        ["log.chapterBackupFail"] = ("✗ 备份播放列表失败：{0}", "✗ Failed to back up the playlist: {0}"),
+        ["log.chapterBackup"] = ("播放列表已备份：{0}", "Playlist backed up: {0}"),
+        ["log.chapterSaved"] = ("✔ {0} 章节已写入（{1} 条）", "✔ Chapters written to {0} ({1} mark(s))"),
+        ["log.branchDetected"] = (
+            "检测到肉酱盘：工具栏已提供「肉酱盘一键注入…」",
+            "Seamless-branching disc detected: \"Branching Inject…\" is available in the toolbar"),
+        ["log.branchResultFail"] = (
+            "========== 肉酱盘注入失败：{0} ==========",
+            "========== Branching injection failed: {0} =========="),
+        ["log.branchCopy"] = ("复制盘结构（{0:F2} GB）…", "Copying disc structure ({0:F2} GB)…"),
+        ["log.branchCopyDone"] = ("复制完成（robocopy {0}）", "Copy complete (robocopy {0})"),
+        ["log.branchSplit"] = (
+            "拆分子幕：{0} + {1} → 每个 clip 一个 SUP",
+            "Splitting subtitles: {0} + {1} → one SUP per clip"),
+        ["log.branchDone"] = (
+            "肉酱盘注入完成：{0} 个 clip，PID 0x{1:X4}，语言 {2}",
+            "Branching injection complete: {0} clip(s), PID 0x{1:X4}, language {2}"),
+        ["log.branchFail"] = ("✗ 肉酱盘注入失败：{0}", "✗ Branching injection failed: {0}"),
+
+        // ==== 章节编辑窗口 ====
+        ["chapter.title"] = ("章节编辑", "Chapter Editor"),
+        ["chapter.header"] = ("播放列表：{0}    总长 {1}", "Playlist: {0}    duration {1}"),
+        ["chapter.colNo"] = ("#", "#"),
+        ["chapter.colTime"] = ("时间 (HH:MM:SS.mmm)", "Time (HH:MM:SS.mmm)"),
+        ["chapter.colPi"] = ("PlayItem", "PlayItem"),
+        ["chapter.colDuration"] = ("时长", "Duration"),
+        ["chapter.colType"] = ("类型", "Type"),
+        ["chapter.typeChapter"] = ("章节点", "Chapter"),
+        ["chapter.typeLink"] = ("链接点", "Link point"),
+        ["chapter.newTime"] = ("新增时间：", "New time:"),
+        ["chapter.add"] = ("添加", "Add"),
+        ["chapter.up"] = ("上移", "Move up"),
+        ["chapter.down"] = ("下移", "Move down"),
+        ["chapter.delete"] = ("删除选中", "Delete selected"),
+        ["chapter.save"] = ("保存到源播放列表", "Save to Source Playlist"),
+        ["chapter.cancel"] = ("取消", "Cancel"),
+        ["chapter.hint"] = (
+            "提示：mark 在 MPLS 里按 (PlayItem, 时间) 排序保存，所以「上移/下移」只调整编辑列表顺序；要改章节时间请直接编辑「时间」列。保存前自动备份为 .bak，保存后立即重读自检。",
+            "Tip: marks are stored sorted by (PlayItem, time), so Move up/down only reorders the editing list; edit the Time column to change a chapter's time. A .bak is created before saving and the result is re-read and verified."),
+        ["chapter.confirmTitle"] = ("改写源播放列表", "Rewrite source playlist"),
+        ["chapter.confirmText"] = (
+            "这会直接改写源播放列表 {0}（已备份为 .bak）。打开章节编辑器继续？",
+            "This will rewrite the source playlist {0} directly (it has already been backed up as .bak). Open the chapter editor?"),
+        ["chapter.loaded"] = ("已载入 {0} 条 mark（可编辑 {1} 条）", "Loaded {0} mark(s); {1} editable"),
+        ["chapter.loadWarn"] = (
+            "⚠ {0} 条 mark 不在播放列表时间轴上，未载入（保存后这些 mark 会丢失）",
+            "⚠ {0} mark(s) are not on the playlist timeline and were not loaded (saving will drop them)"),
+        ["chapter.none"] = ("（没有 mark，可手动新增）", "(no marks; add one manually)"),
+        ["chapter.loadFail"] = ("✗ 读取播放列表失败：{0}", "✗ Failed to read the playlist: {0}"),
+        ["chapter.badTime"] = (
+            "✗ 时间格式不对：“{0}”（要 HH:MM:SS.mmm）",
+            "✗ Bad time \"{0}\" (expected HH:MM:SS.mmm)"),
+        ["chapter.outOfRange"] = (
+            "✗ 时间 {0} 超出播放列表总长 {1}",
+            "✗ Time {0} is beyond the playlist duration {1}"),
+        ["chapter.added"] = ("＋ 新增章节 {0}", "＋ Added chapter {0}"),
+        ["chapter.deleted"] = ("－ 删除章节 {0}", "－ Deleted chapter {0}"),
+        ["chapter.needSelect"] = ("请先在列表里选中一条 mark", "Select a mark in the list first"),
+        ["chapter.moveEdge"] = ("已经到头，无法继续移动", "Already at the edge"),
+        ["chapter.saveDone"] = ("✔ 已保存 {0} 条 mark，备份：{1}", "✔ Saved {0} mark(s); backup: {1}"),
+        ["chapter.saveFail"] = ("✗ 保存失败：{0}", "✗ Save failed: {0}"),
+
+        // ==== 字幕整体偏移窗口 ====
+        ["supShift.title"] = ("字幕整体偏移", "Subtitle Shift"),
+        ["supShift.source"] = ("SUP 输入：", "SUP input:"),
+        ["supShift.output"] = ("SUP 输出：", "SUP output:"),
+        ["supShift.offset"] = ("偏移(ms)：", "Offset (ms):"),
+        ["supShift.browse"] = ("浏览…", "Browse…"),
+        ["supShift.run"] = ("执行偏移", "Apply Shift"),
+        ["supShift.close"] = ("关闭", "Close"),
+        ["supShift.hint"] = (
+            "正数整体延后、负数提前（如 +1500 / -1500）；偏移后整组时间 ≤ 0 的显示集会整组丢弃。填 0 可用于校验文件。",
+            "Positive delays the whole timeline, negative advances it (e.g. +1500 / -1500); display sets at/before time 0 are dropped as a whole. Use 0 to verify a file."),
+        ["supShift.needFile"] = ("✗ 请选择存在的 SUP 文件", "✗ Select an existing SUP file"),
+        ["supShift.needOffset"] = ("✗ 偏移量“{0}”不是整数毫秒", "✗ Offset \"{0}\" is not integer milliseconds"),
+        ["supShift.samePath"] = (
+            "✗ 输出不能与输入同名（会覆盖源字幕）",
+            "✗ Output must differ from the input (it would overwrite the source)"),
+        ["supShift.running"] = ("执行偏移：{0} → {1}（{2} ms）…", "Shifting: {0} → {1} ({2} ms)…"),
+        ["supShift.shift"] = ("偏移：{0} ms（{1} ticks @90kHz）", "Shift: {0} ms ({1} ticks @90kHz)"),
+        ["supShift.resultIn"] = (
+            "输入 {0}：{1} 段 / {2} 个显示集，原时间 {3} ~ {4}",
+            "Input {0}: {1} segment(s) / {2} display set(s), original {3} ~ {4}"),
+        ["supShift.resultOut"] = (
+            "输出 {0}：{1} 段 / {2} 个显示集，新时间 {3} ~ {4}",
+            "Output {0}: {1} segment(s) / {2} display set(s), new {3} ~ {4}"),
+        ["supShift.dropped"] = (
+            "丢弃：{0} 段 / {1} 个显示集（平移后整组时间戳 ≤ 0）",
+            "Dropped: {0} segment(s) / {1} display set(s) (whole set at/before time 0)"),
+        ["supShift.empty"] = (
+            "⚠ 所有显示集都在时间 0 之前，输出为空文件",
+            "⚠ Every display set ended up before time 0; the output is empty"),
+        ["supShift.selfCheck"] = (
+            "自检：段字节与源逐字节相同 ✓；PTS 单调 ✓",
+            "Self-check: segment bytes identical to source ✓; PTS monotonic ✓"),
+        ["supShift.zero"] = (
+            "零偏移：输出与输入逐字节相同（MD5 {0}）",
+            "Zero shift: output is byte-identical to input (MD5 {0})"),
+        ["supShift.done"] = ("✔ 字幕偏移完成：{0} → {1}（{2} ms）", "✔ Subtitle shift complete: {0} → {1} ({2} ms)"),
+        ["supShift.fail"] = ("✗ 字幕偏移失败：{0}", "✗ Subtitle shift failed: {0}"),
+
+        // ==== 肉酱盘一键注入向导 ====
+        ["branch.title"] = ("肉酱盘一键注入", "Branching Inject"),
+        ["branch.intro"] = (
+            "肉酱盘一键注入：复制盘结构 → 按 clip 拆分字幕 → 逐 clip 注入 → 重建 CLPI / MPLS",
+            "Branching injection: copy structure → split subtitles per clip → inject each clip → rebuild CLPI / MPLS"),
+        ["branch.playlist"] = ("播放列表：", "Playlist:"),
+        ["branch.piCount"] = ("{0} PI", "{0} PI"),
+        ["branch.sup"] = ("字幕 SUP：", "Subtitle SUP:"),
+        ["branch.out"] = ("成品目录：", "Output folder:"),
+        ["branch.pid"] = ("新 PID(hex)：", "New PID (hex):"),
+        ["branch.lang"] = ("语言：", "Language:"),
+        ["branch.browse"] = ("浏览…", "Browse…"),
+        ["branch.run"] = ("开始注入", "Start Injection"),
+        ["branch.cancel"] = ("取消", "Cancel"),
+        ["branch.close"] = ("关闭", "Close"),
+        ["branch.hint"] = (
+            "成品写到「输出目录/BDMV」，报告写到「输出目录/branch_injection_report.txt」。源盘只读不改；大工程请留足磁盘空间。",
+            "The build goes to <output>/BDMV and the report to <output>/branch_injection_report.txt. The source disc is only read; leave enough free space for the copy."),
+        ["branch.noPlaylist"] = ("✗ 没有可用的播放列表", "✗ No usable playlist"),
+        ["branch.needPlaylist"] = ("✗ 请选择播放列表", "✗ Select a playlist"),
+        ["branch.needSup"] = ("✗ 请选择存在的字幕 SUP", "✗ Select an existing subtitle SUP"),
+        ["branch.badPid"] = (
+            "✗ PID“{0}”不是合法的十六进制（如 12A0）",
+            "✗ PID \"{0}\" is not valid hex (e.g. 12A0)"),
+        ["branch.running"] = (
+            "开始注入：{0} + {1}，PID 0x{2}，语言 {3}",
+            "Starting injection: {0} + {1}, PID 0x{2}, language {3}"),
+        ["branch.resultPath"] = ("成品 BDMV：{0}", "Built BDMV: {0}"),
+        ["branch.doneTitle"] = ("肉酱盘注入完成", "Branching injection complete"),
+        ["branch.doneText"] = (
+            "注入完成。\n成品：{0}\n\n可直接用「封装 ISO」继续。",
+            "Injection complete.\nOutput: {0}\n\nYou can continue with \"Build ISO\"."),
+        ["branch.failTitle"] = ("肉酱盘注入失败", "Branching injection failed"),
+        ["branch.failText"] = (
+            "注入失败：{0}\n\n详情见窗口日志与成品目录下的报告。",
+            "Injection failed: {0}\n\nSee the window log and the report in the output folder."),
 
         // ==== 表格列头 ====
         ["grid.delete"] = ("删", "Del"),
