@@ -1,0 +1,281 @@
+[English](README.en.md)
+
+# BDTool 0.2 — 蓝光原盘编辑器
+
+命令行工具，用于在蓝光原盘（BDMV）上增删字幕轨、音轨，重建索引，并封装成可播放的 ISO。
+支持单片盘、肉酱盘（seamless branching）、3D 盘（SSIF/MVC）。
+
+- 主程序：`C:\BDTool\BDTool.exe`
+- 源码：`C:\BDTool\src`（.NET，WPF）
+- 构建：`cd C:\BDTool\src; dotnet build -c Release --nologo`
+- 部署：`Copy-Item C:\BDTool\src\bin\Release\net10.0-windows\* C:\BDTool -Recurse -Force`
+
+> GUI 只在完全不带参数时启动；带任何参数都会执行命令或报错退出。
+>
+> 退出码：0 成功，2 未知命令 / 参数不足 / 预检中止。
+>
+> 每次带参数运行都会在 exe 同目录生成 run_<时间戳>.log（上限 4 MB）。
+
+---
+
+## 一、命令速查
+
+| 命令 | 用途 |
+|---|---|
+| `--help` | 分类命令速查，退出码 0 |
+| `--version` | 程序版本、编译时间、运行时 |
+| `--dump <作业文件>` | 扫描盘结构，列出所有播放列表与其流（作业文件两行：BDMV 路径、报告路径） |
+| `--diag <BDMV> <报告>` | 盘类型诊断：单片盘 / 肉酱盘 / 3D 盘，附播放列表明细与 clip 复用统计 |
+| `--verify <BDMV> <报告>` | 完整性检查：每个 clip 实际包数 vs CLPI 声明，发现截断或替换 |
+| `--compare <原盘BDMV> <成品BDMV> <报告>` | 成品对比：文件差异、流的新增/删除/属性变化 |
+| `--epscan <m2ts> <clpi> <报告>` | EP_map 扫描对拍（支持 H.264 / HEVC） |
+| `--dtsinfo <文件> <报告>` | DTS / DTS-HD 解析自检（帧数、声道、采样率、时长） |
+| `--sup <作业文件>` | SUP 字幕文件信息（作业文件两行：SUP 路径、报告路径） |
+| `--pidscan <m2ts> <报告>` | PID 包数统计 |
+| `--refs <BDMV> <报告>` | 引用检查：列出播放列表/clip 之间的引用关系 |
+| `--apply2 <作业文件>` | **核心**：单段注入（字幕/音轨/删轨 + 重建 CLPI/MPLS） |
+| `--inject3d <作业文件> <报告>` | **3D 一键双路**：m2ts 与 SSIF 用同一组新 PID 同时注入，并更新 2D/3D 播放列表与 CLPI |
+| `--iso <作业文件>` | ISO 封装（UDF 2.50 + 自动补 CERTIFICATE） |
+| `--guibuild <作业文件>` | 界面流程的批量构建 |
+
+肉酱盘专用：
+
+| 命令 | 用途 |
+|---|---|
+| `--plan <mpls> <sup> <报告>` | 分段计划：字幕在播放列表时间轴上的分布，映射到各 clip 的 clip 内时间 |
+| `--split <mpls> <sup> <输出目录> <报告>` | 按 clip 拆分字幕，每个 clip 一个 SUP |
+| `--injectclips <BDMV> <mpls> <sup> <输出目录> <PID> <报告> [数量] [clip过滤]` | 逐 clip 注入 |
+| `--finish <BDMV> <mpls名> <clips逗号列表> <PID> <报告>` | 重建各 clip 的 CLPI，并给每个 PI 追加流 |
+| `--mplsall <BDMV> <clips逗号列表> <PID> <报告>` | 全盘一致性：给所有"只引用这批 clip"的播放列表追加流 |
+
+---
+
+## 二、典型流程
+
+### 1. 单片盘（最常见）
+
+```
+# 1) 看一眼盘
+BDTool.exe --diag "X:\盘\BDMV" diag.txt
+
+# 2) 准备注入（先把原盘复制到打包目录）
+#    作业文件 job.txt：
+#      SRC_M2TS=X:\盘\BDMV\STREAM\00001.m2ts
+#      DST_M2TS=Y:\build\BDMV\STREAM\00001.m2ts
+#      SRC_MPLS=X:\盘\BDMV\PLAYLIST\00001.mpls
+#      DST_MPLS=Y:\build\BDMV\PLAYLIST\00001.mpls
+#      SRC_CLPI=X:\盘\BDMV\CLIPINF\00001.clpi
+#      DST_CLPI=Y:\build\BDMV\CLIPINF\00001.clpi
+#      PI=0
+#      SUB=12A2|zho|0|C:\subs\中文.sup
+#      AUD=1102|zho|0|C:\audio\中文.ac3
+BDTool.exe --apply2 job.txt
+
+# 3) 封 ISO
+#    作业文件 iso.txt：打包目录、ISO 路径、卷标、日志
+BDTool.exe --iso iso.txt
+
+# 4) 对比一下
+BDTool.exe --compare "X:\盘\BDMV" "Y:\build\BDMV" cmp.txt
+```
+
+### 2. 肉酱盘（正片被切成多段）
+
+```
+BDTool.exe --diag   "X:\盘\BDMV" diag.txt
+BDTool.exe --plan   "X:\盘\BDMV\PLAYLIST\00001.mpls" "C:\subs\中文.sup" plan.txt
+BDTool.exe --split  "X:\盘\BDMV\PLAYLIST\00001.mpls" "C:\subs\中文.sup" Y:\split rep.txt
+BDTool.exe --injectclips "X:\盘\BDMV" "X:\盘\BDMV\PLAYLIST\00001.mpls" "C:\subs\中文.sup" Y:\out 12A2 inj.txt
+BDTool.exe --finish "Y:\build\BDMV" 00001.mpls "00501,00503,00506" 12A2 fin.txt
+BDTool.exe --iso    iso.txt
+```
+
+要点：
+
+- 字幕按播放列表时间轴切分，写入各 clip 时用的是 **clip 内绝对 PTS**，所以注入时基准必须传 0（`--injectclips` 已内置）。
+- 同一 clip 被多个 PI 引用时只注入一次。
+- 其它播放列表若引用了未被注入的 clip，`--mplsall` 会跳过并在报告里说明。
+
+### 3. 3D 盘（SSIF/MVC）——推荐一键双路注入
+
+```
+# 1) 确认盘类型与 SSIF 完整
+BDTool.exe --diag   "X:\盘\BDMV" diag.txt
+BDTool.exe --verify "X:\盘\BDMV" ver.txt
+
+# 2) 一键双路注入（原盘只读，成品写到工作目录；同名文件被覆盖）
+#    inject3d.txt：
+#      SRC_BDMV=X:\盘\BDMV
+#      DST_BDMV=Y:\build\BDMV
+#      MPLS=00001.mpls
+#      PID=1207
+#      SUB=1207|zho|0|C:\subs\中文.sup
+#      AUD=1103|zho|0|C:\audio\中文.dtshd
+BDTool.exe --inject3d inject3d.txt report.txt
+
+# 3) 校验 / 封 ISO
+BDTool.exe --verify "Y:\build\BDMV" ver2.txt
+BDTool.exe --iso    iso.txt
+```
+
+一键双路做的事：
+
+- 用文件系统判断该 clip 是否有 `STREAM\SSIF\<clip>.ssif`：有则 m2ts 与 ssif 各注入一份，没有则只注入 m2ts；
+- 两条路径使用 **同一个新 PID、同一个基准 PTS**，字幕/音轨时间轴一致；
+- 只读原盘的 m2ts / ssif / mpls / clpi，成品写到 `DST_BDMV`；注入后重建 CLPI 的 EP_map，
+  并给所有"只引用该 clip"的播放列表追加轨道（3D 的 SubPath 播放列表与 2D 播放列表各一份）。
+- 全程逐行日志（`[双路] 2D 路径完成 …` / `[双路] 3D 路径完成 …`）与自检结论写进报告。
+
+GUI 里也有同样能力：打开 BDMV 后状态栏显示 `盘类型：3D 盘（检测到 SSIF）`，
+工具栏出现 `3D 双路注入` 勾选框，勾选后「开始构建」即走双路注入。
+
+> 旧的两次 `--apply2` 手工流程仍可用：3D 路径的作业文件把 `SRC_M2TS` 指向 `.ssif`、
+> `SRC_MPLS` 指向带 SubPath 的播放列表，2D 路径再跑一遍另一个 m2ts。
+
+实测结论：SSIF 与 m2ts 完全同构（4 字节 ATS + 188 字节 TS，192 字节一条），插入字幕包不会破坏基础/从属视图配对。
+
+---
+
+## 三、作业文件格式
+
+`--apply2`：
+
+```
+SRC_M2TS=   源 m2ts（3D 时指向 .ssif）
+DST_M2TS=   输出 m2ts
+SRC_MPLS=   源播放列表
+DST_MPLS=   输出播放列表
+SRC_CLPI=   源 CLPI
+DST_CLPI=   输出 CLPI
+PI=         PlayItem 序号（0 基，默认 0）
+REMOVE=     要删除的 PID，逗号分隔十六进制（可选）
+SUB=        PID|语言|延迟ms|字幕文件路径     （可多行）
+AUD=        PID|语言|延迟ms|音轨文件路径     （可多行）
+```
+
+`--iso`：第一行源目录、第二行 ISO 路径、第三行卷标、第四行日志路径。
+
+`--inject3d`（KEY=value，可多行 SUB/AUD；PID 省略或写 0 表示用 `PID=` 的值）：
+
+```
+SRC_BDMV=   源盘 BDMV 目录（只读）
+DST_BDMV=   工作 BDMV 目录（成品写这里，同名文件被覆盖）
+MPLS=       播放列表文件名，如 00001.mpls
+PID=        默认新 PID（十六进制）
+SUB=        PID|语言|延迟ms|字幕文件路径     （可多行）
+AUD=        PID|语言|延迟ms|音轨文件路径     （可多行）
+REMOVE=     要删除的既有 PID，逗号分隔十六进制（可选）
+```
+
+---
+
+## 四、支持格式
+
+| 类型 | 支持 |
+|---|---|
+| 视频 | H.264 / HEVC（含 UHD HDR10、杜比视界增强层仅透传） |
+| 音轨注入 | AC-3 / E-AC-3 / DTS / DTS-HD MA（`.dtshd` 容器自动剥头） |
+| 字幕注入 | SUP（PGS） |
+| 字幕转换 | 通过 `C:\BDTool\sub2sup`（需 `PYTHONPATH=src`） |
+| 3D | SSIF（MVC）可注入；`--inject3d` 一键同时处理 m2ts + SSIF（同一组新 PID） |
+
+语言代码必须是 3 位 ISO 639-2（如 `zho`/`jpn`/`eng`），否则写入时回落为 `und`。
+
+---
+
+## 五、已知限制
+
+```
+· 3D 盘的 MVC 交织器不重建：可以往 SSIF 插入字幕/音轨，但不能改视频
+· 3D 的 MPLS 扩展数据（SSIF 相关）只原样保留，不重算；与旧的手工两次 --apply2 流程一致
+· 肉酱盘多入口：每个入口播放列表需要各自切分一次（--mplsall 只处理"纯引用已注入 clip"的列表）
+· DTS-HD MA 注入已验证无损，但只支持带核心帧的 MA 流
+· 杜比视界增强层（0x1015）只透传，不解析
+· 菜单（IG）修改能力已移除
+```
+
+---
+
+## 六、源码结构
+
+```
+src/Engine/
+  M2tsSplicer.cs    轨道注入核心（逐 192 字节复制 + 插入 + PMT 维护）
+  DtsFile.cs        DTS / DTS-HD MA 解析（流式，AU 模型）
+  Ac3File.cs        AC-3
+  Eac3File.cs       E-AC-3
+  PgsReader.cs      SUP 解析
+  SupFile.cs        SUP 信息
+  EpScan.cs         EP_map 扫描（H.264 + HEVC，跨包 AU 状态机）
+  ClpiRebuild.cs    CLPI 重建
+  ClpiAdjust.cs     CLPI 微调
+  MplsParser.cs     播放列表解析
+  BdmvWriter.cs     MPLS/CLPI 写入（STN 追加、删除）
+  BuildRunner.cs    构建流程编排
+  IsoRunner.cs      ISO 封装（调 ImgBurn）
+  CompareReport.cs  成品对比
+  DiscDiagnosis.cs  盘结构诊断
+  DualPathBuilder.cs 3D 双路注入（m2ts + SSIF 同组 PID，一键更新 MPLS/CLPI）
+  PlaylistTimeline.cs 肉酱盘时间轴映射
+  PlaylistInjection.cs 肉酱盘字幕拆分
+  LanguageDetect.cs 语言识别
+  M2tsProbe.cs / PgsReader.cs / ReferenceScan.cs
+src/MainWindow.xaml(.cs)  GUI
+src/App.xaml.cs           命令行入口
+```
+
+---
+
+## 七、外部依赖
+
+```
+C:\BDTool\ImgBurn\ImgBurn.exe           ISO 封装
+C:\BDTool\sub2sup\sub2sup-main\         SRT/ASS → SUP（py -3 app_main.py，需 PYTHONPATH=src）
+C:\BDTool\tools\IGEditor 等             参考工具（GUI，不参与自动化）
+```
+
+---
+
+## 八、第三方组件
+
+- **sub2sup** — 字幕转 SUP（SRT/ASS/VobSub → PGS）。完整源码位于 `sub2sup/sub2sup-main/`，保留其原许可证（MIT，见该目录 `LICENSE`）。版权归原作者。
+- **ImgBurn** — ISO 封装。外部依赖，不随仓库分发；`--iso` 调用本地 `ImgBurn/ImgBurn.exe`，请自行从 ImgBurn 官网获取并遵守其许可。
+- **IGEditor / Quick BD Menu / BD Demuxer Pro** — 仅作参考研究，不随仓库分发，也不参与任何自动化流程。已通过 `.gitignore` 排除（`tools/`、相关压缩包与解压目录）。
+
+本仓库代码以 MIT 发布，见 [LICENSE](LICENSE)；构建、自检与提交约定见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+---
+
+## 九、界面语言（中文 / English）
+
+界面支持中文 / English 两种语言，运行时可切换并记忆选择。
+
+**GUI**
+
+- 工具栏右侧的「语言 / Language」下拉框（中文 / English）随时可切换，所有可见文字立即刷新，无需重启。
+- 选择持久化在 `%APPDATA%\BDTool\settings.txt` 的 `UiLanguage=zh|en`，下次启动沿用（与 `LastOutput`、`Sub2SupSrc` 共用同一个文件）。
+- 首次启动（尚无保存选项时）按系统区域判断：`CultureInfo.CurrentUICulture` 为中文 → 中文，否则 → English。
+
+**命令行**
+
+- `--help` / `--version` 的文本语言由 `--lang zh|en` 参数或 `BDTOOL_LANG` 环境变量决定，默认中文；只影响本次进程，不写设置文件。
+
+```
+BDTool.exe --help                      # 中文
+BDTool.exe --help --lang en            # English
+BDTool.exe --version --lang=en         # English
+set BDTOOL_LANG=en && BDTool.exe --help
+```
+
+**范围说明**
+
+- 必须双语的：GUI 全部可见文字（按钮 / 列头 / 提示 / 状态栏 / 日志中的界面流程提示）、`--help`、`--version`。
+- 仍为中文的：报告文件内容、日志里的引擎技术明细（BuildRunner / IsoRunner / 各解析器的原样输出）、引擎数据值
+  （如播放列表名、`主视频` 等枚举值仅做显示翻译，数据本身不变）。
+
+**新增界面文字**
+
+文案集中在 `src/Localization/Strings.cs`（`key → (中文, English)` 字典 + 语言持久化）；
+XAML 里为元素起 `x:Name`，在 `MainWindow.ApplyLanguage()` 里按 key 赋值即可；
+引擎层的中文数据值（盘类型、流归属等）用 `Strings.Display()` 做显示翻译，不改数据。
+

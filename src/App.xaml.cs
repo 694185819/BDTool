@@ -1,0 +1,1098 @@
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows;
+using BDTool.Engine;
+using L = BDTool.Localization.Strings;
+
+namespace BDTool;
+
+public partial class App : Application
+{
+    /// <summary>已实现的命令名（用于区分“未知命令”和“参数不足”，与 --help 列表一致）。</summary>
+    private static readonly HashSet<string> KnownCommands = new(StringComparer.Ordinal)
+    {
+        "--dump", "--diag", "--verify", "--compare", "--epscan", "--dtsinfo", "--sup", "--pidscan", "--refs",
+        "--apply2", "--iso", "--guibuild", "--plan", "--split", "--injectclips", "--finish", "--mplsall",
+        "--inject3d", "--selftest",
+    };
+
+    /// <summary>写报告文件，并把报告内容一并留一份到当前运行日志。</summary>
+    private static void WriteReport(string path, string text) => RunLog.WriteReport(path, text);
+
+    private static string? FindImgBurn()
+    {
+        var cands = new[]
+        {
+            @"C:\BDTool\ImgBurn\ImgBurn.exe",
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "ImgBurn", "ImgBurn.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ImgBurn", "ImgBurn.exe"),
+        };
+        return cands.FirstOrDefault(File.Exists);
+    }
+
+    // ---- WinExe 的控制台输出 ----
+    // BDTool 是 WinExe（无控制台），从命令行直接运行时 --help / 报告文本会写进空设备。
+    // 带参数运行时尽量挂到父进程控制台（已有管道/文件重定向时沿用原句柄），让命令行输出可见。
+    private const int StdOutputHandle = -11;
+    private const uint AttachParentProcess = 0xFFFFFFFF;
+    private static bool _consoleReady;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AttachConsole(uint dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GetStdHandle(int nStdHandle);
+
+    private static void EnsureConsole()
+    {
+        if (_consoleReady) return;
+        _consoleReady = true;
+        try
+        {
+            bool hasHandle = GetStdHandle(StdOutputHandle) != IntPtr.Zero;
+            if (!hasHandle)
+            {
+                if (!AttachConsole(AttachParentProcess)) return; // 没有父控制台（如资源管理器启动）：放弃
+                try { Console.OutputEncoding = new UTF8Encoding(false); } catch { } // 附到控制台后按 UTF-8 解码
+            }
+            var enc = new UTF8Encoding(false);
+            var stdout = Console.OpenStandardOutput();
+            if (stdout != Stream.Null) Console.SetOut(new StreamWriter(stdout, enc) { AutoFlush = true });
+            var stderr = Console.OpenStandardError();
+            if (stderr != Stream.Null) Console.SetError(new StreamWriter(stderr, enc) { AutoFlush = true });
+        }
+        catch { /* 控制台不可用不影响主流程 */ }
+    }
+
+    /// <summary>`--help`：按“通用 / 肉酱盘专用”分组打印命令速查（语言由 --lang / BDTOOL_LANG 决定）。</summary>
+    private static void PrintHelp()
+    {
+        var lines = new[]
+        {
+            L.T("help.title"),
+            "",
+            L.T("help.usage"),
+            "",
+            L.T("help.groupCommon"),
+            L.T("help.cmdHelp"),
+            L.T("help.cmdVersion"),
+            L.T("help.cmdSelfTest"),
+            L.T("help.cmdDump"),
+            L.T("help.cmdDiag"),
+            L.T("help.cmdVerify"),
+            L.T("help.cmdCompare"),
+            L.T("help.cmdEpScan"),
+            L.T("help.cmdDtsInfo"),
+            L.T("help.cmdSup"),
+            L.T("help.cmdPidScan"),
+            L.T("help.cmdRefs"),
+            L.T("help.cmdApply2"),
+            L.T("help.cmdInject3d"),
+            L.T("help.cmdIso"),
+            L.T("help.cmdGuiBuild"),
+            "",
+            L.T("help.groupBranching"),
+            L.T("help.cmdPlan"),
+            L.T("help.cmdSplit"),
+            L.T("help.cmdInjectClips"),
+            L.T("help.cmdFinish"),
+            L.T("help.cmdMplsAll"),
+            "",
+            L.T("help.langLine"),
+            L.T("help.hint"),
+            L.T("help.exitCodes"),
+            L.T("help.readme"),
+        };
+        Console.WriteLine(string.Join(Environment.NewLine, lines));
+    }
+
+    /// <summary>
+    /// 命令行文本语言：--lang zh|en（也接受 --lang=en）或环境变量 BDTOOL_LANG。
+    /// 返回 null 表示未指定（默认中文）；--lang 只影响本次进程，不写设置文件。
+    /// </summary>
+    private static string? ParseCliLanguage(string[] args)
+    {
+        for (int i = 0; i < args.Length; i++)
+        {
+            var a = args[i];
+            if (a.Equals("--lang", StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 < args.Length && L.Normalize(args[i + 1]) is { } lang) return lang;
+            }
+            else if (a.StartsWith("--lang=", StringComparison.OrdinalIgnoreCase))
+            {
+                if (L.Normalize(a["--lang=".Length..]) is { } lang2) return lang2;
+            }
+        }
+        return L.Normalize(Environment.GetEnvironmentVariable("BDTOOL_LANG"));
+    }
+
+    /// <summary>`--version`：打印程序名、版本、编译时间、运行时版本（跟随 --lang / BDTOOL_LANG）。</summary>
+    private static void PrintVersion()
+    {
+        var asm = typeof(App).Assembly;
+        var v = asm.GetName().Version;
+        var version = v == null ? "0.2" : $"{v.Major}.{v.Minor}.{v.Build}";
+        var exe = Environment.ProcessPath ?? asm.Location;
+        string built = L.T("version.unknownTime");
+        try { built = File.GetLastWriteTime(exe).ToString("yyyy-MM-dd HH:mm:ss"); } catch { }
+
+        var lines = new[]
+        {
+            L.T("version.title"),
+            L.T("version.program"),
+            L.T("version.version", version),
+            L.T("version.built", built),
+            L.T("version.runtime", RuntimeInformation.FrameworkDescription, RuntimeInformation.ProcessArchitecture),
+            L.T("version.path", exe),
+            L.T("version.logDir", AppContext.BaseDirectory),
+        };
+        Console.WriteLine(string.Join(Environment.NewLine, lines));
+    }
+
+    /// <summary>进程退出时补上日志的结束时间和退出码（GUI 模式未启用日志，自动忽略）。</summary>
+    protected override void OnExit(ExitEventArgs e)
+    {
+        RunLog.Finish(e.ApplicationExitCode);
+        base.OnExit(e);
+    }
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        // 命令行文本语言：--lang zh|en 或环境变量 BDTOOL_LANG（默认中文；只影响本次进程，不写设置）
+        if (ParseCliLanguage(e.Args) is { } cliLanguage) L.SetLanguage(cliLanguage, persist: false);
+
+        // 带参数运行：挂接控制台输出 + 在 exe 同目录开启运行日志 run_<yyyyMMdd_HHmmss>.log
+        if (e.Args.Length > 0)
+        {
+            EnsureConsole();
+            RunLog.Start(e.Args);
+        }
+
+        // 帮助：分类命令速查
+        if (e.Args.Length > 0 && e.Args[0] == "--help")
+        {
+            PrintHelp();
+            Shutdown(0);
+            return;
+        }
+
+        // 版本：程序 / 版本 / 编译时间 / 运行时
+        if (e.Args.Length > 0 && e.Args[0] == "--version")
+        {
+            PrintVersion();
+            Shutdown(0);
+            return;
+        }
+
+        // 核心算法自检： BDTool.exe --selftest <报告>
+        // 合成流 + 真实盘只读副本，秒级回归 EpScan / MPLS STN / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节。
+        if (e.Args.Length >= 2 && e.Args[0] == "--selftest")
+        {
+            int exit = 0;
+            string text;
+            try
+            {
+                text = SelfTest.Run(s => Console.WriteLine(s));
+                if (SelfTest.LastFailed > 0) exit = 2;
+            }
+            catch (Exception ex)
+            {
+                text = "ERROR: " + ex;
+                exit = 2;
+                Console.WriteLine(text);
+            }
+            WriteReport(e.Args[1], text.EndsWith('\n') ? text : text + Environment.NewLine);
+            Shutdown(exit);
+            return;
+        }
+
+        // 启动图形界面并自动打开指定 BDMV（自动化验证 / 省一次选择目录；不带路径时等同无参数启动）
+        if (e.Args.Length > 0 && e.Args[0] == "--gui")
+        {
+            base.OnStartup(e);
+            new MainWindow(e.Args.Length >= 2 ? e.Args[1] : null).Show();
+            return;
+        }
+
+        // 无界面自检模式： BDTool.exe --dump <任务文件>
+        // 任务文件第一行=原盘路径，第二行=输出 txt
+        if (e.Args.Length >= 2 && e.Args[0] == "--dump")
+        {
+            var lines = File.ReadAllLines(e.Args[1]);
+            var src = lines.Length > 0 ? lines[0] : "";
+            var dst = lines.Length > 1 ? lines[1] : "dump.txt";
+            Dump(src, dst);
+            Shutdown(0);
+            return;
+        }
+
+        // 字幕自检模式： BDTool.exe --sup <任务文件>（第一行=sup 路径，第二行=输出 txt）
+        if (e.Args.Length >= 2 && e.Args[0] == "--sup")
+        {
+            var lines = File.ReadAllLines(e.Args[1]);
+            var supPath = lines.Length > 0 ? lines[0] : "";
+            var dst = lines.Length > 1 ? lines[1] : "sup.txt";
+            var sup = SupFile.Load(supPath);
+            var text =
+                $"FILE   : {sup.Path}\r\n" +
+                $"VALID  : {sup.Valid}\r\n" +
+                $"SIZE   : {sup.ResolutionText}\r\n" +
+                $"FPS    : {sup.FrameRateText}\r\n" +
+                $"DUR    : {sup.DurationSeconds:F3} s\r\n" +
+                $"SEGS   : {sup.SegmentCount}\r\n" +
+                $"LANG   : {LanguageDetect.Detect(supPath)}\r\n" +
+                string.Join("", sup.Warnings.Select(w => $"WARN   : {w}\r\n"));
+            WriteReport(dst, text);
+            Shutdown(0);
+            return;
+        }
+
+        // 界面构建流程的等价入口（用于自动化测试）
+        // 1=源BDMV 2=输出根 3=playlist 4=clip 5=删除PID(逗号)
+        // 6=sup 7=supPid 8=supLang 9=supDelay 10=audio 11=audioPid 12=audioLang 13=audioDelay
+        if (e.Args.Length >= 2 && e.Args[0] == "--guibuild")
+        {
+            var L = File.ReadAllLines(e.Args[1]);
+            var o = new BuildRunner.Options
+            {
+                SourceBdmv = L[0],
+                OutputRoot = L[1],
+                PlaylistFile = L[2],
+                Clip = L[3],
+                Remove = new HashSet<ushort>(L[4].Split(',', StringSplitOptions.RemoveEmptyEntries)
+                                              .Select(x => Convert.ToUInt16(x.Trim(), 16))),
+                Tracks = new List<TrackSpec>(),
+                Log = s => { Console.Error.WriteLine(s); RunLog.Append(s); },
+            };
+            if (L.Length > 5 && !string.IsNullOrWhiteSpace(L[5]))
+                o.Tracks.Add(new TrackSpec
+                {
+                    Kind = TrackKind.Subtitle,
+                    Path = L[5],
+                    Pid = Convert.ToUInt16(L[6], 16),
+                    Language = L[7],
+                    DelayMs = int.Parse(L[8]),
+                });
+            if (L.Length > 9 && !string.IsNullOrWhiteSpace(L[9]))
+                o.Tracks.Add(new TrackSpec
+                {
+                    Kind = TrackKind.Audio,
+                    Path = L[9],
+                    Pid = Convert.ToUInt16(L[10], 16),
+                    Language = L[11],
+                    DelayMs = int.Parse(L[12]),
+                });
+            // 第 14 行 = 1 时走 3D 双路注入（界面勾选「3D 双路注入」的等价入口）
+            if (L.Length > 13 && L[13].Trim() == "1") o.Dual3D = true;
+            BuildRunner.Run(o);
+            Shutdown(0);
+            return;
+        }
+
+        // EP_map 扫描对拍： BDTool.exe --epscan <m2ts> <clpi> <报告>
+        if (e.Args.Length >= 4 && e.Args[0] == "--epscan")
+        {
+            var sb = new StringBuilder();
+            try
+            {
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var idrs = EpScan.Scan(e.Args[1], 0x1011);
+                sb.AppendLine($"扫描完成，用时 {sw.Elapsed.TotalSeconds:F1}s");
+                sb.AppendLine($"找到 IDR 帧: {idrs.Count}");
+                if (idrs.Count > 0)
+                {
+                    sb.AppendLine($"首个 IDR: PTS={idrs[0].Pts} ({idrs[0].Pts / 90000.0:F3}s) SPN={idrs[0].Spn}");
+                    sb.AppendLine($"末个 IDR: PTS={idrs[^1].Pts} ({idrs[^1].Pts / 90000.0:F3}s) SPN={idrs[^1].Spn}");
+                }
+
+                var clpiPts = EpScan.ReadClpiEntries(e.Args[2]).Select(x => x.Pts).ToList();
+                var clpiEntries = EpScan.ReadClpiEntries(e.Args[2]);
+                sb.AppendLine($"CLPI 里的 EP_map 细条目: {clpiPts.Count}");
+
+                var spnMap = idrs.ToDictionary(x => x.Pts >> 9, x => x.Spn);
+                int spnHit = 0;
+                foreach (var (p, sp) in clpiEntries)
+                    if (spnMap.TryGetValue(p >> 9, out var want) && want == sp) spnHit++;
+                sb.AppendLine($"包号与扫描结果一致: {spnHit} / {clpiEntries.Count}");
+                {
+                    var idxBySpn = new Dictionary<long, int>();
+                    for (int i = 0; i < idrs.Count; i++) idxBySpn[idrs[i].Spn] = i;
+                    var dist = new Dictionary<int, int>();
+                    for (int i = 0; i < clpiEntries.Count; i++)
+                    {
+                        if (idxBySpn.TryGetValue(clpiEntries[i].Spn, out var j))
+                        {
+                            int d = j - i;
+                            dist[d] = dist.TryGetValue(d, out var n) ? n + 1 : 1;
+                        }
+                        else
+                        {
+                            dist[int.MinValue] = dist.TryGetValue(int.MinValue, out var n2) ? n2 + 1 : 1;
+                        }
+                    }
+                    sb.AppendLine("包号索引偏差分布(偏差:条数): " + string.Join(", ", dist.OrderBy(x => x.Key).Take(8).Select(x => $"{x.Key}:{x.Value}")));
+                }
+                if (clpiPts.Count > 0)
+                {
+                    sb.AppendLine($"首条 PTS={clpiPts[0]}  末条 PTS={clpiPts[^1]}");
+                }
+
+                // 对拍：CLPI 的每个 PTS 是否都能在 IDR 列表里精确找到
+                var set = idrs.Select(x => x.Pts).ToHashSet();
+                int hit = clpiPts.Count(p => set.Contains(p));
+                sb.AppendLine($"精确命中: {hit} / {clpiPts.Count}");
+                try
+                {
+                    File.WriteAllLines(e.Args[3] + ".idr.txt", idrs.Select(x => x.Pts.ToString()));
+                    File.WriteAllLines(e.Args[3] + ".clpi.txt", clpiPts.Select(x => x.ToString()));
+                }
+                catch { }
+                if (clpiPts.Count > 0)
+                {
+                    var missing = clpiPts.Where(p => !set.Contains(p)).Take(5).ToList();
+                    if (missing.Count > 0)
+                        sb.AppendLine("未命中的前几个 PTS: " + string.Join(", ", missing.Select(p => $"{p}({p / 90000.0:F3}s)")));
+                }
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("ERROR: " + ex);
+            }
+            WriteReport(e.Args[3], sb.ToString());
+            Shutdown(0);
+            return;
+        }
+
+        // 多轨应用： BDTool.exe --apply2 <任务文件>
+        // KEY=value：SRC_M2TS DST_M2TS SRC_MPLS DST_MPLS SRC_CLPI DST_CLPI
+        //           REMOVE=12A1,12A2   SUB=pid|lang|delay|path   AUD=pid|lang|delay|path   REPORT=path
+        //           OVERWRITE=1（允许覆盖已存在的 DST，默认禁止）
+        // 默认开启正确性护栏：源盘/空间/输出预检（不过则中止，退出码 2）+ 注入后自检（只报告）
+        if (e.Args.Length >= 2 && e.Args[0] == "--apply2")
+        {
+            var kv = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var subs = new List<string>();
+            var auds = new List<string>();
+            foreach (var line in File.ReadAllLines(e.Args[1]))
+            {
+                int i = line.IndexOf('=');
+                if (i <= 0) continue;
+                var key = line[..i].Trim();
+                var val = line[(i + 1)..];
+                if (key.Equals("SUB", StringComparison.OrdinalIgnoreCase)) subs.Add(val);
+                else if (key.Equals("AUD", StringComparison.OrdinalIgnoreCase)) auds.Add(val);
+                else kv[key] = val;
+            }
+
+            var sb = new StringBuilder();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var selfCheckFails = new List<string>();
+            bool selfChecked = false;
+            int exitCode = 0;
+            try
+            {
+                void Say(string s) => sb.AppendLine(s);
+                void Abort(string s) { Say("✗ " + s); throw new InjectGuard.GuardAbortException(s); }
+                string Signed(long v) => v >= 0 ? "+" + v.ToString("N0") : v.ToString("N0");
+
+                // 必需字段 + OVERWRITE（缺字段不再落到 KeyNotFoundException，直接给明确中止原因）
+                foreach (var key in new[] { "SRC_M2TS", "DST_M2TS", "SRC_MPLS", "DST_MPLS", "SRC_CLPI", "DST_CLPI" })
+                    if (!kv.TryGetValue(key, out var kvv) || string.IsNullOrWhiteSpace(kvv))
+                        Abort($"[预检] 作业文件缺少 {key}");
+                var overwrite = kv.TryGetValue("OVERWRITE", out var ow)
+                                && (ow.Trim() == "1" || ow.Trim().Equals("true", StringComparison.OrdinalIgnoreCase));
+
+                var remove = new HashSet<ushort>();
+                if (kv.TryGetValue("REMOVE", out var rmv) && !string.IsNullOrWhiteSpace(rmv))
+                    foreach (var s in rmv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        remove.Add(Convert.ToUInt16(s, 16));
+
+                int piIndex = kv.TryGetValue("PI", out var pv) && int.TryParse(pv, out var pn) ? pn : 0;
+                {
+                    var chk = MplsParser.Parse(kv["SRC_MPLS"]);
+                    if (piIndex < 0 || piIndex >= chk.PlayItems.Count)
+                        throw new InvalidDataException(
+                            $"PlayItem 序号 {piIndex + 1} 超出范围（该播放列表共 {chk.PlayItems.Count} 段）");
+                }
+                var specs = new List<TrackSpec>();
+                foreach (var s in subs)
+                {
+                    var f = s.Split('|');
+                    specs.Add(new TrackSpec
+                    {
+                        Kind = TrackKind.Subtitle,
+                        Pid = Convert.ToUInt16(f[0], 16),
+                        Language = f.Length > 1 ? f[1] : "zho",
+                        DelayMs = f.Length > 2 && int.TryParse(f[2], out var d) ? d : 0,
+                        Path = f.Length > 3 ? f[3] : "",
+                    });
+                }
+                foreach (var s in auds)
+                {
+                    var f = s.Split('|');
+                    specs.Add(new TrackSpec
+                    {
+                        Kind = TrackKind.Audio,
+                        Pid = Convert.ToUInt16(f[0], 16),
+                        Language = f.Length > 1 ? f[1] : "zho",
+                        DelayMs = f.Length > 2 && int.TryParse(f[2], out var d) ? d : 0,
+                        Path = f.Length > 3 ? f[3] : "",
+                    });
+                }
+
+                // 基准 PTS：主视频第一个 PES
+                var srcMpls = kv["SRC_MPLS"];
+                var pl0 = MplsParser.Parse(srcMpls);
+                var vp = pl0.PlayItems[0].Streams.FirstOrDefault(x => x.Kind == "主视频");
+                long basePts = vp != null ? M2tsProbe.FirstPesPts(kv["SRC_M2TS"], vp.Pid) : -1;
+                if (basePts < 0) basePts = 180000;
+
+                // ==== 正确性护栏 1-3：预检（任何一项不过直接中止，不产出任何输出文件） ====
+                var srcM2ts = kv["SRC_M2TS"];
+                var dstM2ts = kv["DST_M2TS"];
+                long addedBytes = 0;
+                foreach (var t in specs)
+                    if (!string.IsNullOrEmpty(t.Path) && File.Exists(t.Path))
+                        addedBytes += new FileInfo(t.Path).Length;
+                InjectGuard.CheckSourceClip(srcM2ts, kv["SRC_CLPI"], Say);
+                InjectGuard.CheckOutputSpace(srcM2ts, dstM2ts, addedBytes, Say);
+                InjectGuard.CheckOutputTarget(srcM2ts, dstM2ts, overwrite, Say);
+
+                sb.AppendLine($"轨道 {specs.Count} 条（字幕 {subs.Count} / 音轨 {auds.Count}），删除 {remove.Count} 条，PI#{piIndex + 1}，基准 PTS {basePts}");
+                foreach (var t in specs) sb.AppendLine($"  0x{t.Pid:X4} {t.Kind} {Path.GetFileName(t.Path)} lang={t.Language} delay={t.DelayMs}");
+
+                if (specs.Count > 0 || remove.Count > 0)
+                {
+                    var r = M2tsSplicer.Splice(srcM2ts, dstM2ts, 0x0100, remove, specs, basePts);
+                    sb.AppendLine(r.Message);
+
+                    // ==== 正确性护栏 4：注入后自检（写 MPLS/CLPI 之前；只报告，不中止） ====
+                    selfChecked = true;
+                    long srcPkts = InjectGuard.CountPackets(srcM2ts);
+                    long outPkts = InjectGuard.CountPackets(dstM2ts);
+                    Say($"[注入] 完成 {outPkts:N0} 包（{Signed(outPkts - srcPkts)}）");
+                    var newPids = specs.Select(x => x.Pid).Distinct().ToList();
+                    selfCheckFails = InjectGuard.SelfCheck(srcM2ts, dstM2ts, srcPkts,
+                        r.InsertedPackets, r.RemovedPackets, newPids, remove, Say);
+                }
+                sb.AppendLine($"重封装耗时 {sw.Elapsed.TotalSeconds:F1}s");
+
+                // MPLS / CLPI 链式补丁
+                var temps = new List<string>();
+                string mplsCur = kv["SRC_MPLS"];
+                string clpiCur = kv["SRC_CLPI"];
+                if (remove.Count > 0)
+                {
+                    var t = kv["DST_MPLS"] + ".r";
+                    temps.Add(t);
+                    sb.AppendLine(BdmvWriter.RemoveFromMpls(mplsCur, t, remove, piIndex));
+                    mplsCur = t;
+                    var c = kv["DST_CLPI"] + ".r";
+                    temps.Add(c);
+                    sb.AppendLine(BdmvWriter.RemoveFromClpi(clpiCur, c, remove));
+                    clpiCur = c;
+                }
+                int idx = 0;
+                foreach (var t in specs)
+                {
+                    idx++;
+                    if (t.Kind == TrackKind.Subtitle)
+                    {
+                        var m = kv["DST_MPLS"] + $".s{idx}";
+                        temps.Add(m);
+                        sb.AppendLine(BdmvWriter.AppendPgToMpls(mplsCur, m, t.Pid, t.Language, piIndex));
+                        mplsCur = m;
+                        var c = kv["DST_CLPI"] + $".s{idx}";
+                        temps.Add(c);
+                        sb.AppendLine(BdmvWriter.AppendPgToClpi(clpiCur, c, t.Pid, t.Language));
+                        clpiCur = c;
+                    }
+                    else
+                    {
+                        int ch = 2, sr = 48000;
+                        byte coding;
+                        if (DtsFile.LooksLikeDts(t.Path))
+                        {
+                            var d = DtsFile.Load(t.Path);
+                            ch = d.Channels;
+                            sr = d.SampleRate;
+                            // DTS-HD MA / HRA 在 STN、ProgramInfo 里都用独立 coding type（0x86 / 0x85）
+                            coding = d.IsDtsHd ? (d.HasXll ? (byte)0x86 : (byte)0x85) : (byte)0x82;
+                        }
+                        else if (Eac3File.LooksLikeEac3(t.Path)) { var ea = Eac3File.Load(t.Path); ch = ea.Channels; sr = ea.SampleRate; coding = 0x84; }
+                        else { var a = Ac3File.Load(t.Path); ch = a.Channels; sr = a.SampleRate; coding = 0x81; }
+
+                        var m = kv["DST_MPLS"] + $".a{idx}";
+                        temps.Add(m);
+                        sb.AppendLine(BdmvWriter.AppendAudioToMpls(mplsCur, m, t.Pid, t.Language, ch, sr, coding, piIndex));
+                        mplsCur = m;
+                        var c = kv["DST_CLPI"] + $".a{idx}";
+                        temps.Add(c);
+                        sb.AppendLine(BdmvWriter.AppendAudioToClpi(clpiCur, c, t.Pid, t.Language, ch, sr, coding));
+                        clpiCur = c;
+                    }
+                }
+                File.Copy(mplsCur, kv["DST_MPLS"], true);
+                File.Copy(clpiCur, kv["DST_CLPI"], true);
+                foreach (var t in temps) if (File.Exists(t)) File.Delete(t);
+
+                // EP_map 重建
+                sb.AppendLine("== EP_map 重建 ==");
+                {
+                    var t = kv["DST_CLPI"] + ".e";
+                    var plv = MplsParser.Parse(kv["DST_MPLS"]);
+                    var vids = plv.PlayItems[0].Streams
+                        .Where(x => x.Kind == "主视频" || x.Kind == "DV 增强层")
+                        .Select(x => x.Pid).Distinct().ToArray();
+                    var swScan = System.Diagnostics.Stopwatch.StartNew();
+                    var irap = EpScan.ScanMulti(kv["DST_M2TS"], vids);
+                    sb.AppendLine($"扫描 {string.Join(",", vids.Select(x => $"0x{x:X4}"))}，耗时 {swScan.Elapsed.TotalSeconds:F1}s");
+                    foreach (var x in irap) sb.AppendLine($"  PID 0x{x.Key:X4}: {x.Value.Count} 个 IRAP");
+                    long newTotal = InjectGuard.CountPackets(kv["DST_M2TS"]);
+                    sb.AppendLine(ClpiRebuild.Rebuild(kv["DST_CLPI"], t, irap, newTotal));
+                    File.Copy(t, kv["DST_CLPI"], true);
+                    File.Delete(t);
+                }
+
+                var pl = MplsParser.Parse(kv["DST_MPLS"]);
+                sb.AppendLine($"回读：{pl.PlayItems[0].Streams.Count} 轨");
+                foreach (var s in pl.PlayItems[0].Streams)
+                    sb.AppendLine($"  #{s.Index} 0x{s.Pid:X4} {s.Kind,-6} {s.Codec,-12} {s.Language,-4} {s.Attributes}");
+            }
+            catch (InjectGuard.GuardAbortException)
+            {
+                // 预检中止：✗ 行已写入报告，退出码非 0，不产出任何输出文件
+                exitCode = 2;
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("ERROR: " + ex);
+            }
+
+            // 报告末尾总结行
+            if (selfChecked)
+            {
+                sb.AppendLine(selfCheckFails.Count == 0
+                    ? "== 总结：预检、注入、自检全部通过 =="
+                    : $"== 总结：⚠ 自检未通过 {selfCheckFails.Count} 项（成品已保留供分析）："
+                      + string.Join("；", selfCheckFails.Take(8))
+                      + (selfCheckFails.Count > 8 ? " …" : "") + " ==");
+            }
+            else if (exitCode != 0)
+            {
+                sb.AppendLine("== 总结：预检中止，未产出任何输出文件 ==");
+            }
+
+            var reportText = sb.ToString();
+            try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+            Console.Write(reportText);
+            WriteReport(kv.TryGetValue("REPORT", out var rp) ? rp : "apply2.txt", reportText);
+            Shutdown(exitCode);
+            return;
+        }
+
+        // 3D 双路注入： BDTool.exe --inject3d <作业文件> <报告>
+        // 作业文件 KEY=value：
+        //   SRC_BDMV=源BDMV   DST_BDMV=工作BDMV   MPLS=00001.mpls   PID=1206（十六进制，未写 PID 的轨道用它）
+        //   SUB=pid|lang|delay|path        （可多行；pid 省略或写 0 表示用 PID= 的值）
+        //   AUD=pid|lang|delay|path
+        //   REMOVE=1201,1202               （可选：要删除的既有轨道 PID）
+        if (e.Args.Length >= 3 && e.Args[0] == "--inject3d")
+        {
+            var sbJ = new StringBuilder();
+            int exit = 0;
+            try
+            {
+                var kv = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var subLines = new List<string>();
+                var audLines = new List<string>();
+                foreach (var line in File.ReadAllLines(e.Args[1]))
+                {
+                    int i = line.IndexOf('=');
+                    if (i <= 0) continue;
+                    var key = line[..i].Trim();
+                    var val = line[(i + 1)..].Trim();
+                    if (key.Equals("SUB", StringComparison.OrdinalIgnoreCase)) subLines.Add(val);
+                    else if (key.Equals("AUD", StringComparison.OrdinalIgnoreCase)) audLines.Add(val);
+                    else kv[key] = val;
+                }
+
+                foreach (var key in new[] { "SRC_BDMV", "DST_BDMV", "MPLS" })
+                    if (!kv.TryGetValue(key, out var v) || string.IsNullOrWhiteSpace(v))
+                        throw new InvalidDataException($"作业文件缺少 {key}");
+
+                ushort defaultPid = 0;
+                if (kv.TryGetValue("PID", out var pidText) && !string.IsNullOrWhiteSpace(pidText))
+                    defaultPid = Convert.ToUInt16(pidText.Trim(), 16);
+
+                var remove = new HashSet<ushort>();
+                if (kv.TryGetValue("REMOVE", out var rmv) && !string.IsNullOrWhiteSpace(rmv))
+                    foreach (var s in rmv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        remove.Add(Convert.ToUInt16(s, 16));
+
+                var specs = new List<TrackSpec>();
+                void AddTracks(List<string> src, TrackKind kind)
+                {
+                    foreach (var s in src)
+                    {
+                        var f = s.Split(new[] { '|' }, 4);
+                        var pidField = f.Length > 0 ? f[0].Trim() : "";
+                        ushort pid = (pidField.Length > 0 && pidField != "0")
+                            ? Convert.ToUInt16(pidField, 16)
+                            : defaultPid;
+                        specs.Add(new TrackSpec
+                        {
+                            Kind = kind,
+                            Pid = pid,
+                            Language = f.Length > 1 && f[1].Trim().Length > 0 ? f[1].Trim() : "zho",
+                            DelayMs = f.Length > 2 && int.TryParse(f[2].Trim(), out var d) ? d : 0,
+                            Path = f.Length > 3 ? f[3].Trim() : "",
+                        });
+                    }
+                }
+                AddTracks(subLines, TrackKind.Subtitle);
+                AddTracks(audLines, TrackKind.Audio);
+
+                sbJ.AppendLine("== 3D 双路注入 ==");
+                sbJ.AppendLine($"源盘 BDMV : {kv["SRC_BDMV"]}");
+                sbJ.AppendLine($"工作 BDMV : {kv["DST_BDMV"]}");
+                sbJ.AppendLine($"播放列表  : {kv["MPLS"]}");
+                sbJ.AppendLine($"默认 PID  : {(defaultPid == 0 ? "(未指定)" : $"0x{defaultPid:X4}")}");
+                sbJ.AppendLine($"新增轨道  : {specs.Count} 条（字幕 {subLines.Count} / 音轨 {audLines.Count}），删除 {remove.Count} 条");
+                sbJ.AppendLine();
+
+                var result = DualPathBuilder.Build(kv["SRC_BDMV"], kv["DST_BDMV"], kv["MPLS"],
+                    specs, defaultPid, remove, s => { sbJ.AppendLine(s); RunLog.Append(s); });
+
+                sbJ.AppendLine();
+                sbJ.AppendLine("== 结果汇总 ==");
+                sbJ.AppendLine($"盘类型  : {(result.Is3D ? "3D 盘（检测到 SSIF，双路注入）" : "无 SSIF（只注入 m2ts 单路）")}");
+                sbJ.AppendLine($"成功路径: {result.Ok} 条");
+                if (result.Details.Count > 0)
+                {
+                    sbJ.AppendLine("明细：");
+                    foreach (var d in result.Details) sbJ.AppendLine("  " + d);
+                }
+                if (result.Warnings.Count > 0)
+                {
+                    sbJ.AppendLine("警告：");
+                    foreach (var w in result.Warnings) sbJ.AppendLine("  ⚠ " + w);
+                }
+                sbJ.AppendLine(result.Ok > 0
+                    ? (result.Warnings.Count == 0
+                        ? "== 总结：双路注入完成，自检全部通过 =="
+                        : $"== 总结：双路注入完成，{result.Warnings.Count} 条警告（见上）==")
+                    : "== 总结：没有成功注入任何路径 ==");
+                exit = result.Ok > 0 ? 0 : 2;
+            }
+            catch (Exception ex)
+            {
+                sbJ.AppendLine("ERROR: " + ex);
+                exit = 2;
+            }
+
+            var text = sbJ.ToString();
+            try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+            Console.Write(text);
+            WriteReport(e.Args[2], text);
+            Shutdown(exit);
+            return;
+        }
+
+        // 改字并回写 clip： BDTool.exe --igbuild <源clip> <对象ID> <新文字> <目标clip> <报告>
+        if (e.Args.Length >= 3 && e.Args[0] == "--pidscan")
+        {
+            var sb = new StringBuilder();
+            try
+            {
+                using var fs = new FileStream(e.Args[1], FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
+                var rec = new byte[192];
+                var cnt = new Dictionary<int, long>();
+                long total = 0;
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                while (true)
+                {
+                    int read = 0;
+                    while (read < 192)
+                    {
+                        int n = fs.Read(rec, read, 192 - read);
+                        if (n <= 0) { read = -1; break; }
+                        read += n;
+                    }
+                    if (read < 192) break;
+                    total++;
+                    int pid = ((rec[5] & 0x1F) << 8) | rec[6];
+                    cnt[pid] = cnt.TryGetValue(pid, out var v) ? v + 1 : 1;
+                }
+                sb.AppendLine($"总包 {total}，扫描 {sw.Elapsed.TotalSeconds:F1}s");
+                foreach (var kv in cnt.OrderByDescending(k => k.Value))
+                    sb.AppendLine($"  PID 0x{kv.Key:X4}: {kv.Value}");
+            }
+            catch (Exception ex) { sb.AppendLine("ERROR: " + ex); }
+            WriteReport(e.Args[2], sb.ToString());
+            Shutdown(0);
+            return;
+        }
+        // 编码器往返自检： BDTool.exe --igrt <m2ts> <报告>
+        if (e.Args.Length >= 3 && e.Args[0] == "--refs")
+        {
+            var sb = new StringBuilder();
+            try
+            {
+                var r = ReferenceScan.Scan(e.Args[1]);
+                sb.Append(ReferenceScan.Format(r));
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("ERROR: " + ex);
+            }
+            WriteReport(e.Args[2], sb.ToString());
+            Shutdown(0);
+            return;
+        }
+
+        // 封装 ISO： BDTool.exe --iso <任务文件>   1=源目录 2=ISO 路径 3=卷标 4=报告
+        // 成品对比： BDTool.exe --compare <原盘BDMV> <打包BDMV> <报告>
+        if (e.Args.Length >= 4 && e.Args[0] == "--compare")
+        {
+            string text;
+            try { text = CompareReport.Run(e.Args[1], e.Args[2]); }
+            catch (Exception ex) { text = "ERROR: " + ex; }
+            WriteReport(e.Args[3], text);
+            Shutdown(0);
+            return;
+        }
+        // 盘完整性检查： BDTool.exe --verify <BDMV> <报告>
+        if (e.Args.Length >= 3 && e.Args[0] == "--verify")
+        {
+            var sbV = new StringBuilder();
+            try
+            {
+                var root = e.Args[1];
+                var streamDir = Path.Combine(root, "STREAM");
+                var clpiDir = Path.Combine(root, "CLIPINF");
+                if (!Directory.Exists(streamDir)) throw new InvalidDataException("找不到 STREAM 目录");
+                int ok = 0, bad = 0;
+                sbV.AppendLine("检查 clip 文件长度与 CLPI 声明是否一致：");
+                foreach (var clpi in Directory.GetFiles(clpiDir, "*.clpi"))
+                {
+                    var b = File.ReadAllBytes(clpi);
+                    if (b.Length < 60) continue;
+                    long declared = InjectGuard.DeclaredPacketsFrom(b);
+                    var clip = Path.GetFileNameWithoutExtension(clpi);
+                    var m2ts = Path.Combine(streamDir, clip + ".m2ts");
+                    if (!File.Exists(m2ts)) continue;
+                    long actual = InjectGuard.CountPackets(m2ts);
+                    if (actual == declared) { ok++; continue; }
+                    bad++;
+                    double pct = declared > 0 ? (actual * 100.0 / declared) : 0;
+                    sbV.AppendLine($"  ⚠ {clip}.m2ts  实际 {actual:N0} 包 / CLPI 声明 {declared:N0} 包（{pct:F1}%）");
+                }
+                var ssifDir = Path.Combine(streamDir, "SSIF");
+                if (Directory.Exists(ssifDir))
+                {
+                    sbV.AppendLine("");
+                    sbV.AppendLine("SSIF 3D 层：");
+                    foreach (var s in Directory.GetFiles(ssifDir, "*.ssif"))
+                        sbV.AppendLine($"  {Path.GetFileName(s)}  {new FileInfo(s).Length / 192:N0} 记录");
+                }
+                sbV.AppendLine("");
+                sbV.AppendLine(bad == 0 ? $"结论：全部一致（{ok} 个 clip）" : $"结论：{bad} 个 clip 与 CLPI 不一致，{ok} 个正常 —— 文件可能被截断或替换过");
+            }
+            catch (Exception ex) { sbV.AppendLine("ERROR: " + ex.Message); }
+            WriteReport(e.Args[2], sbV.ToString());
+            Shutdown(0);
+            return;
+        }
+        // DTS 解析自检： BDTool.exe --dtsinfo <文件> <报告>
+        if (e.Args.Length >= 3 && e.Args[0] == "--dtsinfo")
+        {
+            var sbD = new StringBuilder();
+            try
+            {
+                var swD = System.Diagnostics.Stopwatch.StartNew();
+                var d = DtsFile.Load(e.Args[1]);
+                sbD.AppendLine($"流类型 {d.ProfileText}  帧数 {d.Frames.Count:N0}  采样率 {d.SampleRate}  声道 {d.Channels}  位深 {d.BitDepth}  每帧样本 {d.SamplesPerFrame}  码率 {d.BitrateKbps} kbps");
+                sbD.AppendLine($"AU {d.AuCount:N0}（核心帧 {d.CoreFrames:N0} / 扩展帧 {d.ExtensionFrames:N0}）  PTS 步长 {d.Step90k} tick@90kHz"
+                               + (d.IsDtsHd ? $"  扩展组件 {(d.HasXll ? "XLL(MA)" : d.HasHra ? "XBR/XXCH/X96(HRA)" : "未知")}" : ""));
+                sbD.AppendLine($"容器 {(d.Container.Length > 0 ? d.Container : "裸流")}  裸流起点 {d.DataStart:N0}  流字节 {d.StreamBytes:N0}"
+                               + (d.DeclaredStreamLength > 0 ? $"（声明 {d.DeclaredStreamLength:N0}）" : "")
+                               + (d.TailBytes > 0 ? $"  尾部非音频数据 {d.TailBytes:N0}" : ""));
+                sbD.AppendLine($"首帧 {d.Frames[0].Offset}/{d.Frames[0].Size}  末帧 {d.Frames[^1].Offset}/{d.Frames[^1].Size}");
+                sbD.AppendLine($"时长 {d.DurationSeconds:N1}s（{d.DurationText}）  解析耗时 {swD.Elapsed.TotalSeconds:N1}s");
+            }
+            catch (Exception ex) { sbD.AppendLine("ERROR: " + ex.GetType().Name + ": " + ex.Message); }
+            WriteReport(e.Args[2], sbD.ToString());
+            Shutdown(0);
+            return;
+        }
+        // 盘结构诊断： BDTool.exe --diag <BDMV> <报告>
+        if (e.Args.Length >= 3 && e.Args[0] == "--diag")
+        {
+            string text;
+            try
+            {
+                var r = DiscDiagnosis.Run(e.Args[1]);
+                var sb0 = new StringBuilder();
+                sb0.AppendLine("类型：" + r.Kind);
+                sb0.AppendLine("结论：" + r.Summary);
+                foreach (var d in r.Details) sb0.AppendLine("  " + d);
+                text = sb0.ToString();
+            }
+            catch (Exception ex) { text = "ERROR: " + ex.Message; }
+            WriteReport(e.Args[2], text);
+            Shutdown(0);
+            return;
+        }
+
+        // 全盘一致性：给所有"只引用这批 clip"的播放列表追加流。 BDTool.exe --mplsall <BDMV> <clipsCsv> <PID> <报告>
+        if (e.Args.Length >= 5 && e.Args[0] == "--mplsall")
+        {
+            var sb6 = new StringBuilder();
+            try
+            {
+                var bdmv6 = e.Args[1];
+                var set = e.Args[2].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                ushort np6 = Convert.ToUInt16(e.Args[3], 16);
+                int ok = 0, skip = 0;
+                foreach (var mf in Directory.GetFiles(Path.Combine(bdmv6, "PLAYLIST"), "*.mpls"))
+                {
+                    var pl = MplsParser.Parse(mf);
+                    var clipsOf = pl.PlayItems.Select(p => p.Clip).Where(x => !string.IsNullOrEmpty(x)).ToList();
+                    if (clipsOf.Count == 0 || !clipsOf.All(set.Contains)) { skip++; continue; }
+                    if (clipsOf.Select(x => x.ToUpperInvariant()).Distinct().Count() == 1 && clipsOf.Count > 50)
+                    { skip++; sb6.AppendLine($"跳过循环列表 {Path.GetFileName(mf)}（{clipsOf.Count} 段同一 clip）"); continue; }
+                    var cur = mf; var tmp = mf + ".t";
+                    for (int i = 0; i < pl.PlayItems.Count; i++)
+                    {
+                        BdmvWriter.AppendPgToMpls(cur, tmp, np6, "zho", i);
+                        File.Copy(tmp, cur, true);
+                    }
+                    if (File.Exists(tmp)) File.Delete(tmp);
+                    ok++;
+                    sb6.AppendLine($"✓ {Path.GetFileName(mf)}  {pl.PlayItems.Count} 段");
+                }
+                sb6.AppendLine($"处理 {ok} 个，跳过 {skip} 个");
+            }
+            catch (Exception ex) { sb6.AppendLine("ERROR: " + ex); }
+            WriteReport(e.Args[4], sb6.ToString());
+            Shutdown(0);
+            return;
+        }
+        // 肉酱盘收尾：重建 CLPI + 每个 PI 追加流。 BDTool.exe --finish <BDMV> <mpls名> <clips逗号列表> <PID十六进制> <报告>
+        if (e.Args.Length >= 6 && e.Args[0] == "--finish")
+        {
+            var sb5 = new StringBuilder();
+            try
+            {
+                var bdmv5 = e.Args[1];
+                var mplsName = e.Args[2];
+                var clips = e.Args[3].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                ushort np5 = Convert.ToUInt16(e.Args[4], 16);
+                foreach (var clip in clips)
+                {
+                    var m2ts = Path.Combine(bdmv5, "STREAM", clip + ".m2ts");
+                    var clpi = Path.Combine(bdmv5, "CLIPINF", clip + ".clpi");
+                    if (!File.Exists(m2ts) || !File.Exists(clpi)) { sb5.AppendLine($"✗ {clip} 缺文件"); continue; }
+                    var tmp = clpi + ".pg";
+                    BdmvWriter.AppendPgToClpi(clpi, tmp, np5, "zho");
+                    var irap = EpScan.ScanMulti(m2ts, new[] { (ushort)0x1011 });
+                    long pk = new FileInfo(m2ts).Length / 192;
+                    ClpiRebuild.Rebuild(tmp, clpi, irap, pk);
+                    File.Delete(tmp);
+                    sb5.AppendLine($"{clip}: CLPI 已重建（{pk:N0} 包）");
+                }
+                var mplsPath = Path.Combine(bdmv5, "PLAYLIST", mplsName);
+                var cur = mplsPath; var tmpM = mplsPath + ".t";
+                int pis = MplsParser.Parse(mplsPath).PlayItems.Count;
+                for (int i = 0; i < pis; i++)
+                {
+                    BdmvWriter.AppendPgToMpls(cur, tmpM, np5, "zho", i);
+                    File.Copy(tmpM, cur, true);
+                }
+                if (File.Exists(tmpM)) File.Delete(tmpM);
+                sb5.AppendLine($"{mplsName}: {pis} 个 PI 已追加 0x{np5:X4}");
+            }
+            catch (Exception ex) { sb5.AppendLine("ERROR: " + ex); }
+            WriteReport(e.Args[5], sb5.ToString());
+            Shutdown(0);
+            return;
+        }
+        // 肉酱盘逐 clip 注入： BDTool.exe --injectclips <BDMV> <mpls> <sup> <输出目录> <PID十六进制> <报告> [最多处理数]
+        if (e.Args.Length >= 7 && e.Args[0] == "--injectclips")
+        {
+            var sb4 = new StringBuilder();
+            try
+            {
+                var bdmv = e.Args[1];
+                var mpls = e.Args[2];
+                var sup = e.Args[3];
+                var outRoot = e.Args[4];
+                ushort newPid = Convert.ToUInt16(e.Args[5], 16);
+                int limit = e.Args.Length >= 8 && int.TryParse(e.Args[7], out var lim) ? lim : int.MaxValue;
+                string? moreFilter = e.Args.Length >= 9 ? e.Args[8] : null;
+
+                var slices = PlaylistInjection.SplitByClip(mpls, sup, Path.Combine(outRoot, "_sup"), s => sb4.AppendLine(s));
+                Directory.CreateDirectory(Path.Combine(outRoot, "STREAM"));
+                var sw4 = System.Diagnostics.Stopwatch.StartNew();
+                int done = 0;
+                foreach (var sl in slices)
+                {
+                    if (moreFilter != null && !sl.Clip.Equals(moreFilter, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (done >= limit) break;
+                    var srcClip = Path.Combine(bdmv, "STREAM", sl.Clip + ".m2ts");
+                    if (!File.Exists(srcClip)) { sb4.AppendLine($"✗ {sl.Clip}.m2ts 不存在"); continue; }
+                    var dstClip = Path.Combine(outRoot, "STREAM", sl.Clip + ".m2ts");
+                    // 切分时已写入 clip 内绝对 PTS（含基准），此处不能再叠加基准
+                    long basePts = 0;
+                    var spec = new TrackSpec
+                    {
+                        Kind = TrackKind.Subtitle, Pid = newPid, Language = "zho",
+                        DelayMs = 0, Path = sl.SupPath,
+                    };
+                    var r4 = M2tsSplicer.Splice(srcClip, dstClip, 0x0100, new HashSet<ushort>(), new List<TrackSpec> { spec }, basePts);
+                    done++;
+                    sb4.AppendLine($"{sl.Clip}: {sl.SegmentCount} 段  基准 {basePts}  {r4.Message}  ({sw4.Elapsed.TotalSeconds:F0}s)");
+                }
+                sb4.AppendLine($"完成 {done}/{slices.Count} 个 clip，总耗时 {sw4.Elapsed.TotalSeconds:F0}s");
+            }
+            catch (Exception ex) { sb4.AppendLine("ERROR: " + ex); }
+            WriteReport(e.Args[6], sb4.ToString());
+            Shutdown(0);
+            return;
+        }
+        // 肉酱盘字幕拆分： BDTool.exe --split <mpls> <sup> <输出目录> <报告>
+        if (e.Args.Length >= 5 && e.Args[0] == "--split")
+        {
+            var sb3 = new StringBuilder();
+            try
+            {
+                var slices = PlaylistInjection.SplitByClip(e.Args[1], e.Args[2], e.Args[3], s => sb3.AppendLine(s));
+                sb3.AppendLine();
+                sb3.Append(PlaylistInjection.Describe(e.Args[1], slices));
+            }
+            catch (Exception ex) { sb3.AppendLine("ERROR: " + ex.Message); }
+            WriteReport(e.Args[4], sb3.ToString());
+            Shutdown(0);
+            return;
+        }
+        // 肉酱盘分段计划： BDTool.exe --plan <mpls> <sup> <报告>
+        if (e.Args.Length >= 4 && e.Args[0] == "--plan")
+        {
+            var sb2 = new StringBuilder();
+            try
+            {
+                var tl = PlaylistTimeline.Build(e.Args[1]);
+                var supSegs = PgsReader.ReadSegments(e.Args[2]);
+                sb2.AppendLine($"播放列表 {Path.GetFileName(e.Args[1])}：{tl.Segments.Count} 段，总时长 {TimeSpan.FromSeconds(tl.TotalTicks / 90000.0):hh\\:mm\\:ss}");
+                sb2.AppendLine($"字幕 {Path.GetFileName(e.Args[2])}：{supSegs.Count} 个段");
+                var groups = new Dictionary<string, (int count, long min, long max)>();
+                foreach (var s in supSegs)
+                {
+                    var m = tl.MapToClip(s.Pts);
+                    if (m == null) continue;
+                    var key = m.Value.Clip;
+                    if (!groups.TryGetValue(key, out var g)) g = (0, long.MaxValue, 0);
+                    groups[key] = (g.count + 1, Math.Min(g.min, m.Value.ClipTicks), Math.Max(g.max, m.Value.ClipTicks));
+                }
+                sb2.AppendLine("");
+                sb2.AppendLine("按 clip 分组：");
+                foreach (var kv in groups.OrderBy(k => k.Key))
+                    sb2.AppendLine($"  clip {kv.Key}：{kv.Value.count} 段字幕，clip 内时间 {TimeSpan.FromSeconds(kv.Value.min / 90000.0):hh\\:mm\\:ss} ~ {TimeSpan.FromSeconds(kv.Value.max / 90000.0):hh\\:mm\\:ss}");
+                sb2.AppendLine("");
+                sb2.AppendLine("逐段明细：");
+                foreach (var seg in tl.Segments)
+                {
+                    var hit = groups.TryGetValue(seg.Clip, out var g2) ? $"{g2.count} 段字幕" : "无字幕";
+                    sb2.AppendLine($"  PI#{seg.Index + 1}  {seg.Clip}  播放列表 {TimeSpan.FromSeconds(seg.StartTicks / 90000.0):hh\\:mm\\:ss} ~ {TimeSpan.FromSeconds(seg.EndTicks / 90000.0):hh\\:mm\\:ss}  → {hit}");
+                }
+                var outside = supSegs.Count - groups.Values.Sum(g3 => g3.count);
+                if (outside > 0) sb2.AppendLine($"\n⚠ 有 {outside} 段字幕落在播放列表时间轴之外（已忽略）");
+            }
+            catch (Exception ex) { sb2.AppendLine("ERROR: " + ex.Message); }
+            WriteReport(e.Args[3], sb2.ToString());
+            Shutdown(0);
+            return;
+        }
+        if (e.Args.Length >= 2 && e.Args[0] == "--iso")
+        {
+            var L = File.ReadAllLines(e.Args[1]);
+            var rep = L.Length > 3 ? L[3] : "iso_report.txt";
+            var sb = new StringBuilder();
+            try
+            {
+                var r = IsoRunner.Run(new IsoRunner.Options
+                {
+                    RootFolder = L[0],
+                    IsoPath = L[1],
+                    Label = L.Length > 2 ? L[2] : "BDROM",
+                    Log = s => sb.AppendLine(s),
+                });
+                sb.AppendLine(r.Ok ? $"完成：{r.Summary}" : $"失败：{r.Summary}");
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("ERROR: " + ex);
+            }
+            WriteReport(rep, sb.ToString());
+            Shutdown(0);
+            return;
+        }
+
+        // 带参数但第一个参数不匹配任何已实现的命令：给一行提示后用退出码 2 结束，绝不打开 GUI
+        if (e.Args.Length > 0)
+        {
+            var cmd = e.Args[0];
+            if (KnownCommands.Contains(cmd))
+                Console.WriteLine(L.T("cli.badArgs", cmd));
+            else
+                Console.WriteLine(L.T("cli.unknownCommand", cmd));
+            RunLog.Append(L.T("cli.notExecuted", string.Join(" ", e.Args)));
+            Shutdown(2);
+            return;
+        }
+
+        base.OnStartup(e);
+
+        // 只有完全不带参数时才启动图形界面（带参数误启动会挂住窗口，脚本里很危险）
+        new MainWindow().Show();
+    }
+
+    private static void Dump(string path, string outFile)
+    {
+        var sb = new StringBuilder();
+
+        var bdmv = Bdmv.Resolve(path);
+        if (bdmv == null) { sb.AppendLine("BDMV NOT FOUND: " + path); WriteReport(outFile, sb.ToString()); return; }
+
+        sb.AppendLine("BDMV: " + bdmv);
+
+        var plDir = Path.Combine(bdmv, "PLAYLIST");
+        if (!Directory.Exists(plDir)) { sb.AppendLine("NO PLAYLIST"); WriteReport(outFile, sb.ToString()); return; }
+
+        foreach (var f in Directory.GetFiles(plDir, "*.mpls").OrderBy(x => x, StringComparer.Ordinal))
+        {
+            try
+            {
+                var pl = MplsParser.Parse(f);
+                sb.AppendLine($"{pl.Name}  ver=0x{pl.Version:X8}  {pl.DurationText}  PI={pl.PlayItems.Count}  SubPath={pl.SubPathCount}");
+                foreach (var w in pl.Warnings) sb.AppendLine("  WARN: " + w);
+                foreach (var pi in pl.PlayItems)
+                {
+                    sb.AppendLine($"  PI {pi.Clip} {pi.Codec} conn={pi.ConnectionCondition} in={pi.InTime} out={pi.OutTime} {pi.DurationText}");
+                    foreach (var s in pi.Streams)
+                        sb.AppendLine($"     #{s.Index} PID=0x{s.Pid:X4} type=0x{s.StreamType:X2} {s.Kind,-6} {s.Codec,-14} lang={s.Language,-4} {s.Attributes}");
+                }
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine(Path.GetFileName(f) + "  ERROR: " + ex.Message);
+            }
+        }
+
+        WriteReport(outFile, sb.ToString());
+    }
+}

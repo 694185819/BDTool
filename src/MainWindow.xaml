@@ -1,0 +1,176 @@
+<Window x:Class="BDTool.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:loc="clr-namespace:BDTool.Localization"
+        Title="BDTool"
+        Height="900" Width="1420"
+        WindowStartupLocation="CenterScreen"
+        KeyDown="Window_KeyDown"
+        AllowDrop="True" DragOver="Window_DragOver" Drop="Window_Drop"
+        FontFamily="Microsoft YaHei UI" FontSize="13">
+
+    <Window.Resources>
+        <!-- Display-only translation of engine enum values (stream kinds / disc types). -->
+        <loc:DisplayTextConverter x:Key="KindText"/>
+        <!-- Display-only translation of engine-composed text (codec / attributes / language display). -->
+        <loc:EngineTextConverter x:Key="EngineText"/>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="150"/>
+        </Grid.RowDefinitions>
+
+        <!-- Toolbar -->
+        <Border Grid.Row="0" Background="#F5F5F5" BorderBrush="#DCDCDC" BorderThickness="0,0,0,1" Padding="8,6">
+            <DockPanel LastChildFill="True">
+                <Button x:Name="BtnOpen" DockPanel.Dock="Left"
+                        Padding="14,5" Click="BtnOpen_Click"/>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"
+                            Margin="12,0,4,0">
+                    <TextBlock x:Name="TxtLangLabel" VerticalAlignment="Center" Margin="0,0,6,0"
+                               Foreground="#888" FontSize="12"/>
+                    <ComboBox x:Name="CmbLang" Width="110" VerticalAlignment="Center"
+                              SelectionChanged="CmbLang_SelectionChanged"/>
+                </StackPanel>
+                <TextBlock x:Name="TxtHint" DockPanel.Dock="Right" Margin="12,0,4,0" VerticalAlignment="Center"
+                           Foreground="#888" FontSize="12" MaxWidth="560"
+                           TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="TxtPath" Margin="12,0,0,0" VerticalAlignment="Center"
+                           Foreground="#555" TextTrimming="CharacterEllipsis"/>
+            </DockPanel>
+        </Border>
+
+        <!-- Main area -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="320"/>
+                <ColumnDefinition Width="6"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <TreeView x:Name="Tree" Grid.Column="0"
+                      SelectedItemChanged="Tree_Selected" BorderThickness="0,0,1,0"
+                      BorderBrush="#E0E0E0"/>
+
+            <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" Background="#F0F0F0"/>
+
+            <Grid Grid.Column="2" Margin="8,6,8,8">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="6"/>
+                    <RowDefinition Height="250"/>
+                </Grid.RowDefinitions>
+
+                <TextBlock x:Name="TxtClip" Grid.Row="0" Margin="0,0,0,6"
+                           FontWeight="SemiBold" Foreground="#333"/>
+
+                <DataGrid x:Name="Grid1" Grid.Row="1" AutoGenerateColumns="False" IsReadOnly="True"
+                          HeadersVisibility="Column" GridLinesVisibility="All" RowHeaderWidth="0"
+                          CanUserAddRows="False" CanUserDeleteRows="False"
+                          SelectionMode="Single" AlternatingRowBackground="#FAFAFA">
+                    <DataGrid.Columns>
+                        <DataGridCheckBoxColumn Binding="{Binding Marked, UpdateSourceTrigger=PropertyChanged}" Width="40"/>
+                        <DataGridTextColumn Header="#" Binding="{Binding Index}" Width="38"/>
+                        <DataGridTextColumn Header="PID" Binding="{Binding PidText}" Width="72"/>
+                        <DataGridTextColumn Binding="{Binding TypeText}" Width="66"/>
+                        <DataGridTextColumn Binding="{Binding Kind, Converter={StaticResource KindText}}" Width="92"/>
+                        <DataGridTextColumn Binding="{Binding Codec, Converter={StaticResource EngineText}}" Width="150"/>
+                        <DataGridTextColumn Binding="{Binding Language}" Width="62"/>
+                        <DataGridTextColumn Binding="{Binding Attributes, Converter={StaticResource EngineText}}" Width="*"/>
+                    </DataGrid.Columns>
+                </DataGrid>
+
+                <GridSplitter Grid.Row="2" HorizontalAlignment="Stretch" Background="#F0F0F0"
+                              ResizeDirection="Rows" ResizeBehavior="PreviousAndNext"/>
+
+                <!-- New tracks -->
+                <Border Grid.Row="3" BorderBrush="#DCDCDC" BorderThickness="1" Background="#FCFCFC">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+
+                        <Border Grid.Row="0" Background="#F0F0F0" Padding="6,4">
+                            <DockPanel LastChildFill="True">
+                                <TextBlock x:Name="TxtNewTrackCaption" DockPanel.Dock="Left" FontWeight="SemiBold"
+                                           VerticalAlignment="Center" Margin="2,0,10,0"/>
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                    <Button x:Name="BtnAddSub" Padding="10,3" Margin="4,0,0,0" Click="BtnAddSub_Click"/>
+                                    <Button x:Name="BtnAddAudio" Padding="10,3" Margin="4,0,0,0" Click="BtnAddAudio_Click"/>
+                                    <Button x:Name="BtnConvert" Padding="10,3" Margin="4,0,0,0" Click="BtnConvert_Click"/>
+                                    <Button x:Name="BtnReplace" Padding="10,3" Margin="12,0,0,0" Click="BtnReplace_Click" FontWeight="SemiBold"/>
+                                    <Button x:Name="BtnRemove" Padding="10,3" Margin="4,0,0,0" Click="BtnRemove_Click"/>
+                                    <Button x:Name="BtnValidate" Padding="10,3" Margin="4,0,0,0" Click="BtnValidate_Click"/>
+                                    <CheckBox x:Name="ChkDual3D" Padding="2,0,0,0"
+                                              Margin="12,0,0,0" VerticalAlignment="Center"
+                                              Visibility="Collapsed"/>
+                                    <Button x:Name="BtnBuild" Padding="14,4" Margin="12,0,0,0"
+                                            Click="BtnBuild_Click" FontWeight="Bold" MinWidth="110"/>
+                                </StackPanel>
+                                <TextBlock x:Name="TxtNewCount" Foreground="#666"
+                                           VerticalAlignment="Center" Margin="10,0,0,0"/>
+                            </DockPanel>
+                        </Border>
+
+                        <DataGrid x:Name="GridNew" Grid.Row="1" AutoGenerateColumns="False"
+                                  HeadersVisibility="Column" GridLinesVisibility="All" RowHeaderWidth="0"
+                                  CanUserAddRows="False" CanUserDeleteRows="False"
+                                  SelectionMode="Single" SelectionUnit="FullRow"
+                                  AlternatingRowBackground="#FAFAFA">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Binding="{Binding FileName}" Width="300" IsReadOnly="True"/>
+                                <DataGridTextColumn Binding="{Binding MediaKind, Converter={StaticResource KindText}}" Width="60" IsReadOnly="True"/>
+                                <DataGridTemplateColumn Width="92">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <ComboBox IsEditable="True"
+                                                      Text="{Binding Language, UpdateSourceTrigger=PropertyChanged}"
+                                                      ItemsSource="{Binding LanguageOptions, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                      ToolTip="{Binding Source={x:Static loc:Strings.Proxy}, Path=NewTrackLanguageTip}"/>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                                <DataGridTextColumn Binding="{Binding DelayMs, UpdateSourceTrigger=PropertyChanged}" Width="80"/>
+                                <DataGridTextColumn Binding="{Binding Resolution}" Width="100" IsReadOnly="True"/>
+                                <DataGridTextColumn Binding="{Binding FrameRateText}" Width="70" IsReadOnly="True"/>
+                                <DataGridTextColumn Binding="{Binding DurationText}" Width="100" IsReadOnly="True"/>
+                                <DataGridTextColumn Binding="{Binding SizeText}" Width="80" IsReadOnly="True"/>
+                                <DataGridTextColumn Binding="{Binding LanguageDisplay, Converter={StaticResource EngineText}}" Width="*" IsReadOnly="True"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Grid>
+                </Border>
+            </Grid>
+        </Grid>
+
+        <!-- Progress bar -->
+        <Border Grid.Row="2" Background="#FAFAFA" BorderBrush="#DCDCDC" BorderThickness="0,1,0,0" Padding="8,5">
+            <DockPanel LastChildFill="True">
+                <TextBlock x:Name="TxtStatus" DockPanel.Dock="Left" Width="260"
+                           VerticalAlignment="Center" Foreground="#444"
+                           TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="TxtDiscType" DockPanel.Dock="Left" Width="300" Margin="6,0,0,0"
+                           VerticalAlignment="Center" Foreground="#0B6" FontWeight="SemiBold"
+                           TextTrimming="CharacterEllipsis"/>
+                <Button x:Name="BtnCancel" DockPanel.Dock="Right" Padding="14,2"
+                        Margin="8,0,0,0" Click="BtnCancel_Click" IsEnabled="False"/>
+                <Button x:Name="BtnIso" DockPanel.Dock="Right" Padding="14,2"
+                        Margin="8,0,0,0" Click="BtnIso_Click" IsEnabled="False"/>
+                <ProgressBar x:Name="Bar" Height="16" Minimum="0" Maximum="100" Value="0"
+                             VerticalAlignment="Center"/>
+            </DockPanel>
+        </Border>
+
+        <!-- Log -->
+        <TextBox x:Name="Log" Grid.Row="3" IsReadOnly="True" AcceptsReturn="True"
+                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                 FontFamily="Consolas" FontSize="12"
+                 BorderThickness="0,1,0,0" BorderBrush="#DCDCDC" Background="#FCFCFC"/>
+    </Grid>
+</Window>

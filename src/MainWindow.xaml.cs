@@ -1,0 +1,985 @@
+using System.Collections.ObjectModel;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using BDTool.Engine;
+using BDTool.Models;
+using Microsoft.Win32;
+using L = BDTool.Localization.Strings;
+
+namespace BDTool;
+
+public partial class MainWindow : Window
+{
+    private string? _bdmvRoot;
+    private Playlist? _currentPlaylist;
+    private PlayItem? _currentPi;
+    private int _currentPiIndex;
+    /// <summary>语言候选（可下拉选择，也可直接输入自定义值）。</summary>
+    public string[] LanguageOptions { get; } =
+    {
+        "zho", "chi", "yue", "jpn", "eng", "kor", "fre", "ger", "spa", "ita", "por", "rus", "und"
+    };
+    private readonly ObservableCollection<NewTrack> _newTracks = new();
+
+    // ---------- 本地化状态：语言切换后用这些字段重建界面文字 ----------
+    private TreeViewItem? _treeRoot;
+    private readonly List<(TreeViewItem Item, PlayItem PlayItem)> _piNodes = new();
+    private string? _discKind;      // 引擎诊断出的中文盘类型（数据值，显示时翻译）
+    private bool _discFailed;
+    private bool _discIs3D;
+    private bool _suppressLanguageEvent;
+    private string _statusKey = "status.ready";
+    private object?[] _statusArgs = Array.Empty<object?>();
+    private string _statusProgressRaw = "";
+    private int _statusProgressPct;
+    private bool _statusIsProgress;
+
+    public MainWindow(string? autoOpen = null, string? autoSup = null)
+    {
+        // 语言：优先读取上次保存的选择，没有则按系统区域判断（中文 → zh，否则 en）
+        L.Initialize();
+        InitializeComponent();
+        GridNew.ItemsSource = _newTracks;
+        InitializeLanguageCombo();
+        L.LanguageChanged += OnLanguageChanged;
+        Closed += (_, _) => L.LanguageChanged -= OnLanguageChanged;
+        ApplyLanguage();
+
+        LogLine(L.T("log.welcome"));
+        LogLine(L.T("log.welcome1"));
+        LogLine(L.T("log.welcome2"));
+        LogLine(L.T("log.welcome3"));
+        LogLine(L.T("log.welcome4"));
+        _newTracks.CollectionChanged += (_, _) => UpdateNewTrackCount();
+
+        LogLine(L.T("log.ready"));
+        LogLine(L.T("log.versionNote"));
+
+        if (!string.IsNullOrWhiteSpace(autoOpen))
+        {
+            Loaded += (_, _) =>
+            {
+                Load(autoOpen);
+                if (!string.IsNullOrWhiteSpace(autoSup)) AddSup(autoSup);
+            };
+        }
+    }
+
+    // ---------- 语言切换 ----------
+
+    private void InitializeLanguageCombo()
+    {
+        _suppressLanguageEvent = true;
+        try
+        {
+            CmbLang.Items.Clear();
+            CmbLang.Items.Add(L.LanguageSelfName(L.Zh));   // 中文
+            CmbLang.Items.Add(L.LanguageSelfName(L.En));   // English
+            CmbLang.SelectedIndex = L.IsZh ? 0 : 1;
+        }
+        finally
+        {
+            _suppressLanguageEvent = false;
+        }
+    }
+
+    private void CmbLang_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressLanguageEvent) return;
+        var lang = CmbLang.SelectedIndex == 1 ? L.En : L.Zh;
+        if (lang == L.Language) return;
+        L.SetLanguage(lang, persist: true);   // 触发 LanguageChanged → 立即刷新全部界面文字
+    }
+
+    private void OnLanguageChanged(object? sender, EventArgs e)
+    {
+        _suppressLanguageEvent = true;
+        try { CmbLang.SelectedIndex = L.IsZh ? 0 : 1; }
+        finally { _suppressLanguageEvent = false; }
+
+        ApplyLanguage();
+        LogLine(L.T("log.langChanged", L.LanguageSelfName(L.Language)));
+    }
+
+    /// <summary>把所有静态界面文字（含列头、提示、状态栏）刷新为当前语言。</summary>
+    private void ApplyLanguage()
+    {
+        Title = L.T("window.title");
+
+        BtnOpen.Content = L.T("main.open");
+        BtnOpen.ToolTip = L.T("main.openTip");
+        TxtHint.Text = L.T("main.hint");
+        TxtLangLabel.Text = L.T("main.language");
+        TxtPath.Text = _bdmvRoot ?? L.T("main.notLoaded");
+
+        TxtNewTrackCaption.Text = L.T("newTrack.title");
+        BtnAddSub.Content = L.T("main.addSub");
+        BtnAddAudio.Content = L.T("main.addAudio");
+        BtnConvert.Content = L.T("main.convert");
+        BtnConvert.ToolTip = L.T("main.convertTip");
+        BtnReplace.Content = L.T("main.replace");
+        BtnRemove.Content = L.T("main.remove");
+        BtnValidate.Content = L.T("main.validate");
+        ChkDual3D.Content = L.T("main.dual3d");
+        ChkDual3D.ToolTip = L.T("main.dual3dTip");
+        BtnBuild.Content = L.T("main.build");
+        BtnBuild.ToolTip = L.T("main.buildTip");
+
+        BtnCancel.Content = L.T("status.cancel");
+        BtnIso.Content = L.T("status.iso");
+        BtnIso.ToolTip = L.T("status.isoTip");
+        TxtDiscType.ToolTip = L.T("status.discTip");
+
+        // 列头按索引对应 XAML 里的列顺序（DataGridColumn 不在可视树里，无法用 x:Name 直接引用）
+        Grid1.Columns[0].Header = L.T("grid.delete");       // 删
+        Grid1.Columns[3].Header = L.T("grid.typeCode");     // 类型码
+        Grid1.Columns[4].Header = L.T("grid.kind");         // 归属
+        Grid1.Columns[5].Header = L.T("grid.codec");        // 编码
+        Grid1.Columns[6].Header = L.T("grid.language");     // 语言
+        Grid1.Columns[7].Header = L.T("grid.attributes");   // 属性
+
+        GridNew.Columns[0].Header = L.T("grid.file");        // 文件
+        GridNew.Columns[1].Header = L.T("grid.mediaType");   // 类型
+        GridNew.Columns[2].Header = L.T("grid.language");    // 语言
+        GridNew.Columns[3].Header = L.T("grid.delay");       // 延迟(ms)
+        GridNew.Columns[4].Header = L.T("grid.resolution");  // 分辨率
+        GridNew.Columns[5].Header = L.T("grid.frameRate");   // 帧率
+        GridNew.Columns[6].Header = L.T("grid.duration");    // 时长
+        GridNew.Columns[7].Header = L.T("grid.size");        // 大小
+        GridNew.Columns[8].Header = L.T("grid.displayName"); // 中名
+
+        UpdateNewTrackCount();
+        UpdateClipText();
+        UpdateDiscTypeText();
+        RefreshTreeTexts();
+        RefreshStatusText();
+
+        // 让“归属 / 类型”列里的引擎中文枚举值按新语言重新显示
+        Grid1.Items.Refresh();
+        GridNew.Items.Refresh();
+    }
+
+    private void UpdateNewTrackCount() =>
+        TxtNewCount.Text = L.T("main.newTrackCount", _newTracks.Count);
+
+    private void UpdateClipText()
+    {
+        if (_currentPi == null)
+        {
+            TxtClip.Text = L.T("main.noClip");
+            return;
+        }
+        var prefix = _currentPlaylist != null && _currentPlaylist.PlayItems.Count > 1
+            ? $"[PI#{_currentPiIndex + 1}/{_currentPlaylist.PlayItems.Count}] "
+            : "";
+        TxtClip.Text = prefix + L.DisplayEngineText(_currentPi.Header);
+    }
+
+    private void UpdateDiscTypeText()
+    {
+        if (_bdmvRoot == null) { TxtDiscType.Text = L.T("status.discNone"); return; }
+        if (_discFailed) { TxtDiscType.Text = L.T("status.discFailed"); return; }
+        var suffix = _discIs3D ? L.T("status.ssifDetected") : "";
+        TxtDiscType.Text = L.T("status.discType", L.Display(_discKind), suffix);
+    }
+
+    private void RefreshTreeTexts()
+    {
+        if (_treeRoot != null) _treeRoot.Header = L.T("tree.playlists", _treeRoot.Items.Count);
+        foreach (var (item, pi) in _piNodes)
+            item.Header = L.T("tree.piNode", pi.Clip, pi.DurationText, pi.Streams.Count);
+    }
+
+    // ---------- 状态栏 ----------
+
+    private void SetStatus(string key, params object?[] args)
+    {
+        _statusIsProgress = false;
+        _statusKey = key;
+        _statusArgs = args;
+        RefreshStatusText();
+    }
+
+    private void SetProgressStatus(string raw, int pct)
+    {
+        _statusIsProgress = true;
+        _statusProgressRaw = raw;
+        _statusProgressPct = pct;
+        RefreshStatusText();
+    }
+
+    private void RefreshStatusText()
+    {
+        if (!_statusIsProgress)
+        {
+            TxtStatus.Text = L.T(_statusKey, _statusArgs);
+            return;
+        }
+        var msg = TranslateProgress(_statusProgressRaw);
+        TxtStatus.Text = string.IsNullOrEmpty(msg) ? $"{_statusProgressPct}%" : $"{msg}  {_statusProgressPct}%";
+    }
+
+    /// <summary>BuildRunner / IsoRunner 传上来的进度消息是中文的技术串，只在显示时翻译（不改那两个文件）。</summary>
+    private static string TranslateProgress(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        switch (raw)
+        {
+            case "复制盘结构": return L.T("progress.copy");
+            case "3D 双路注入中": return L.T("progress.dual3d");
+            case "重封装中": return L.T("progress.remux");
+            case "校验": return L.T("progress.verify");
+            case "完成": return L.T("progress.done");
+            case "封装中": return L.T("progress.iso");
+            case "校验 UDF": return L.T("progress.verifyUdf");
+        }
+        int sp = raw.IndexOf(' ');
+        if (sp > 0)
+        {
+            var head = raw[..sp];
+            var tail = raw[(sp + 1)..];
+            if (head == "复制盘结构") return L.T("progress.copy") + " " + tail;
+            if (head == "封装中") return L.T("progress.iso") + " " + tail;
+        }
+        return raw; // 未知的新进度文案原样显示
+    }
+
+    private void BtnOpen_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFolderDialog { Title = L.T("dlg.openBdmvTitle") };
+        if (dlg.ShowDialog() != true) return;
+        Load(dlg.FolderName);
+    }
+
+    // ---------- 拖放与路径记忆 ----------
+
+    private static string? ReadSetting(string key) => L.ReadSetting(key);
+
+    private static void WriteSetting(string key, string value) => L.WriteSetting(key, value);
+
+    private void Window_Drop(object sender, DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        var items = e.Data.GetData(DataFormats.FileDrop) as string[];
+        if (items == null || items.Length == 0) return;
+        var dir = Directory.Exists(items[0]) ? items[0] : Path.GetDirectoryName(items[0]);
+        if (!string.IsNullOrEmpty(dir)) Load(dir);
+    }
+
+    private void Window_DragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void Load(string path)
+    {
+        Tree.Items.Clear();
+        Grid1.ItemsSource = null;
+        _currentPlaylist = null;
+        _currentPi = null;
+        _newTracks.Clear();
+        _treeRoot = null;
+        _piNodes.Clear();
+        _bdmvRoot = null;
+        _discKind = null;
+        _discFailed = false;
+        _discIs3D = false;
+        Log.Clear();
+        try { File.WriteAllText(LogPath, ""); } catch { }
+        TxtPath.Text = L.T("main.notLoaded");
+        UpdateClipText();
+        UpdateDiscTypeText();
+        ChkDual3D.Visibility = Visibility.Collapsed;
+        ChkDual3D.IsChecked = false;
+
+        var bdmv = Bdmv.Resolve(path);
+        if (bdmv == null)
+        {
+            LogLine(L.T("log.bdmvNotFound", path));
+            return;
+        }
+
+        _bdmvRoot = bdmv;
+        TxtPath.Text = bdmv;
+        LogLine(L.T("log.bdmvRoot", bdmv));
+
+        // 盘类型诊断：3D 盘（检测到 SSIF）时才显示「3D 双路注入」勾选框
+        try
+        {
+            var diag = DiscDiagnosis.Run(bdmv);
+            bool is3D = diag.Kind == "3D 盘";
+            _discKind = diag.Kind;
+            _discIs3D = is3D;
+            _discFailed = false;
+            UpdateDiscTypeText();
+            LogLine(L.T("log.discType", L.Display(diag.Kind), diag.Summary));
+            ChkDual3D.Visibility = is3D ? Visibility.Visible : Visibility.Collapsed;
+            ChkDual3D.IsEnabled = is3D;
+            if (!is3D) ChkDual3D.IsChecked = false;
+        }
+        catch (Exception ex)
+        {
+            _discFailed = true;
+            UpdateDiscTypeText();
+            ChkDual3D.Visibility = Visibility.Collapsed;
+            ChkDual3D.IsChecked = false;
+            LogLine(L.T("log.discFail", ex.Message));
+        }
+
+        var m2tsDir = Path.Combine(bdmv, "STREAM");
+        if (Directory.Exists(m2tsDir))
+        {
+            var clips = Directory.GetFiles(m2tsDir, "*.m2ts");
+            long total = 0;
+            foreach (var c in clips) total += new FileInfo(c).Length;
+            LogLine(L.T("log.stream", clips.Length, total / 1024.0 / 1024 / 1024));
+        }
+
+        var plDir = Path.Combine(bdmv, "PLAYLIST");
+        if (!Directory.Exists(plDir))
+        {
+            LogLine(L.T("log.noPlaylist"));
+            return;
+        }
+
+        var files = Directory.GetFiles(plDir, "*.mpls").OrderBy(f => f, StringComparer.Ordinal).ToArray();
+        LogLine(L.T("log.playlistCount", files.Length));
+        LogLine("");
+
+        _treeRoot = new TreeViewItem { Header = L.T("tree.playlists", files.Length), IsExpanded = true };
+        Tree.Items.Add(_treeRoot);
+
+        int ok = 0, fail = 0;
+        foreach (var f in files)
+        {
+            Playlist pl;
+            try { pl = MplsParser.Parse(f); ok++; }
+            catch (Exception ex)
+            {
+                fail++;
+                LogLine(L.T("log.parseFail", Path.GetFileName(f), ex.Message));
+                continue;
+            }
+
+            var node = new TreeViewItem { Header = pl.TreeNodeText, Tag = pl };
+            foreach (var pi in pl.PlayItems)
+            {
+                var piNode = new TreeViewItem
+                {
+                    Header = L.T("tree.piNode", pi.Clip, pi.DurationText, pi.Streams.Count),
+                    Tag = pi
+                };
+                node.Items.Add(piNode);
+                _piNodes.Add((piNode, pi));
+            }
+            _treeRoot.Items.Add(node);
+
+            LogLine($"  {pl.Name}  {pl.DurationText}  {pl.PlayItems.Count} PI  " +
+                    $"{pl.PlayItems.Sum(x => x.Streams.Count)} 轨  SubPath={pl.SubPathCount}");
+            foreach (var w in pl.Warnings) LogLine($"      ⚠ {w}");
+        }
+
+        LogLine("");
+        LogLine(L.T("log.loadDone", ok, fail));
+        if (_treeRoot.Items.Count > 0 && _treeRoot.Items[0] is TreeViewItem first) first.IsSelected = true;
+    }
+
+    private void Tree_Selected(object sender, RoutedPropertyChangedEventArgs<object> e)
+    {
+        if (e.NewValue is not TreeViewItem item) return;
+
+        switch (item.Tag)
+        {
+            case PlayItem pi:
+                ShowPlayItem(pi);
+                break;
+            case Playlist pl:
+                _currentPlaylist = pl;
+                if (pl.PlayItems.Count > 0) ShowPlayItem(pl.PlayItems[0]);
+                break;
+        }
+    }
+
+    private void ShowPlayItem(PlayItem pi)
+    {
+        _currentPi = pi;
+        _currentPiIndex = _currentPlaylist?.PlayItems.IndexOf(pi) ?? 0;
+        UpdateClipText();
+        Grid1.ItemsSource = pi.Streams;
+
+        var v = pi.Streams.FirstOrDefault(s => s.Kind == "主视频");
+        if (v != null)
+            LogLine(L.T("log.selected", pi.Clip, v.Codec, v.Attributes));
+    }
+
+    // ---------- 新增轨道 ----------
+
+    /// <summary>调用 sub2sup 把各种字幕格式转成 PGS（UHD 配置）。</summary>
+    private async void BtnConvert_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = L.T("dlg.subFileTitle"),
+            Filter = L.T("dlg.subFileFilter"),
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        var srcRoot = ReadSetting("Sub2SupSrc") ?? @"C:\BDTool\sub2sup\sub2sup-main\src";
+        if (!Directory.Exists(srcRoot))
+        {
+            LogLine(L.T("log.sub2supMissing", srcRoot));
+            LogLine(L.T("log.sub2supHint"));
+            return;
+        }
+
+        double fps = 23.976;
+        var v = _currentPi?.Streams.FirstOrDefault(s => s.Kind == "主视频");
+        if (v != null)
+            fps = v.RawRate switch
+            {
+                1 => 23.976, 2 => 24, 3 => 25, 4 => 29.97, 6 => 50, 7 => 59.94, _ => 23.976
+            };
+
+        var input = dlg.FileName;
+        var outSup = Path.Combine(Path.GetTempPath(),
+            Path.GetFileNameWithoutExtension(input) + ".uhd.sup");
+
+        LogLine("");
+        LogLine(L.T("log.sub2supCall", Path.GetFileName(input), fps));
+
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("py")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            foreach (var a in new[]
+            {
+                "-3", "-m", "sub2sup", "--cli", input,
+                "--out", outSup,
+                "--profile", "uhd",
+                "--hdr-target", "140",
+                "--fps", fps.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture),
+                "--verify",
+            }) psi.ArgumentList.Add(a);
+            psi.Environment["PYTHONPATH"] = srcRoot;
+            psi.Environment["PYTHONIOENCODING"] = "utf-8";
+
+            var log = new System.Text.StringBuilder();
+            using var p = System.Diagnostics.Process.Start(psi);
+            if (p == null) { LogLine(L.T("log.pythonFail")); return; }
+            p.OutputDataReceived += (_, ev) => { if (ev.Data != null) log.AppendLine(ev.Data); };
+            p.ErrorDataReceived += (_, ev) => { if (ev.Data != null) log.AppendLine(ev.Data); };
+            p.BeginOutputReadLine();
+            p.BeginErrorReadLine();
+            await Task.Run(() => p.WaitForExit());
+
+            if (!File.Exists(outSup))
+            {
+                LogLine(L.T("log.convertFail"));
+                foreach (var line in log.ToString().Split('\n').Take(12)) LogLine("   " + line.TrimEnd());
+                return;
+            }
+            foreach (var line in log.ToString().Split('\n').Where(x => x.Contains("自检") || x.Contains("写入完成")).Take(3))
+                LogLine("   " + line.Trim());
+
+            LogLine(L.T("log.convertDone", outSup));
+            AddSup(outSup);
+        }
+        catch (Exception ex)
+        {
+            LogLine(L.T("log.convertError", ex.Message));
+        }
+    }
+
+    private void BtnAddSub_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = L.T("dlg.supTitle"),
+            Filter = L.T("dlg.supFilter"),
+            Multiselect = true,
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        foreach (var f in dlg.FileNames) AddSup(f);
+    }
+
+    private void AddSup(string path)
+    {
+        var sup = SupFile.Load(path);
+        var lang = LanguageDetect.Detect(path);
+
+        var t = new NewTrack
+        {
+            FilePath = path,
+            MediaKind = "字幕",
+            FileSize = new FileInfo(path).Length,
+            Sup = sup,
+            SupWidth = sup.Width,
+            SupHeight = sup.Height,
+            SupFps = sup.FrameRate,
+            SupDuration = sup.DurationSeconds,
+            Language = lang,
+            Resolution = sup.ResolutionText,
+            FrameRateText = sup.FrameRateText,
+            DurationText = sup.DurationSeconds > 0
+                ? TimeSpan.FromSeconds(sup.DurationSeconds).ToString(@"hh\:mm\:ss\.fff")
+                : "",
+        };
+
+        _newTracks.Add(t);
+
+        LogLine(L.T("log.addSub", t.FileName));
+        LogLine(L.T("log.subLang", lang, StreamEntry.LanguageName(lang)));
+        LogLine(L.T("log.subInfo", sup.ResolutionText, sup.FrameRateText, t.DurationText, sup.SegmentCount));
+        if (!sup.Valid) foreach (var w in sup.Warnings) LogLine($"   ⚠ {w}");
+
+        CheckSupAgainstVideo(t);
+    }
+
+    private void CheckSupAgainstVideo(NewTrack t)
+    {
+        if (_currentPi == null) return;
+        var v = _currentPi.Streams.FirstOrDefault(s => s.Kind == "主视频");
+        if (v == null) return;
+
+        var (vw, vh) = FormatToSize(v.RawFormat);
+        var vfps = RateToFps(v.RawRate);
+
+        if (t.SupWidth > 0 && vw > 0 && (t.SupWidth != vw || t.SupHeight != vh))
+            LogLine(L.T("log.warnSupSize", t.SupWidth, t.SupHeight, vw, vh));
+
+        if (t.SupFps > 0 && vfps > 0 && Math.Abs(t.SupFps - vfps) > 0.01)
+            LogLine(L.T("log.warnSupFps", t.SupFps, vfps));
+
+        if (t.SupDuration > 0 && t.SupDuration > _currentPi.DurationSeconds + 0.5)
+            LogLine(L.T("log.warnSupDur", t.DurationText, _currentPi.DurationText));
+    }
+
+    private void BtnAddAudio_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = L.T("dlg.audioTitle"),
+            Filter = L.T("dlg.audioFilter"),
+            Multiselect = true,
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        foreach (var f in dlg.FileNames)
+        {
+            var lang = LanguageDetect.Detect(f);
+            var t = new NewTrack
+            {
+                FilePath = f,
+                MediaKind = "音轨",
+                FileSize = new FileInfo(f).Length,
+                Language = lang,
+                DurationText = "",
+            };
+            _newTracks.Add(t);
+            LogLine(L.T("log.addAudio", t.FileName, lang, t.SizeText));
+        }
+    }
+
+    private void BtnRemove_Click(object sender, RoutedEventArgs e)
+    {
+        if (GridNew.SelectedItem is NewTrack t)
+        {
+            _newTracks.Remove(t);
+            LogLine(L.T("log.removeTrack", t.FileName));
+        }
+    }
+
+    // ---------- 校验 ----------
+
+    private void BtnValidate_Click(object sender, RoutedEventArgs e)
+    {
+        LogLine("");
+        LogLine(L.T("log.validateHeader"));
+
+        if (_currentPi == null) { LogLine(L.T("log.needPlaylist")); return; }
+        if (_newTracks.Count == 0) { LogLine(L.T("log.needTracks")); return; }
+
+        var v = _currentPi.Streams.FirstOrDefault(s => s.Kind == "主视频");
+        if (v == null) { LogLine(L.T("log.noMainVideo")); return; }
+
+        int err = 0, warn = 0;
+
+        var (vw, vh) = FormatToSize(v.RawFormat);
+        var vfps = RateToFps(v.RawRate);
+
+        LogLine(L.T("log.mainVideo", _currentPi.Clip, v.Codec, vw, vh, vfps, _currentPi.DurationText));
+
+        long videoBytes = 0;
+        var clipFile = Path.Combine(_bdmvRoot ?? "", "STREAM", _currentPi.Clip + ".m2ts");
+        if (File.Exists(clipFile)) videoBytes = new FileInfo(clipFile).Length;
+
+        double videoMbps = videoBytes > 0 && _currentPi.DurationSeconds > 0
+            ? videoBytes * 8.0 / _currentPi.DurationSeconds / 1_000_000
+            : 0;
+        LogLine(L.T("log.mainSize", videoBytes / 1024.0 / 1024 / 1024, videoMbps));
+
+        double addMbps = 0;
+        foreach (var t in _newTracks)
+        {
+            if (t.Sup is { DurationSeconds: > 0 } s)
+            {
+                double mb = t.FileSize * 8.0 / s.DurationSeconds / 1_000_000;
+                addMbps += mb;
+                LogLine(L.T("log.trackBitrate", t.FileName, t.SizeText, t.DurationText, mb));
+            }
+
+            if (t.Language == "und")
+            {
+                LogLine(L.T("log.warnLang", t.FileName));
+                warn++;
+            }
+
+            if (t.SupWidth > 0 && (t.SupWidth != vw || t.SupHeight != vh))
+            {
+                LogLine(L.T("log.errRes", t.FileName, t.SupWidth, t.SupHeight, vw, vh));
+                err++;
+            }
+
+            if (t.SupFps > 0 && Math.Abs(t.SupFps - vfps) > 0.01)
+            {
+                LogLine(L.T("log.errFps", t.FileName, t.SupFps, vfps));
+                err++;
+            }
+
+            if (t.SupDuration > 0 && t.SupDuration > _currentPi.DurationSeconds + 0.5)
+            {
+                LogLine(L.T("log.errDur", t.FileName));
+                err++;
+            }
+
+            if (Math.Abs(t.DelayMs) > 5000)
+            {
+                LogLine(L.T("log.warnDelay", t.FileName, t.DelayMs));
+                warn++;
+            }
+        }
+
+        double total = videoMbps + addMbps;
+        LogLine(L.T("log.bitrateBudget", videoMbps, addMbps, total));
+        if (total > 128) { LogLine(L.T("log.bitrateOver")); err++; }
+
+        LogLine(err == 0
+            ? (warn == 0 ? L.T("log.validatePass") : L.T("log.validatePassWarn", warn))
+            : L.T("log.validateFail", err));
+    }
+
+    // ---------- 构建计划 ----------
+
+    private void BtnPlan_Click(object sender, RoutedEventArgs e)
+    {
+        LogLine("");
+        LogLine(L.T("log.planHeader"));
+
+        if (_bdmvRoot == null || _currentPi == null) { LogLine(L.T("log.planNeedLoad")); return; }
+        if (_newTracks.Count == 0) { LogLine(L.T("log.planNoTracks")); return; }
+
+        var pl = _currentPlaylist;
+        var pi = _currentPi;
+
+        LogLine(L.T("log.planSource", _bdmvRoot));
+        LogLine(L.T("log.planPlaylist", pl?.Name, pl?.DurationText));
+        LogLine(L.T("log.planClip", pi.Clip, pi.DurationText, pi.Streams.Count));
+        LogLine("");
+
+        LogLine(L.T("log.planOrder"));
+        int idx = pi.Streams.Count;
+        foreach (var t in _newTracks)
+        {
+            idx++;
+            LogLine(L.T("log.planTrack", idx, L.Display(t.MediaKind), t.FileName, t.Language, t.DelayMs));
+        }
+
+        LogLine("");
+        LogLine(L.T("log.planFiles"));
+        LogLine(L.T("log.planFile1", pi.Clip));
+        LogLine(L.T("log.planFile2", pi.Clip));
+        LogLine(L.T("log.planFile3", pl?.Name, _newTracks.Count));
+
+        LogLine("");
+        LogLine(L.T("log.planNotes"));
+        LogLine(L.T("log.planNote1"));
+        LogLine(L.T("log.planNote2"));
+        LogLine(L.T("log.planNote3"));
+        LogLine("");
+        LogLine(L.T("log.planTodo"));
+    }
+
+    private void BtnReplace_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentPi == null) { LogLine(L.T("log.replaceNeedPlaylist")); return; }
+        if (Grid1.SelectedItem is not StreamEntry se) { LogLine(L.T("log.replaceNeedStream")); return; }
+
+        var dlg = new OpenFileDialog
+        {
+            Title = L.T("dlg.replaceTitle", se.Pid, L.Display(se.Kind), se.Codec),
+            Filter = L.T("dlg.replaceFilter"),
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        var path = dlg.FileName;
+        bool isSup = path.EndsWith(".sup", StringComparison.OrdinalIgnoreCase);
+        var lang = LanguageDetect.Detect(path);
+        SupFile? sup = isSup ? SupFile.Load(path) : null;
+
+        var t = new NewTrack
+        {
+            FilePath = path,
+            MediaKind = isSup ? "字幕" : "音轨",
+            FileSize = new FileInfo(path).Length,
+            Language = lang,
+            TargetPid = se.Pid,
+            Sup = sup,
+            SupWidth = sup?.Width ?? 0,
+            SupHeight = sup?.Height ?? 0,
+            SupFps = sup?.FrameRate ?? 0,
+            SupDuration = sup?.DurationSeconds ?? 0,
+            Resolution = sup?.ResolutionText ?? "",
+            FrameRateText = sup?.FrameRateText ?? "",
+            DurationText = sup != null && sup.DurationSeconds > 0
+                ? TimeSpan.FromSeconds(sup.DurationSeconds).ToString(@"hh\:mm\:ss\.fff")
+                : "",
+        };
+
+        _newTracks.Add(t);
+        se.Marked = true;
+        Grid1.Items.Refresh();
+        LogLine(L.T("log.replaced", se.Pid, L.Display(se.Kind), t.FileName, lang));
+    }
+
+    private CancellationTokenSource? _cts;
+    private string? _lastBuildRoot;
+
+    private async void BtnBuild_Click(object sender, RoutedEventArgs e)
+    {
+        if (_bdmvRoot == null || _currentPi == null || _currentPlaylist == null)
+        {
+            LogLine(L.T("log.needLoad"));
+            return;
+        }
+
+        var dlg = new OpenFolderDialog { Title = L.T("dlg.outDirTitle") };
+        var lastOut = ReadSetting("LastOutput");
+        if (!string.IsNullOrEmpty(lastOut) && Directory.Exists(lastOut)) dlg.InitialDirectory = lastOut;
+        if (dlg.ShowDialog() != true) return;
+        var outRoot = dlg.FolderName;
+        WriteSetting("LastOutput", outRoot);
+
+        var remove = _currentPi.Streams.Where(s => s.Marked).Select(s => s.Pid).ToHashSet();
+
+        if (remove.Count == 0 && _newTracks.Count == 0)
+        {
+            LogLine(L.T("log.nothingToDo"));
+            return;
+        }
+
+        var tracks = new List<TrackSpec>();
+        foreach (var t in _newTracks)
+        {
+            ushort pid = t.TargetPid;
+            if (pid == 0)
+            {
+                var used = _currentPi.Streams.Select(s => s.Pid).ToHashSet();
+                foreach (var x in tracks) used.Add(x.Pid);
+                ushort b = t.MediaKind == "字幕" ? (ushort)0x12A0 : (ushort)0x1100;
+                pid = b;
+                for (int i = 0; i < 32; i++) { if (!used.Contains((ushort)(b + i))) { pid = (ushort)(b + i); break; } }
+            }
+            var langCode = (t.Language ?? "").Trim().ToLowerInvariant();
+            if (langCode.Length != 3)
+            {
+                LogLine(L.T("log.badLangCode", t.Language));
+                langCode = "und";
+            }
+            tracks.Add(new TrackSpec
+            {
+                Kind = t.MediaKind == "字幕" ? TrackKind.Subtitle : TrackKind.Audio,
+                Path = t.FilePath,
+                Pid = pid,
+                Language = langCode,
+                DelayMs = t.DelayMs,
+            });
+        }
+
+        var useDual = ChkDual3D.IsChecked == true && ChkDual3D.Visibility == Visibility.Visible;
+        if (useDual)
+        {
+            LogLine("");
+            LogLine(L.T("log.dual3d"));
+            LogLine(L.T("log.dual3d2"));
+        }
+
+        var o = new BuildRunner.Options
+        {
+            SourceBdmv = _bdmvRoot,
+            OutputRoot = outRoot,
+            PlaylistFile = _currentPlaylist.Name,
+            Clip = _currentPi.Clip,
+            PiIndex = _currentPiIndex,
+            Remove = remove,
+            Tracks = tracks,
+            Dual3D = useDual,
+            Log = s => Dispatcher.Invoke(() => LogLine(s)),
+            Progress = (pct, msg) => Dispatcher.Invoke(() =>
+            {
+                Bar.Value = pct;
+                SetProgressStatus(msg, pct);
+            }),
+            Token = default,
+        };
+
+        _cts = new CancellationTokenSource();
+        o.Token = _cts.Token;
+        _lastBuildRoot = outRoot;
+        BtnBuild.IsEnabled = false;
+        BtnCancel.IsEnabled = true;
+        Bar.Value = 0;
+        LogLine("");
+        LogLine(L.T("log.buildStart"));
+        try
+        {
+            var r = await Task.Run(() => BuildRunner.Run(o));
+            if (r.Ok) LogLine("========== " + r.Summary + " ==========");
+            else LogLine(L.T("log.buildResultFail", r.Summary));
+            BtnIso.IsEnabled = r.Ok;
+            if (r.Ok && !string.IsNullOrEmpty(r.OutputRoot)) _lastBuildRoot = r.OutputRoot;
+            SetStatus(r.Ok ? "status.buildDone" : "status.buildFailed");
+            if (r.Ok) Bar.Value = 100;
+        }
+        catch (Exception ex)
+        {
+            LogLine(L.T("log.buildException", ex.Message));
+            SetStatus("status.buildError");
+        }
+        finally
+        {
+            BtnBuild.IsEnabled = true;
+            BtnCancel.IsEnabled = false;
+            _cts.Dispose();
+            _cts = null;
+        }
+    }
+
+    private void BtnCancel_Click(object sender, RoutedEventArgs e)
+    {
+        _cts?.Cancel();
+        SetStatus("status.canceling");
+        LogLine(L.T("log.cancelRequest"));
+    }
+
+    private async void BtnIso_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lastBuildRoot == null || !Directory.Exists(Path.Combine(_lastBuildRoot, "BDMV")))
+        {
+            LogLine(L.T("log.needBuild"));
+            return;
+        }
+
+        var dlg = new SaveFileDialog
+        {
+            Title = L.T("dlg.isoTitle"),
+            Filter = L.T("dlg.isoFilter"),
+            FileName = Path.GetFileName(_lastBuildRoot) + ".iso",
+            InitialDirectory = Path.GetDirectoryName(_lastBuildRoot),
+        };
+        if (dlg.ShowDialog() != true) return;
+
+        var o = new IsoRunner.Options
+        {
+            RootFolder = _lastBuildRoot,
+            IsoPath = dlg.FileName,
+            Label = "BDROM",
+            Log = s => Dispatcher.Invoke(() => LogLine(s)),
+            Progress = (pct, msg) => Dispatcher.Invoke(() =>
+            {
+                Bar.Value = pct;
+                SetProgressStatus(msg, pct);
+            }),
+        };
+
+        _cts = new CancellationTokenSource();
+        o.Token = _cts.Token;
+        BtnIso.IsEnabled = false;
+        BtnBuild.IsEnabled = false;
+        BtnCancel.IsEnabled = true;
+        Bar.Value = 0;
+        LogLine("");
+        LogLine(L.T("log.isoStart"));
+        try
+        {
+            var r = await Task.Run(() => IsoRunner.Run(o));
+            if (r.Ok) LogLine("========== " + r.Summary + " ==========");
+            else LogLine(L.T("log.isoResultFail", r.Summary));
+            SetStatus(r.Ok ? "status.isoDone" : "status.isoFailed");
+        }
+        catch (Exception ex)
+        {
+            LogLine(L.T("log.isoException", ex.Message));
+            SetStatus("status.isoError");
+        }
+        finally
+        {
+            BtnIso.IsEnabled = true;
+            BtnBuild.IsEnabled = true;
+            BtnCancel.IsEnabled = false;
+            _cts.Dispose();
+            _cts = null;
+        }
+    }
+
+    private ushort AllocPid(ushort basePid, HashSet<ushort> remove)
+    {
+        var used = _currentPi!.Streams.Select(s => s.Pid).ToHashSet();
+        for (int i = 0; i < 32; i++)
+        {
+            ushort p = (ushort)(basePid + i);
+            if (!used.Contains(p) || remove.Contains(p)) return p;
+        }
+        return basePid;
+    }
+
+    // ---------- 工具 ----------
+
+    private static (int W, int H) FormatToSize(int fmt) => fmt switch
+    {
+        1 or 3 => (720, 480),
+        2 => (720, 576),
+        4 or 6 => (1920, 1080),
+        5 => (1280, 720),
+        8 => (3840, 2160),
+        _ => (0, 0),
+    };
+
+    private static double RateToFps(int rate) => rate switch
+    {
+        1 => 23.976, 2 => 24, 3 => 25, 4 => 29.97, 6 => 50, 7 => 59.94, _ => 0,
+    };
+
+    private void Window_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key == System.Windows.Input.Key.F5) { BtnValidate_Click(this, new RoutedEventArgs()); e.Handled = true; }
+        else if (e.Key == System.Windows.Input.Key.F6) { BtnPlan_Click(this, new RoutedEventArgs()); e.Handled = true; }
+    }
+
+    private static readonly string LogPath = Path.Combine(AppContext.BaseDirectory, "BDTool.log");
+
+    private void LogLine(string s)
+    {
+        var line = $"[{DateTime.Now:HH:mm:ss}] {s}";
+        Log.AppendText(line + Environment.NewLine);
+        Log.ScrollToEnd();
+        try { File.AppendAllText(LogPath, line + Environment.NewLine); } catch { /* 日志不可写时忽略 */ }
+    }
+}

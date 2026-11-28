@@ -1,0 +1,48 @@
+# ===== .NET 构建产物 =====
+bin/
+obj/
+*.pdb
+*.user
+*.suo
+.vs/
+TestResults/
+
+# ===== 根目录已构建产物（构建/部署时从 src/bin 拷出来）=====
+BDTool.exe
+BDTool.dll
+BDTool.deps.json
+BDTool.runtimeconfig.json
+BDTool.log
+
+# ===== 运行日志 =====
+run_*.log
+
+# ===== 媒体 / 光盘镜像（体积大，且多为版权素材）=====
+*.iso
+*.iso.log
+*.m2ts
+*.ssif
+*.sup
+*.dts
+*.dtshd
+
+# ===== 第三方软件与压缩包（体积大且涉及版权）=====
+tools/
+ImgBurn/
+*.rar
+*.zip
+
+# 未改名的第三方工具解压目录（IGEditor / Quick BD Menu / BD Demuxer Pro，含破解版）
+# 仅本地参考研究，不随仓库分发
+/BD Demuxer Pro*/
+/IGEditor*/
+/Quick BD Menu*/
+
+# ===== 本地文件，不入库 =====
+PUSH.md
+# 误重定向产生的杂项输出（非源码），本地保留、不入库
+/src/Dragon
+
+# ===== Python（sub2sup 自带 .gitignore，这里兜底）=====
+__pycache__/
+*.py[cod]

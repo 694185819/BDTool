@@ -1,0 +1,328 @@
+[中文](README.md)
+
+# BDTool 0.2 — Blu-ray Disc Editor
+
+A command-line tool for adding or removing subtitle and audio tracks on Blu-ray
+discs (BDMV), rebuilding the index files, and packaging the result into a
+playable ISO. It supports single-segment discs, seamless-branching discs, and 3D
+discs (SSIF/MVC).
+
+- Main program: `BDTool.exe` (repository root, after deployment)
+- Source: `src/` (.NET, WPF)
+- Build: `cd src; dotnet build -c Release --nologo`
+- Deploy: `Copy-Item src\bin\Release\net10.0-windows\* . -Recurse -Force`
+
+> The GUI starts only when no arguments are given; with any argument the program
+> runs a command, or prints an error and exits.
+>
+> Exit codes: 0 = success, 2 = unknown command / missing arguments / preflight abort.
+>
+> Every run with arguments writes `run_<timestamp>.log` next to the executable
+> (capped at 4 MB). Report files and engine logs are in Chinese; `--help` and
+> `--version` can be switched to English with `--lang en` (see §9).
+
+---
+
+## 1. Commands at a glance
+
+| Command | Purpose |
+|---|---|
+| `--help` | Categorized command reference; exit code 0 |
+| `--version` | Program version, build time, runtime |
+| `--dump <job file>` | Scan the disc structure and list every playlist with its streams (job file: two lines — BDMV path, report path) |
+| `--diag <BDMV> <report>` | Disc-type diagnosis: single-segment / seamless-branching / 3D, with playlist details and clip-reuse statistics |
+| `--verify <BDMV> <report>` | Integrity check: actual packet count per clip vs. the count declared in CLPI; detects truncation or replacement |
+| `--compare <source BDMV> <output BDMV> <report>` | Compare a build against the source: file differences, added/removed streams, attribute changes |
+| `--epscan <m2ts> <clpi> <report>` | EP_map scan cross-check (H.264 / HEVC) |
+| `--dtsinfo <file> <report>` | DTS / DTS-HD parsing self-check (frame count, channels, sample rate, duration) |
+| `--sup <job file>` | SUP subtitle file information (job file: two lines — SUP path, report path) |
+| `--pidscan <m2ts> <report>` | PID packet-count statistics |
+| `--refs <BDMV> <report>` | Reference check: list the reference relationships between playlists and clips |
+| `--apply2 <job file>` | **Core**: single-segment injection (subtitle / audio / track removal + CLPI/MPLS rebuild) |
+| `--inject3d <job file> <report>` | **3D one-shot dual path**: inject the same set of new PIDs into both m2ts and SSIF, and update the 2D/3D playlists and CLPI |
+| `--iso <job file>` | ISO packaging (UDF 2.50 + automatic CERTIFICATE padding) |
+| `--guibuild <job file>` | Batch build using the GUI workflow |
+
+Seamless-branching specific:
+
+| Command | Purpose |
+|---|---|
+| `--plan <mpls> <sup> <report>` | Segmentation plan: where subtitles fall on the playlist timeline and how that maps to clip-local time in each clip |
+| `--split <mpls> <sup> <output dir> <report>` | Split subtitles per clip — one SUP per clip |
+| `--injectclips <BDMV> <mpls> <sup> <output dir> <PID> <report> [count] [clip filter]` | Inject clip by clip |
+| `--finish <BDMV> <mpls name> <comma-separated clips> <PID> <report>` | Rebuild each clip's CLPI and append the stream to every PI |
+| `--mplsall <BDMV> <comma-separated clips> <PID> <report>` | Disc-wide consistency: append the stream to every playlist that references only this set of clips |
+
+---
+
+## 2. Typical workflows
+
+### 2.1 Single-segment disc (most common)
+
+```
+# 1) Inspect the disc
+BDTool.exe --diag "X:\disc\BDMV" diag.txt
+
+# 2) Prepare the injection (copy the source disc into a build directory first)
+#    job.txt:
+#      SRC_M2TS=X:\disc\BDMV\STREAM\00001.m2ts
+#      DST_M2TS=Y:\build\BDMV\STREAM\00001.m2ts
+#      SRC_MPLS=X:\disc\BDMV\PLAYLIST\00001.mpls
+#      DST_MPLS=Y:\build\BDMV\PLAYLIST\00001.mpls
+#      SRC_CLPI=X:\disc\BDMV\CLIPINF\00001.clpi
+#      DST_CLPI=Y:\build\BDMV\CLIPINF\00001.clpi
+#      PI=0
+#      SUB=12A2|zho|0|C:\subs\zh.sup
+#      AUD=1102|zho|0|C:\audio\zh.ac3
+BDTool.exe --apply2 job.txt
+
+# 3) Package the ISO
+#    iso.txt: build directory, ISO path, volume label, log path
+BDTool.exe --iso iso.txt
+
+# 4) Compare the result
+BDTool.exe --compare "X:\disc\BDMV" "Y:\build\BDMV" cmp.txt
+```
+
+### 2.2 Seamless-branching disc (the feature is split into segments)
+
+```
+BDTool.exe --diag   "X:\disc\BDMV" diag.txt
+BDTool.exe --plan   "X:\disc\BDMV\PLAYLIST\00001.mpls" "C:\subs\zh.sup" plan.txt
+BDTool.exe --split  "X:\disc\BDMV\PLAYLIST\00001.mpls" "C:\subs\zh.sup" Y:\split rep.txt
+BDTool.exe --injectclips "X:\disc\BDMV" "X:\disc\BDMV\PLAYLIST\00001.mpls" "C:\subs\zh.sup" Y:\out 12A2 inj.txt
+BDTool.exe --finish "Y:\build\BDMV" 00001.mpls "00501,00503,00506" 12A2 fin.txt
+BDTool.exe --iso    iso.txt
+```
+
+Key points:
+
+- Subtitles are split along the playlist timeline, but are written into each
+  clip using **absolute PTS inside that clip**, so the injection base must be 0
+  when injecting (`--injectclips` already does this internally).
+- A clip referenced by several PIs is injected only once.
+- Playlists that reference clips which were not injected are skipped by
+  `--mplsall`, and the report explains why.
+
+### 2.3 3D disc (SSIF/MVC) — one-shot dual-path injection is recommended
+
+```
+# 1) Confirm the disc type and that SSIF is complete
+BDTool.exe --diag   "X:\disc\BDMV" diag.txt
+BDTool.exe --verify "X:\disc\BDMV" ver.txt
+
+# 2) One-shot dual-path injection
+#    (source disc is read-only; output goes to the working directory; same-named files are overwritten)
+#    inject3d.txt:
+#      SRC_BDMV=X:\disc\BDMV
+#      DST_BDMV=Y:\build\BDMV
+#      MPLS=00001.mpls
+#      PID=1207
+#      SUB=1207|zho|0|C:\subs\zh.sup
+#      AUD=1103|zho|0|C:\audio\zh.dtshd
+BDTool.exe --inject3d inject3d.txt report.txt
+
+# 3) Validate / package
+BDTool.exe --verify "Y:\build\BDMV" ver2.txt
+BDTool.exe --iso    iso.txt
+```
+
+What the one-shot dual path does:
+
+- It decides from the file system whether the clip has a
+  `STREAM\SSIF\<clip>.ssif`: if yes, the track is injected into both m2ts and
+  ssif; if not, only into the m2ts.
+- Both paths use **the same new PID and the same base PTS**, so subtitle and
+  audio timelines stay aligned.
+- The source disc's m2ts / ssif / mpls / clpi are only read; output is written
+  into `DST_BDMV`. After injection the CLPI EP_map is rebuilt, and the track is
+  appended to every playlist that references only this clip (one for the 3D
+  SubPath playlist and one for the 2D playlist).
+- A line-by-line log (`[双路] 2D 路径完成 …` / `[双路] 3D 路径完成 …`) and the
+  self-check conclusion are written into the report.
+
+The GUI offers the same capability: after opening a BDMV, the status bar shows
+`盘类型：3D 盘（检测到 SSIF）` ("disc type: 3D disc, SSIF detected") and the
+toolbar shows a `3D 双路注入` checkbox; with it checked, `开始构建` ("start
+build") performs the dual-path injection.
+
+> The older manual two-pass `--apply2` flow still works: for the 3D path point
+> `SRC_M2TS` at the `.ssif` and `SRC_MPLS` at the playlist carrying the SubPath,
+> then run `--apply2` a second time for the 2D m2ts.
+
+Measured result: SSIF and m2ts are structurally identical (4-byte ATS + 188-byte
+TS packet, 192 bytes per record), so inserting subtitle packets does not break
+the base/dependent view pairing.
+
+---
+
+## 3. Job file format
+
+`--apply2`:
+
+```
+SRC_M2TS=   source m2ts (point at the .ssif for the 3D path)
+DST_M2TS=   output m2ts
+SRC_MPLS=   source playlist
+DST_MPLS=   output playlist
+SRC_CLPI=   source CLPI
+DST_CLPI=   output CLPI
+PI=         PlayItem index (0-based, default 0)
+REMOVE=     PIDs to remove, comma-separated hex (optional)
+SUB=        PID|language|delay_ms|subtitle file path   (repeatable)
+AUD=        PID|language|delay_ms|audio file path      (repeatable)
+```
+
+`--iso`: line 1 source directory, line 2 ISO path, line 3 volume label, line 4
+log path.
+
+`--inject3d` (KEY=value; SUB/AUD may repeat; omit PID or write 0 to use `PID=`):
+
+```
+SRC_BDMV=   source disc BDMV directory (read-only)
+DST_BDMV=   working BDMV directory (output is written here; same-named files are overwritten)
+MPLS=       playlist file name, e.g. 00001.mpls
+PID=        default new PID (hex)
+SUB=        PID|language|delay_ms|subtitle file path   (repeatable)
+AUD=        PID|language|delay_ms|audio file path      (repeatable)
+REMOVE=     existing PIDs to remove, comma-separated hex (optional)
+```
+
+---
+
+## 4. Supported formats
+
+| Kind | Support |
+|---|---|
+| Video | H.264 / HEVC (including UHD HDR10; the Dolby Vision enhancement layer is passed through only) |
+| Audio injection | AC-3 / E-AC-3 / DTS / DTS-HD MA (the `.dtshd` container header is stripped automatically) |
+| Subtitle injection | SUP (PGS) |
+| Subtitle conversion | via `sub2sup/` (requires `PYTHONPATH=src`) |
+| 3D | SSIF (MVC) can be injected; `--inject3d` handles m2ts + SSIF in one shot with the same new PID set |
+
+Language codes must be 3-letter ISO 639-2 (`zho` / `jpn` / `eng`); anything else
+falls back to `und` when written.
+
+---
+
+## 5. Known limitations
+
+```
+· The MVC interleaver for 3D discs is not rebuilt: subtitle/audio tracks can be
+  inserted into SSIF, but the video cannot be changed
+· 3D MPLS extension data (SSIF-related) is preserved as-is, not recalculated —
+  same behaviour as the legacy manual two-pass --apply2 flow
+· Multi-entry seamless-branching discs: each entry playlist has to be split
+  separately (--mplsall only handles playlists that reference clips which were
+  already injected)
+· DTS-HD MA injection has been verified lossless, but only MA streams that carry
+  a core frame are supported
+· The Dolby Vision enhancement layer (0x1015) is passed through, not parsed
+· Menu (IG) editing has been removed
+```
+
+---
+
+## 6. Source layout
+
+```
+src/Engine/
+  M2tsSplicer.cs    track injection core (192-byte record copy + insert + PMT maintenance)
+  DtsFile.cs        DTS / DTS-HD MA parsing (streaming, AU model)
+  Ac3File.cs        AC-3
+  Eac3File.cs       E-AC-3
+  PgsReader.cs      SUP parsing
+  SupFile.cs        SUP information
+  EpScan.cs         EP_map scan (H.264 + HEVC, cross-packet AU state machine)
+  ClpiRebuild.cs    CLPI rebuild
+  ClpiAdjust.cs     CLPI fine-tuning
+  MplsParser.cs     playlist parsing
+  BdmvWriter.cs     MPLS/CLPI writing (STN append/remove)
+  BuildRunner.cs    build flow orchestration
+  IsoRunner.cs      ISO packaging (drives ImgBurn)
+  CompareReport.cs  build-vs-source comparison
+  DiscDiagnosis.cs  disc structure diagnosis
+  DualPathBuilder.cs 3D dual-path injection (m2ts + SSIF, same PID set, one-shot MPLS/CLPI update)
+  PlaylistTimeline.cs seamless-branching timeline mapping
+  PlaylistInjection.cs seamless-branching subtitle splitting
+  LanguageDetect.cs language detection
+  M2tsProbe.cs / PgsReader.cs / ReferenceScan.cs
+src/MainWindow.xaml(.cs)  GUI
+src/App.xaml.cs           command-line entry point
+```
+
+---
+
+## 7. External dependencies
+
+```
+ImgBurn/ImgBurn.exe           ISO packaging
+sub2sup/sub2sup-main/         SRT/ASS → SUP (py -3 app_main.py, requires PYTHONPATH=src)
+tools/IGEditor etc.           Reference tools (GUI, not used by automation)
+```
+
+---
+
+## 8. Third-party components
+
+- **sub2sup** — subtitle conversion to SUP (SRT/ASS/VobSub → PGS). The complete
+  source is vendored under `sub2sup/sub2sup-main/` and keeps its original
+  license (MIT — see `LICENSE` in that directory). Copyright remains with the
+  original authors.
+- **ImgBurn** — ISO packaging. External dependency, not distributed with this
+  repository; `--iso` invokes a local `ImgBurn/ImgBurn.exe`. Obtain it from the
+  ImgBurn website and comply with its license.
+- **IGEditor / Quick BD Menu / BD Demuxer Pro** — reference and research only.
+  Not distributed with this repository and not used by any automated flow; they
+  are excluded through `.gitignore` (`tools/`, the related archives and the
+  extracted directories).
+
+---
+
+## 9. Interface language (Chinese / English)
+
+The UI supports two languages, Chinese and English, switchable at runtime, and
+remembers your choice.
+
+**GUI**
+
+- The `语言 / Language` dropdown at the right of the toolbar (中文 / English)
+  switches at any time: all visible text refreshes immediately, no restart
+  needed.
+- The choice is persisted as `UiLanguage=zh|en` in
+  `%APPDATA%\BDTool\settings.txt` and reused on the next start (the same file
+  also holds `LastOutput` and `Sub2SupSrc`).
+- On first start (no saved preference yet) it follows the system locale:
+  Chinese when `CultureInfo.CurrentUICulture` is Chinese, English otherwise.
+
+**Command line**
+
+- The language used by `--help` / `--version` follows the `--lang zh|en`
+  argument or the `BDTOOL_LANG` environment variable; the default is Chinese.
+  It affects only the current process and does not write the settings file.
+
+```
+BDTool.exe --help                      # Chinese
+BDTool.exe --help --lang en            # English
+BDTool.exe --version --lang=en         # English
+set BDTOOL_LANG=en && BDTool.exe --help
+```
+
+**Scope**
+
+- Bilingual: all GUI-visible text (buttons / column headers / hints / status bar
+  / UI-flow messages in the log), `--help`, `--version`.
+- Still Chinese: report file contents, engine-level technical details in the log
+  (raw output of BuildRunner / IsoRunner / the individual parsers), and engine
+  data values (playlist names, enum values such as `主视频` — only the displayed
+  text is translated, the data itself is unchanged).
+
+**Adding UI text**
+
+- All strings live in `src/Localization/Strings.cs` (a `key → (Chinese,
+  English)` dictionary plus language persistence).
+- Give the element an `x:Name` in XAML, then assign by key in
+  `MainWindow.ApplyLanguage()`.
+- Chinese data values coming from the engine layer (disc type, stream ownership,
+  …) are display-translated through `Strings.Display()` without changing the
+  data.

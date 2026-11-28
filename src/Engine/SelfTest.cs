@@ -1,0 +1,1035 @@
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+
+namespace BDTool.Engine;
+
+/// <summary>
+/// 核心算法自检套件（命令行 --selftest）：用合成数据 + 真实盘只读副本，秒级回归
+/// 最容易悄悄坏掉的算法，不依赖外部素材、不启动 GUI、不修改源盘文件。
+///
+/// 覆盖：
+///   A. EpScan —— H.264 / HEVC 的 NAL 类型判定、跨包 AU 状态机
+///   B. MPLS STN 追加（AppendPgToMpls / AppendAudioToMpls）
+///   C. CLPI ProgramInfo 追加（AppendPgToClpi / AppendAudioToClpi）
+///   D. InjectGuard —— 源 clip 包数 / 输出目标预检
+///   E. PlaylistTimeline —— 播放列表时间轴映射
+///   F. 192 字节记录的同步字节
+///
+/// 输出约定：每项一行 "✓ 名称" 或 "✗ 名称 — 原因"；素材缺失的检查记 "⚠ 跳过 名称 — 原因"；
+/// 末尾汇总 "通过 X / 失败 Y"。临时文件全部放在 %TEMP%\bdtool_selftest\ 下，结束时删除。
+/// </summary>
+public static class SelfTest
+{
+    /// <summary>m2ts 记录长度：4 字节 ATS + 188 字节 TS 包。</summary>
+    private const int RecordSize = 192;
+
+    /// <summary>188 字节 TS 包去掉 4 字节包头后的负载容量。</summary>
+    private const int TsPayloadMax = 184;
+
+    /// <summary>合成流里统一使用的视频 PID（与零售蓝光主视频一致）。</summary>
+    private const ushort VideoPid = 0x1011;
+
+    /// <summary>素材根目录（任务给定；路径变化时按目录名在 I:\ 下兜底查找）。</summary>
+    private const string KikiBdmvExact =
+        @"I:\[魔女宅急便][Kiki's Delivery Service Majo no Takkyuubin][魔女の宅急便][BDMV+BDISO][2160p 1080p][MOVIE][UHDx1+FHD MGVCx1][JP]\UHDBDROM\BDMV";
+
+    private const string DragonNestBdmvExact =
+        @"I:\BDTest\[龙之谷：破晓奇兵 Dragon Nest - Warriors' Dawn 2014][3D+2D][DIY简繁双语][MT][32.69GB]\BDMV";
+
+    /// <summary>上一次 Run 的失败项数（供命令入口决定退出码；0 = 全部通过）。</summary>
+    public static int LastFailed { get; private set; }
+
+    // ================================================================ 入口
+
+    /// <summary>
+    /// 跑全部自检，返回人类可读的检查清单；log 不为空时每完成一项就实时回调一行。
+    /// 无论检查成败都不抛异常（框架自身故障也折算成一项失败），临时文件在返回前删除。
+    /// </summary>
+    public static string Run(Action<string> log)
+    {
+        var c = new Checklist(log);
+        var sw = Stopwatch.StartNew();
+        var tempRoot = Path.Combine(Path.GetTempPath(), "bdtool_selftest");
+        var tempDir = Path.Combine(tempRoot, $"run_{DateTime.Now:yyyyMMdd_HHmmss}_{Environment.ProcessId}");
+
+        try
+        {
+            Directory.CreateDirectory(tempDir);
+            c.Line("BDTool 核心算法自检套件（合成数据 + 真实盘只读副本）");
+            c.Line($"临时目录：{tempDir}");
+
+            var kiki = ResolveBdmv(KikiBdmvExact, "魔女宅急便", "Kiki");
+            var dragon = ResolveBdmv(DragonNestBdmvExact, "龙之谷", "Dragon Nest");
+
+            RunEpScan(c, tempDir);
+            RunMpls(c, tempDir, kiki);
+            RunClpi(c, tempDir, kiki);
+            RunGuard(c, tempDir);
+            RunTimeline(c, dragon, kiki);
+            RunSyncBytes(c, kiki ?? dragon);
+        }
+        catch (Exception ex)
+        {
+            c.Fatal(ex);
+        }
+        finally
+        {
+            Cleanup(tempDir, tempRoot);
+        }
+
+        c.Line("");
+        if (c.Skipped > 0) c.Line($"跳过 {c.Skipped} 项（素材缺失或无法解析，不影响其它检查）");
+        c.Line($"耗时 {sw.Elapsed.TotalSeconds:F2}s");
+        c.Line($"通过 {c.Passed} / 失败 {c.Failed}");
+        LastFailed = c.Failed;
+        return c.Text();
+    }
+
+    // ================================================================ 检查清单
+
+    private sealed class Checklist
+    {
+        private readonly List<string> _lines = new();
+        private readonly Action<string>? _log;
+
+        public Checklist(Action<string>? log) => _log = log;
+
+        public int Passed { get; private set; }
+        public int Failed { get; private set; }
+        public int Skipped { get; private set; }
+
+        public void Line(string line = "")
+        {
+            _lines.Add(line);
+            try { _log?.Invoke(line); } catch { /* 回调异常不影响自检本身 */ }
+        }
+
+        /// <summary>跑一项检查：通过记 ✓，异常记 ✗（原因取异常消息）。</summary>
+        public void Item(string name, Action body)
+        {
+            try
+            {
+                body();
+                Passed++;
+                Line("✓ " + name);
+            }
+            catch (CheckFailed ex)
+            {
+                Failed++;
+                Line($"✗ {name} — {Flatten(ex.Message)}");
+            }
+            catch (Exception ex)
+            {
+                Failed++;
+                Line($"✗ {name} — {ex.GetType().Name}: {Flatten(ex.Message)}");
+            }
+        }
+
+        /// <summary>素材缺失 / 无法解析：整组跳过，不算失败。</summary>
+        public void Skip(string name, string reason)
+        {
+            Skipped++;
+            Line($"⚠ 跳过 {name} — {Flatten(reason)}");
+        }
+
+        /// <summary>自检框架自身故障：折算成一项失败，保证命令仍然给出结论。</summary>
+        public void Fatal(Exception ex)
+        {
+            Failed++;
+            Line("✗ 自检框架 — " + Flatten(ex.ToString()));
+        }
+
+        public string Text() => string.Join(Environment.NewLine, _lines);
+    }
+
+    /// <summary>单项检查失败（区别于框架异常，消息即给人看的原因）。</summary>
+    private sealed class CheckFailed : Exception
+    {
+        public CheckFailed(string message) : base(message) { }
+    }
+
+    // ================================================================ A. EpScan
+
+    private static void RunEpScan(Checklist c, string tempDir)
+    {
+        c.Line("");
+        c.Line("【A】EpScan 合成 TS 流（192 字节记录 = 4 字节 ATS + 188 字节 TS）");
+
+        const long ptsH264 = 900000;   // 10 s @ 90kHz
+        const long ptsHevc = 180000;   //  2 s @ 90kHz
+
+        c.Item("A1 H.264 合成 AU（AUD + SPS + IDR）→ 1 个 IDR Entry", () =>
+        {
+            var es = Concat(H264Aud(), H264Sps(), H264Idr());
+            var payload = Concat(PesHeader(ptsH264, es.Length), es);
+            var path = Path.Combine(tempDir, "A_h264.m2ts");
+            File.WriteAllBytes(path, BuildM2ts(new[] { (VideoPid, true, payload) }));
+
+            var entries = EpScan.Scan(path, VideoPid);
+            Must(entries.Count == 1, $"期望 1 个 Entry，实际 {entries.Count}");
+            Must(entries[0].Pts == ptsH264, $"IDR PTS 期望 {ptsH264}，实际 {entries[0].Pts}");
+            Must(entries[0].Spn == 0, $"IDR SPN 期望 0（PES 头所在包），实际 {entries[0].Spn}");
+        });
+
+        c.Item("A2 HEVC 合成 AU（AUD + IDR_W_RADL）→ 1 个 IRAP Entry", () =>
+        {
+            var es = Concat(HevcAud(), HevcIdr());
+            var payload = Concat(PesHeader(ptsHevc, es.Length), es);
+            var path = Path.Combine(tempDir, "A_hevc.m2ts");
+            File.WriteAllBytes(path, BuildM2ts(new[] { (VideoPid, true, payload) }));
+
+            var entries = EpScan.Scan(path, VideoPid);
+            Must(entries.Count == 1, $"期望 1 个 Entry，实际 {entries.Count}");
+            Must(entries[0].Pts == ptsHevc, $"IDR PTS 期望 {ptsHevc}，实际 {entries[0].Pts}");
+            Must(entries[0].Spn == 0, $"IDR SPN 期望 0（PES 头所在包），实际 {entries[0].Spn}");
+        });
+
+        c.Item("A3 H.264 IDR 起始码跨 TS 包边界 → 仍识别为 1 个 Entry", () =>
+        {
+            // 第 1 包 ES 负载正好 170 字节（14 字节 PES 头 + 170 = 184），
+            // 末尾两字节是 IDR 起始码的前半段 00 00；第 2 包以 01 65 88 84 开头。
+            var head = Concat(H264Aud(), H264Sps());                  // 12 字节
+            var filler = Repeat(0xFF, TsPayloadMax - 14 - head.Length - 2);   // 156 字节
+            var p1 = Concat(PesHeader(ptsH264, 16), head, filler, new byte[] { 0x00, 0x00 });
+            var p2 = Concat(new byte[] { 0x01, 0x65, 0x88, 0x84 }, Repeat(0xFF, TsPayloadMax - 4));
+
+            var path = Path.Combine(tempDir, "A_h264_cross.m2ts");
+            File.WriteAllBytes(path, BuildM2ts(new[] { (VideoPid, true, p1), (VideoPid, false, p2) }));
+
+            var entries = EpScan.Scan(path, VideoPid);
+            Must(entries.Count == 1, $"起始码跨包后应仍识别出 1 个 Entry，实际 {entries.Count}");
+            Must(entries[0].Pts == ptsH264, $"PTS 期望 {ptsH264}，实际 {entries[0].Pts}");
+            Must(entries[0].Spn == 0, $"SPN 期望 0（PES 头所在包），实际 {entries[0].Spn}");
+        });
+
+        c.Item("A4 非 IDR 切片（H.264 0x41）→ 0 个 Entry", () =>
+        {
+            var es = Concat(H264Aud(), H264Sps(), H264NonIdr());
+            var payload = Concat(PesHeader(ptsH264, es.Length), es);
+            var path = Path.Combine(tempDir, "A_h264_nonidr.m2ts");
+            File.WriteAllBytes(path, BuildM2ts(new[] { (VideoPid, true, payload) }));
+
+            var entries = EpScan.Scan(path, VideoPid);
+            Must(entries.Count == 0,
+                 $"非 IDR 切片不应产生 Entry，实际 {entries.Count} 个（首个 PTS={entries.FirstOrDefault()?.Pts}）");
+        });
+
+        c.Item("A5 HEVC IDR 起始码跨 TS 包边界 → 仍识别为 1 个 Entry", () =>
+        {
+            var head = HevcAud();                                      // 5 字节
+            var filler = Repeat(0xFF, TsPayloadMax - 14 - head.Length - 2);   // 163 字节
+            var p1 = Concat(PesHeader(ptsHevc, 10), head, filler, new byte[] { 0x00, 0x00 });
+            var p2 = Concat(new byte[] { 0x01, 0x26, 0x01 }, Repeat(0xFF, TsPayloadMax - 3));
+
+            var path = Path.Combine(tempDir, "A_hevc_cross.m2ts");
+            File.WriteAllBytes(path, BuildM2ts(new[] { (VideoPid, true, p1), (VideoPid, false, p2) }));
+
+            var entries = EpScan.Scan(path, VideoPid);
+            Must(entries.Count == 1, $"起始码跨包后应仍识别出 1 个 Entry，实际 {entries.Count}");
+            Must(entries[0].Pts == ptsHevc, $"PTS 期望 {ptsHevc}，实际 {entries[0].Pts}");
+            Must(entries[0].Spn == 0, $"SPN 期望 0（PES 头所在包），实际 {entries[0].Spn}");
+        });
+    }
+
+    // ================================================================ B. MPLS STN
+
+    private static void RunMpls(Checklist c, string tempDir, string? bdmv)
+    {
+        c.Line("");
+        c.Line("【B】MPLS STN 追加（AppendPgToMpls / AppendAudioToMpls）");
+
+        if (bdmv == null)
+        {
+            c.Skip("B MPLS STN 追加测试", "找不到魔女宅急便 BDMV 素材（I: 盘或路径变化）");
+            return;
+        }
+        var srcMpls = Path.Combine(bdmv, "PLAYLIST", "00001.mpls");
+        if (!File.Exists(srcMpls))
+        {
+            c.Skip("B MPLS STN 追加测试", $"素材不存在：{srcMpls}");
+            return;
+        }
+
+        byte[] srcBytes;
+        MplsLayout src;
+        try
+        {
+            srcBytes = File.ReadAllBytes(srcMpls);
+            src = ParseMplsLayout(srcBytes);
+        }
+        catch (Exception ex)
+        {
+            c.Skip("B MPLS STN 追加测试", $"素材结构无法解析（{Path.GetFileName(srcMpls)}）：{ex.Message}");
+            return;
+        }
+
+        c.Item("B1 MPLS 追加 PG：长度 +16、原有记录逐字节不变、新记录在 PG 组末尾、PG 计数 +1", () =>
+        {
+            var copy = Path.Combine(tempDir, "B_00001.mpls");
+            File.Copy(srcMpls, copy, true);            // 只读复制到 %TEMP%，源盘不动
+            var dstPath = Path.Combine(tempDir, "B_00001_pg.mpls");
+            Quietly(() => BdmvWriter.AppendPgToMpls(copy, dstPath, 0x12A2, "zho", 0));
+
+            var dstBytes = File.ReadAllBytes(dstPath);
+            var dst = ParseMplsLayout(dstBytes);
+
+            Must(dstBytes.Length == srcBytes.Length + 16,
+                 $"文件长度 {srcBytes.Length} → {dstBytes.Length}，期望 +16");
+            Must(dst.StnLen == src.StnLen + 16, $"STN 长度 {src.StnLen} → {dst.StnLen}，期望 +16");
+            Must(dst.ListPos == src.ListPos, $"PlayList 偏移 {src.ListPos} → {dst.ListPos}，不应变化");
+            Must(dst.MarkPos == src.MarkPos + 16, $"PlayListMark 偏移 {src.MarkPos} → {dst.MarkPos}，期望 +16");
+            if (src.ExtPos > 0)
+                Must(dst.ExtPos == src.ExtPos + 16, $"Extension 偏移 {src.ExtPos} → {dst.ExtPos}，期望 +16");
+            Must(dst.SecBodyEnd == src.SecBodyEnd + 16,
+                 $"PlayList 段长 {src.SecLen} → {dst.SecLen}，期望 +16");
+
+            var expectCounts = (int[])src.Counts.Clone();
+            expectCounts[2]++;
+            for (int i = 0; i < 8; i++)
+                Must(dst.Counts[i] == expectCounts[i],
+                     $"STN 计数 #{i}（v/a/pg/ig/sa/sv/pip/dv）{src.Counts[i]} → {dst.Counts[i]}，期望 {expectCounts[i]}");
+
+            Must(BytesEqual(src.Video, dst.Video), "原有视频记录被改动");
+            Must(BytesEqual(src.Audio, dst.Audio), "原有音轨记录被改动");
+            Must(BytesEqual(src.Tail, dst.Tail), "PG 组之后的菜单/次音轨/次视频/DV 记录被改动");
+            Must(dst.Pg.Length == src.Pg.Length + 16,
+                 $"PG 组字节 {src.Pg.Length} → {dst.Pg.Length}，期望 +16");
+            Must(dst.Pg.AsSpan(0, src.Pg.Length).SequenceEqual(src.Pg), "原有字幕记录被改动");
+
+            var expect = new byte[]
+            {
+                0x09, 0x01, 0x12, 0xA2, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x05, 0x90, (byte)'z', (byte)'h', (byte)'o', 0x00,
+            };
+            var got = dst.Pg.AsSpan(src.Pg.Length, 16).ToArray();
+            Must(got.AsSpan().SequenceEqual(expect),
+                 $"新 PG 记录期望 {Hex(expect)}，实际 {Hex(got)}");
+
+            Must(dstBytes.AsSpan(src.PiEnd + 16, src.SecBodyEnd - src.PiEnd)
+                         .SequenceEqual(srcBytes.AsSpan(src.PiEnd, src.SecBodyEnd - src.PiEnd)),
+                 "PlayItem 之后的 SubPath 区被改动");
+            Must(dstBytes.AsSpan(dst.SecBodyEnd).SequenceEqual(srcBytes.AsSpan(src.SecBodyEnd)),
+                 "PlayListMark / Extension 区被改动");
+
+            var pl = MplsParser.Parse(dstPath);
+            Must(pl.PlayItems.Count > 0, "回读 MPLS 没有 PlayItem");
+            var pgs = pl.PlayItems[0].Streams.Where(s => s.Kind.StartsWith("字幕")).ToList();
+            Must(pgs.Count == src.Counts[2] + src.Counts[6] + 1,
+                 $"回读字幕轨 {pgs.Count} 条，期望 {src.Counts[2] + src.Counts[6] + 1}");
+            var added = pgs[^1];
+            Must(added.Pid == 0x12A2, $"回读新字幕轨 PID 0x{added.Pid:X4}，期望 0x12A2");
+            Must(added.CodingType == 0x90, $"回读新字幕轨 coding 0x{added.CodingType:X2}，期望 0x90");
+            Must(added.Language == "zho", $"回读新字幕轨 lang \"{added.Language}\"，期望 zho");
+        });
+
+        c.Item("B2 MPLS 追加音轨：长度 +16、原有记录逐字节不变、新记录在音轨组末尾、音轨计数 +1", () =>
+        {
+            var copy = Path.Combine(tempDir, "B_00001b.mpls");
+            File.Copy(srcMpls, copy, true);
+            var dstPath = Path.Combine(tempDir, "B_00001_audio.mpls");
+            BdmvWriter.AppendAudioToMpls(copy, dstPath, 0x1103, "zho", 6, 48000, 0x86, 0);
+
+            var dstBytes = File.ReadAllBytes(dstPath);
+            var dst = ParseMplsLayout(dstBytes);
+
+            Must(dstBytes.Length == srcBytes.Length + 16,
+                 $"文件长度 {srcBytes.Length} → {dstBytes.Length}，期望 +16");
+            Must(dst.StnLen == src.StnLen + 16, $"STN 长度 {src.StnLen} → {dst.StnLen}，期望 +16");
+            Must(dst.MarkPos == src.MarkPos + 16, $"PlayListMark 偏移 {src.MarkPos} → {dst.MarkPos}，期望 +16");
+            if (src.ExtPos > 0)
+                Must(dst.ExtPos == src.ExtPos + 16, $"Extension 偏移 {src.ExtPos} → {dst.ExtPos}，期望 +16");
+
+            var expectCounts = (int[])src.Counts.Clone();
+            expectCounts[1]++;
+            for (int i = 0; i < 8; i++)
+                Must(dst.Counts[i] == expectCounts[i],
+                     $"STN 计数 #{i}（v/a/pg/ig/sa/sv/pip/dv）{src.Counts[i]} → {dst.Counts[i]}，期望 {expectCounts[i]}");
+
+            Must(BytesEqual(src.Video, dst.Video), "原有视频记录被改动");
+            Must(BytesEqual(src.Pg, dst.Pg), "原有字幕记录被改动");
+            Must(BytesEqual(src.Tail, dst.Tail), "音轨组之后的菜单/次音轨/次视频/DV 记录被改动");
+            Must(dst.Audio.Length == src.Audio.Length + 16,
+                 $"音轨组字节 {src.Audio.Length} → {dst.Audio.Length}，期望 +16");
+            // 原有音轨记录必须整体前移不变 → 新记录只能追加在音轨组末尾，而不是插到第一条之后
+            Must(dst.Audio.AsSpan(0, src.Audio.Length).SequenceEqual(src.Audio), "原有音轨记录被改动");
+
+            var expect = new byte[]
+            {
+                0x09, 0x01, 0x11, 0x03, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x05, 0x86, 0x61, (byte)'z', (byte)'h', (byte)'o',
+            };
+            var got = dst.Audio.AsSpan(src.Audio.Length, 16).ToArray();
+            Must(got.AsSpan().SequenceEqual(expect),
+                 $"新音轨记录期望 {Hex(expect)}，实际 {Hex(got)}");
+
+            Must(dstBytes.AsSpan(src.PiEnd + 16, src.SecBodyEnd - src.PiEnd)
+                         .SequenceEqual(srcBytes.AsSpan(src.PiEnd, src.SecBodyEnd - src.PiEnd)),
+                 "PlayItem 之后的 SubPath 区被改动");
+            Must(dstBytes.AsSpan(dst.SecBodyEnd).SequenceEqual(srcBytes.AsSpan(src.SecBodyEnd)),
+                 "PlayListMark / Extension 区被改动");
+
+            var pl = MplsParser.Parse(dstPath);
+            Must(pl.PlayItems.Count > 0, "回读 MPLS 没有 PlayItem");
+            var auds = pl.PlayItems[0].Streams.Where(s => s.Kind == "主音轨").ToList();
+            Must(auds.Count == src.Counts[1] + 1, $"回读音轨 {auds.Count} 条，期望 {src.Counts[1] + 1}");
+            var srcAudioPids = RecordPids(src.Audio);
+            for (int i = 0; i < srcAudioPids.Count; i++)
+                Must(i < auds.Count && auds[i].Pid == srcAudioPids[i],
+                     $"原有音轨 #{i + 1} PID 变成 0x{(i < auds.Count ? auds[i].Pid : 0):X4}，期望 0x{srcAudioPids[i]:X4}");
+            var added = auds[^1];
+            Must(added.Pid == 0x1103, $"回读新音轨 PID 0x{added.Pid:X4}，期望 0x1103（应在音轨组末尾）");
+            Must(added.CodingType == 0x86, $"回读新音轨 coding 0x{added.CodingType:X2}，期望 0x86");
+            Must(added.Language == "zho", $"回读新音轨 lang \"{added.Language}\"，期望 zho");
+        });
+    }
+
+    // ================================================================ C. CLPI
+
+    private static void RunClpi(Checklist c, string tempDir, string? bdmv)
+    {
+        c.Line("");
+        c.Line("【C】CLPI ProgramInfo 追加（AppendPgToClpi / AppendAudioToClpi）");
+
+        if (bdmv == null)
+        {
+            c.Skip("C CLPI ProgramInfo 追加测试", "找不到魔女宅急便 BDMV 素材（I: 盘或路径变化）");
+            return;
+        }
+        var srcClpi = Path.Combine(bdmv, "CLIPINF", "00001.clpi");
+        if (!File.Exists(srcClpi))
+        {
+            c.Skip("C CLPI ProgramInfo 追加测试", $"素材不存在：{srcClpi}");
+            return;
+        }
+
+        byte[] srcBytes;
+        ClpiLayout src;
+        try
+        {
+            srcBytes = File.ReadAllBytes(srcClpi);
+            src = ParseClpiLayout(srcBytes);
+        }
+        catch (Exception ex)
+        {
+            c.Skip("C CLPI ProgramInfo 追加测试", $"素材结构无法解析（{Path.GetFileName(srcClpi)}）：{ex.Message}");
+            return;
+        }
+
+        c.Item("C1 CLPI 追加 PG：长度 +24、流数 +1、原流记录逐字节不变、新记录 12 A2 15 90 7A 68 6F", () =>
+        {
+            var copy = Path.Combine(tempDir, "C_00001.clpi");
+            File.Copy(srcClpi, copy, true);             // 只读复制到 %TEMP%，源盘不动
+            var dstPath = Path.Combine(tempDir, "C_00001_pg.clpi");
+            BdmvWriter.AppendPgToClpi(copy, dstPath, 0x12A2, "zho");
+
+            var dst = ParseClpiLayout(File.ReadAllBytes(dstPath));
+
+            Must(dst.Bytes.Length == srcBytes.Length + 24,
+                 $"文件长度 {srcBytes.Length} → {dst.Bytes.Length}，期望 +24");
+            Must(dst.ProgLen == src.ProgLen + 24, $"ProgramInfo 长度 {src.ProgLen} → {dst.ProgLen}，期望 +24");
+            Must(dst.NumStreams == src.NumStreams + 1, $"流数 {src.NumStreams} → {dst.NumStreams}，期望 +1");
+            Must(dst.NumGroups == src.NumGroups, $"流组数 {src.NumGroups} → {dst.NumGroups}，不应变化");
+            Must(dst.ProgAddr == src.ProgAddr, $"ProgramInfo 偏移 {src.ProgAddr} → {dst.ProgAddr}，不应变化");
+
+            Must(BE32(dst.Bytes, 16) == src.CpiAddr + 24,
+                 $"CPI 偏移 {src.CpiAddr} → {BE32(dst.Bytes, 16)}，期望 +24");
+            Must(BE32(dst.Bytes, 20) == src.MarkAddr + 24,
+                 $"ClipMark 偏移 {src.MarkAddr} → {BE32(dst.Bytes, 20)}，期望 +24");
+            if (src.ExtAddr > 0)
+                Must(BE32(dst.Bytes, 24) == src.ExtAddr + 24,
+                     $"Extension 偏移 {src.ExtAddr} → {BE32(dst.Bytes, 24)}，期望 +24");
+
+            Must(dst.Bytes.AsSpan(0, 16).SequenceEqual(srcBytes.AsSpan(0, 16)),
+                 "CLPI 固定头（0..16）被改动");
+            Must(dst.Bytes.AsSpan(src.ProgAddr + 4, 8).SequenceEqual(srcBytes.AsSpan(src.ProgAddr + 4, 8)),
+                 "ProgramInfo 头（spn_start / PMT PID）被改动");
+
+            for (int i = 0; i < src.NumStreams; i++)
+                Must(dst.Streams[i].AsSpan().SequenceEqual(src.Streams[i]),
+                     $"原有流记录 #{i + 1}（PID 0x{BE16(src.Streams[i], 0):X4}）被改动");
+
+            var expect7 = new byte[] { 0x12, 0xA2, 0x15, 0x90, (byte)'z', (byte)'h', (byte)'o' };
+            var added = dst.Streams[^1];
+            Must(added.AsSpan(0, 7).SequenceEqual(expect7),
+                 $"新流记录前 7 字节期望 {Hex(expect7)}，实际 {Hex(added.AsSpan(0, 7))}");
+            for (int i = 7; i < added.Length; i++)
+                Must(added[i] == 0, $"新流记录第 {i + 1} 字节应为 0，实际 0x{added[i]:X2}");
+
+            Must(dst.Bytes.AsSpan(src.CpiAddr + 24).SequenceEqual(srcBytes.AsSpan(src.CpiAddr)),
+                 "ProgramInfo 之后的 CPI / ClipMark / Extension 区被改动");
+        });
+
+        c.Item("C2 CLPI 追加音轨：长度 +24、流数 +1、原流记录逐字节不变、新记录 coding 0x86", () =>
+        {
+            var copy = Path.Combine(tempDir, "C_00001b.clpi");
+            File.Copy(srcClpi, copy, true);
+            var dstPath = Path.Combine(tempDir, "C_00001_audio.clpi");
+            BdmvWriter.AppendAudioToClpi(copy, dstPath, 0x1103, "zho", 6, 48000, 0x86);
+
+            var dst = ParseClpiLayout(File.ReadAllBytes(dstPath));
+
+            Must(dst.Bytes.Length == srcBytes.Length + 24,
+                 $"文件长度 {srcBytes.Length} → {dst.Bytes.Length}，期望 +24");
+            Must(dst.ProgLen == src.ProgLen + 24, $"ProgramInfo 长度 {src.ProgLen} → {dst.ProgLen}，期望 +24");
+            Must(dst.NumStreams == src.NumStreams + 1, $"流数 {src.NumStreams} → {dst.NumStreams}，期望 +1");
+            Must(dst.NumGroups == src.NumGroups, $"流组数 {src.NumGroups} → {dst.NumGroups}，不应变化");
+
+            Must(BE32(dst.Bytes, 16) == src.CpiAddr + 24,
+                 $"CPI 偏移 {src.CpiAddr} → {BE32(dst.Bytes, 16)}，期望 +24");
+            Must(BE32(dst.Bytes, 20) == src.MarkAddr + 24,
+                 $"ClipMark 偏移 {src.MarkAddr} → {BE32(dst.Bytes, 20)}，期望 +24");
+            if (src.ExtAddr > 0)
+                Must(BE32(dst.Bytes, 24) == src.ExtAddr + 24,
+                     $"Extension 偏移 {src.ExtAddr} → {BE32(dst.Bytes, 24)}，期望 +24");
+
+            for (int i = 0; i < src.NumStreams; i++)
+                Must(dst.Streams[i].AsSpan().SequenceEqual(src.Streams[i]),
+                     $"原有流记录 #{i + 1}（PID 0x{BE16(src.Streams[i], 0):X4}）被改动");
+
+            // 音轨条目：pid(2) + 属性长度 21 + coding 0x86 + 格式/采样率 0x61（6ch / 48kHz）+ lang zho
+            var expect8 = new byte[] { 0x11, 0x03, 0x15, 0x86, 0x61, (byte)'z', (byte)'h', (byte)'o' };
+            var added = dst.Streams[^1];
+            Must(added.AsSpan(0, 8).SequenceEqual(expect8),
+                 $"新流记录前 8 字节期望 {Hex(expect8)}，实际 {Hex(added.AsSpan(0, 8))}");
+            for (int i = 8; i < added.Length; i++)
+                Must(added[i] == 0, $"新流记录第 {i + 1} 字节应为 0，实际 0x{added[i]:X2}");
+
+            Must(dst.Bytes.AsSpan(src.CpiAddr + 24).SequenceEqual(srcBytes.AsSpan(src.CpiAddr)),
+                 "ProgramInfo 之后的 CPI / ClipMark / Extension 区被改动");
+        });
+    }
+
+    // ================================================================ D. InjectGuard
+
+    private static void RunGuard(Checklist c, string tempDir)
+    {
+        c.Line("");
+        c.Line("【D】InjectGuard 预检护栏");
+
+        var srcM2ts = Path.Combine(tempDir, "D_clip.m2ts");
+        var okClpi = Path.Combine(tempDir, "D_ok.clpi");
+        var badClpi = Path.Combine(tempDir, "D_bad.clpi");
+        var dstDir = Path.Combine(tempDir, "D_dst");
+        var dstM2ts = Path.Combine(dstDir, "D_clip.m2ts");
+        try
+        {
+            Directory.CreateDirectory(dstDir);
+            WriteFakeClip(srcM2ts, 1000);
+            WriteFakeClpi(okClpi, 1000);
+            WriteFakeClpi(badClpi, 2000);
+            WriteFakeClip(dstM2ts, 1);              // 已存在的目标文件
+        }
+        catch (Exception ex)
+        {
+            c.Skip("D InjectGuard 预检", "无法准备临时文件：" + ex.Message);
+            return;
+        }
+
+        c.Item("D1 源 clip 包数 1000 ≠ CLPI 声明 2000 → 中止（GuardAbortException）", () =>
+            ExpectAbort(() => InjectGuard.CheckSourceClip(srcM2ts, badClpi, _ => { }), "CheckSourceClip"));
+
+        c.Item("D2 源 clip 包数 1000 == CLPI 声明 1000 → 不中止", () =>
+        {
+            var log = new List<string>();
+            try { InjectGuard.CheckSourceClip(srcM2ts, okClpi, log.Add); }
+            catch (Exception ex)
+            {
+                throw new CheckFailed($"不应中止，却抛出 {ex.GetType().Name}：{Flatten(ex.Message)}");
+            }
+            Must(log.Count > 0, "预检没有输出任何日志");
+        });
+
+        c.Item("D3 输出目标与源是同一个文件 → 中止", () =>
+            ExpectAbort(() => InjectGuard.CheckOutputTarget(srcM2ts, srcM2ts, true, _ => { }), "CheckOutputTarget"));
+
+        c.Item("D4 输出目标已存在且未给 OVERWRITE → 中止", () =>
+            ExpectAbort(() => InjectGuard.CheckOutputTarget(srcM2ts, dstM2ts, false, _ => { }), "CheckOutputTarget"));
+
+        c.Item("D5 输出目标已存在且给了 OVERWRITE → 不中止", () =>
+        {
+            var log = new List<string>();
+            try { InjectGuard.CheckOutputTarget(srcM2ts, dstM2ts, true, log.Add); }
+            catch (Exception ex)
+            {
+                throw new CheckFailed($"OVERWRITE=1 时不应中止，却抛出 {ex.GetType().Name}：{Flatten(ex.Message)}");
+            }
+            Must(log.Count > 0, "预检没有输出任何日志");
+        });
+    }
+
+    // ================================================================ E. PlaylistTimeline
+
+    private static void RunTimeline(Checklist c, string? dragonBdmv, string? kikiBdmv)
+    {
+        c.Line("");
+        c.Line("【E】PlaylistTimeline 时间轴映射");
+
+        // 优先多段播放列表（能真正测分段映射）；00003 是任务点名的“501 段循环列表”，
+        // 现盘上若不存在就依次退到多段的其他列表，最后才是单片盘 1 段的 00001。
+        var candidates = new List<string>();
+        void AddCandidates(string? bdmv, params string[] names)
+        {
+            if (bdmv == null) return;
+            foreach (var n in names) candidates.Add(Path.Combine(bdmv, "PLAYLIST", n));
+        }
+        AddCandidates(dragonBdmv, "00003.mpls", "00040.mpls", "00025.mpls", "00002.mpls", "00001.mpls");
+        AddCandidates(kikiBdmv, "00001.mpls");
+
+        PlaylistTimeline? tl = null;
+        string? usedPath = null;
+        var errors = new List<string>();
+        foreach (var p in candidates)
+        {
+            if (!File.Exists(p)) continue;
+            try
+            {
+                var built = PlaylistTimeline.Build(p);
+                if (built.Segments.Count == 0) { errors.Add($"{Path.GetFileName(p)}：没有有效段"); continue; }
+                tl = built;
+                usedPath = p;
+                break;
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"{Path.GetFileName(p)}：{Flatten(ex.Message)}");
+            }
+        }
+
+        if (tl == null || usedPath == null)
+        {
+            c.Skip("E 时间轴映射测试",
+                   errors.Count == 0
+                       ? "没有可用的真实 mpls 素材（I: 盘或路径变化）"
+                       : "素材不可用：" + string.Join("；", errors.Take(4)));
+            return;
+        }
+
+        var tag = $"{Path.GetFileName(usedPath)}，{tl.Segments.Count} 段";
+
+        c.Item($"E1 时间轴总长（{tag}）：TotalTicks 与 MPLS 时长相差 < 1 秒", () =>
+        {
+            var pl = MplsParser.Parse(usedPath);
+            double expect = pl.DurationSeconds * 90000.0;
+            double diff = Math.Abs(tl.TotalTicks - expect);
+            Must(tl.TotalTicks > 0, "TotalTicks 为 0");
+            Must(diff < 90000.0,
+                 $"TotalTicks {tl.TotalTicks:N0} 与 MPLS 总时长 {expect:N0} tick 相差 {diff:N0} tick（≥ 1 秒）");
+        });
+
+        c.Item($"E2 SliceRange(0, TotalTicks) 片段时长合计 == TotalTicks（{tag}）", () =>
+        {
+            var slices = tl.SliceRange(0, tl.TotalTicks);
+            long sum = slices.Sum(x => x.ClipEnd - x.ClipStart);
+            Must(slices.Count == tl.Segments.Count,
+                 $"片段数 {slices.Count} ≠ 段数 {tl.Segments.Count}（整段时间轴应逐段切出）");
+            Must(sum == tl.TotalTicks, $"片段时长合计 {sum:N0} ≠ TotalTicks {tl.TotalTicks:N0}");
+            Must(slices.All(x => x.ClipEnd > x.ClipStart), "存在空片段（ClipEnd ≤ ClipStart）");
+            Must(slices.All(x => !string.IsNullOrEmpty(x.Clip)), "存在没有 clip 名的片段");
+        });
+
+        c.Item($"E3 Locate(0) 返回第一段，段区间首尾相接（{tag}）", () =>
+        {
+            if (tl.Locate(0) is not { } first)
+                throw new CheckFailed("Locate(0) 返回 null");
+            Must(first.Index == tl.Segments[0].Index && first.StartTicks == 0,
+                 $"Locate(0) 返回 PI#{first.Index + 1}（起点 {first.StartTicks}），期望第一段 PI#{tl.Segments[0].Index + 1}（起点 0）");
+            Must(tl.Locate(tl.TotalTicks) == null, "Locate(TotalTicks) 应返回 null（时间轴尾部之外）");
+            if (tl.Locate(tl.TotalTicks - 1) is not { } last || last.Index != tl.Segments[^1].Index)
+                throw new CheckFailed("Locate(TotalTicks - 1) 应落在最后一段");
+            for (int i = 1; i < tl.Segments.Count; i++)
+                Must(tl.Segments[i].StartTicks == tl.Segments[i - 1].EndTicks,
+                     $"第 {i + 1} 段起点 {tl.Segments[i].StartTicks} ≠ 上一段终点 {tl.Segments[i - 1].EndTicks}");
+            var map = tl.MapToClip(0);
+            Must(map != null && map.Value.Clip == tl.Segments[0].Clip,
+                 $"MapToClip(0) 未映射到第一段 clip（{tl.Segments[0].Clip}）");
+        });
+    }
+
+    // ================================================================ F. 同步字节
+
+    private static void RunSyncBytes(Checklist c, string? bdmv)
+    {
+        c.Line("");
+        c.Line("【F】192 字节记录的同步字节");
+
+        if (bdmv == null)
+        {
+            c.Skip("F 记录同步字节", "找不到 BDMV 素材（I: 盘或路径变化）");
+            return;
+        }
+        var streamDir = Path.Combine(bdmv, "STREAM");
+        if (!Directory.Exists(streamDir))
+        {
+            c.Skip("F 记录同步字节", $"STREAM 目录不存在：{streamDir}");
+            return;
+        }
+
+        List<FileInfo> files;
+        long records = 0, bad = 0;
+        string firstBad = "";
+        try
+        {
+            files = new DirectoryInfo(streamDir).GetFiles("*.m2ts")
+                                               .OrderBy(f => f.Length)
+                                               .Take(3)
+                                               .ToList();
+            if (files.Count == 0)
+            {
+                c.Skip("F 记录同步字节", $"{streamDir} 下没有 .m2ts 文件");
+                return;
+            }
+            foreach (var f in files)
+            {
+                using var fs = new FileStream(f.FullName, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
+                var buf = new byte[RecordSize * 1000];
+                int read = 0;
+                while (read < buf.Length)
+                {
+                    int n = fs.Read(buf, read, buf.Length - read);
+                    if (n <= 0) break;
+                    read += n;
+                }
+                int whole = read / RecordSize;
+                for (int i = 0; i < whole; i++)
+                {
+                    records++;
+                    byte sync = buf[i * RecordSize + 4];      // 记录第 5 字节 = 188 字节 TS 包的 0x47
+                    if (sync == 0x47) continue;
+                    bad++;
+                    if (firstBad.Length == 0)
+                        firstBad = $"{f.Name} 第 {i + 1} 条（0x{sync:X2}）";
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            c.Skip("F 记录同步字节", "读取 m2ts 失败：" + ex.Message);
+            return;
+        }
+
+        var tag = $"3 个小 m2ts / {records:N0} 条记录";
+        c.Item($"F 记录同步字节：{tag}第 5 字节均为 0x47", () =>
+        {
+            Must(records > 0, "没有读到任何完整记录");
+            Must(bad == 0, $"{records:N0} 条记录中有 {bad:N0} 条第 5 字节不是 0x47（首个：{firstBad}）");
+        });
+    }
+
+    // ================================================================ 素材定位
+
+    /// <summary>精确路径不存在时，在 I:\ 与 I:\BDTest 下按目录名关键字兜底查找 BDMV 目录。</summary>
+    private static string? ResolveBdmv(string exact, params string[] nameKeys)
+    {
+        if (Directory.Exists(exact)) return exact;
+        foreach (var root in new[] { @"I:\", @"I:\BDTest" })
+        {
+            try
+            {
+                if (!Directory.Exists(root)) continue;
+                foreach (var dir in Directory.EnumerateDirectories(root))
+                {
+                    var name = Path.GetFileName(dir);
+                    if (!nameKeys.Any(k => name.Contains(k, StringComparison.OrdinalIgnoreCase))) continue;
+                    foreach (var rel in new[] { "BDMV", @"UHDBDROM\BDMV" })
+                    {
+                        var cand = Path.Combine(dir, rel);
+                        if (Directory.Exists(cand)) return cand;
+                    }
+                }
+            }
+            catch { /* 盘不可读：按素材缺失处理 */ }
+        }
+        return null;
+    }
+
+    // ================================================================ 合成 TS 流
+
+    /// <summary>把若干 (PID, PUSI, 负载≤184 字节) 记录成 192 字节 m2ts 文件内容（布局与 M2tsSplicer 一致）。</summary>
+    private static byte[] BuildM2ts(IEnumerable<(ushort Pid, bool Pusi, byte[] Payload)> packets)
+    {
+        var list = packets.ToList();
+        var bytes = new byte[list.Count * RecordSize];
+        uint ats = 0;
+        for (int i = 0; i < list.Count; i++)
+        {
+            var (pid, pusi, payload) = list[i];
+            if (payload.Length > TsPayloadMax)
+                throw new InvalidDataException($"合成 TS 负载 {payload.Length} 字节，超过 184");
+
+            int o = i * RecordSize;
+            ats += 300;                                   // 4 字节 ATS：与真实 m2ts 一样递增（EpScan 不解析）
+            bytes[o] = (byte)(ats >> 24);
+            bytes[o + 1] = (byte)(ats >> 16);
+            bytes[o + 2] = (byte)(ats >> 8);
+            bytes[o + 3] = (byte)ats;
+            bytes[o + 4] = 0x47;                          // 同步字节
+            bytes[o + 5] = (byte)((pusi ? 0x40 : 0x00) | ((pid >> 8) & 0x1F));
+            bytes[o + 6] = (byte)(pid & 0xFF);
+            bytes[o + 7] = (byte)(0x10 | (i & 0x0F));     // afc=1（仅负载），CC 递增
+            for (int k = 0; k < TsPayloadMax; k++)
+                bytes[o + 8 + k] = k < payload.Length ? payload[k] : (byte)0xFF;   // 0xFF 填充不会被误判成起始码
+        }
+        return bytes;
+    }
+
+    /// <summary>14 字节 PES 头（含 PTS）：start code + stream_id + 长度 + PTS 标志 + 5 字节 PTS。</summary>
+    private static byte[] PesHeader(long pts, int esLength)
+    {
+        var h = new byte[14];
+        h[0] = 0x00; h[1] = 0x00; h[2] = 0x01; h[3] = 0xE0;
+        int len = esLength + 8;
+        if (len > 0xFFFF) len = 0;
+        h[4] = (byte)(len >> 8);
+        h[5] = (byte)len;
+        h[6] = 0x80;      // marker '10'
+        h[7] = 0x80;      // PTS only
+        h[8] = 0x05;      // PES_header_data_length
+        WritePts(h, 9, pts);
+        return h;
+    }
+
+    /// <summary>按 33 位 PTS 编码写入 5 字节（与 M2tsSplicer 的 WritePts 一致）。</summary>
+    private static void WritePts(byte[] b, int o, long pts)
+    {
+        b[o] = (byte)((0x02 << 4) | (((pts >> 30) & 0x07) << 1) | 0x01);
+        b[o + 1] = (byte)((pts >> 22) & 0xFF);
+        b[o + 2] = (byte)((((pts >> 15) & 0x7F) << 1) | 0x01);
+        b[o + 3] = (byte)((pts >> 7) & 0xFF);
+        b[o + 4] = (byte)(((pts & 0x7F) << 1) | 0x01);
+    }
+
+    // H.264：AUD / SPS / IDR / 非 IDR 切片（最短合法 NAL 头序列）
+    private static byte[] H264Aud() => new byte[] { 0x00, 0x00, 0x01, 0x09, 0xF0 };
+    private static byte[] H264Sps() => new byte[] { 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x1F };
+    private static byte[] H264Idr() => new byte[] { 0x00, 0x00, 0x01, 0x65, 0x88, 0x84 };
+    private static byte[] H264NonIdr() => new byte[] { 0x00, 0x00, 0x01, 0x41, 0x9A, 0x02 };
+
+    // HEVC：AUD（nal type 35）/ IDR_W_RADL（nal type 19 = IRAP）
+    private static byte[] HevcAud() => new byte[] { 0x00, 0x00, 0x01, 0x46, 0x01 };
+    private static byte[] HevcIdr() => new byte[] { 0x00, 0x00, 0x01, 0x26, 0x01 };
+
+    private static byte[] Concat(params byte[][] parts)
+    {
+        int total = parts.Sum(p => p.Length);
+        var result = new byte[total];
+        int o = 0;
+        foreach (var p in parts)
+        {
+            Buffer.BlockCopy(p, 0, result, o, p.Length);
+            o += p.Length;
+        }
+        return result;
+    }
+
+    private static byte[] Repeat(byte value, int count)
+    {
+        if (count < 0) count = 0;
+        var a = new byte[count];
+        Array.Fill(a, value);
+        return a;
+    }
+
+    // ================================================================ MPLS / CLPI 只读解析
+
+    private sealed class MplsLayout
+    {
+        public byte[] Bytes = Array.Empty<byte>();
+        public int ListPos, MarkPos, ExtPos, SecLen, SecBodyEnd;
+        public int PiStart, PiLen, PiEnd;
+        public int Stn, StnLen, StnEnd;
+        public int PgStart, PgEnd;
+        public int[] Counts = new int[8];
+        public byte[] Video = Array.Empty<byte>();
+        public byte[] Audio = Array.Empty<byte>();
+        public byte[] Pg = Array.Empty<byte>();
+        public byte[] Tail = Array.Empty<byte>();   // PG 组末尾 → STN 末尾（菜单/次音轨/次视频/DV）
+    }
+
+    /// <summary>只读解析第一个 PlayItem 的 STN 布局，供追加前后的逐字节对比。</summary>
+    private static MplsLayout ParseMplsLayout(byte[] b)
+    {
+        if (b.Length < 60 || Encoding.ASCII.GetString(b, 0, 4) != "MPLS")
+            throw new InvalidDataException("不是 MPLS 文件（缺少 MPLS 标记）");
+
+        var L = new MplsLayout
+        {
+            Bytes = b,
+            ListPos = BE32(b, 8),
+            MarkPos = BE32(b, 12),
+            ExtPos = BE32(b, 16),
+        };
+        if (L.ListPos <= 0 || L.ListPos + 10 > b.Length)
+            throw new InvalidDataException($"PlayList 偏移异常（{L.ListPos}）");
+        L.SecLen = BE32(b, L.ListPos);
+        L.SecBodyEnd = L.ListPos + 4 + L.SecLen;
+        int nPi = BE16(b, L.ListPos + 6);
+        if (nPi < 1) throw new InvalidDataException("MPLS 没有 PlayItem");
+
+        L.PiStart = L.ListPos + 10;
+        L.PiLen = BE16(b, L.PiStart);
+        L.PiEnd = L.PiStart + 2 + L.PiLen;
+        L.Stn = L.PiStart + 34;
+        L.StnLen = BE16(b, L.Stn);
+        L.StnEnd = L.Stn + 2 + L.StnLen;
+        if (L.PiEnd > b.Length || L.StnEnd > L.PiEnd || L.Stn + 16 > b.Length)
+            throw new InvalidDataException($"STN 结构越界（piEnd={L.PiEnd}, stnEnd={L.StnEnd}, len={b.Length}）");
+
+        for (int i = 0; i < 8; i++) L.Counts[i] = b[L.Stn + 4 + i];
+
+        int records = L.Stn + 16;
+        int videoEnd = records + 16 * L.Counts[0];
+        int audioEnd = videoEnd + 16 * L.Counts[1];
+        L.PgStart = audioEnd;
+        L.PgEnd = audioEnd + 16 * (L.Counts[2] + L.Counts[6]);   // PG 组（含 PIP 字幕）
+        if (videoEnd > L.StnEnd || audioEnd > L.StnEnd || L.PgEnd > L.StnEnd)
+            throw new InvalidDataException($"STN 记录区越界（v/a/pg={videoEnd}/{audioEnd}/{L.PgEnd}, stnEnd={L.StnEnd}）");
+
+        L.Video = Slice(b, records, videoEnd);
+        L.Audio = Slice(b, videoEnd, audioEnd);
+        L.Pg = Slice(b, L.PgStart, L.PgEnd);
+        L.Tail = Slice(b, L.PgEnd, L.StnEnd);
+        return L;
+    }
+
+    private sealed class ClpiLayout
+    {
+        public byte[] Bytes = Array.Empty<byte>();
+        public int ProgAddr, CpiAddr, MarkAddr, ExtAddr;
+        public int ProgLen, NumProg, NumStreams, NumGroups, ProgEnd;
+        public List<byte[]> Streams = new();
+    }
+
+    /// <summary>只读解析 CLPI 的 ProgramInfo（单 program，流记录每条 24 字节）。</summary>
+    private static ClpiLayout ParseClpiLayout(byte[] b)
+    {
+        if (b.Length < 60 || Encoding.ASCII.GetString(b, 0, 4) != "HDMV")
+            throw new InvalidDataException("不是 CLPI 文件（缺少 HDMV 标记）");
+
+        var L = new ClpiLayout
+        {
+            Bytes = b,
+            ProgAddr = BE32(b, 12),
+            CpiAddr = BE32(b, 16),
+            MarkAddr = BE32(b, 20),
+            ExtAddr = BE32(b, 24),
+        };
+        if (L.ProgAddr <= 0 || L.ProgAddr + 14 > b.Length)
+            throw new InvalidDataException($"ProgramInfo 偏移异常（{L.ProgAddr}）");
+
+        L.ProgLen = BE32(b, L.ProgAddr);
+        L.NumProg = b[L.ProgAddr + 5];
+        L.NumStreams = b[L.ProgAddr + 12];
+        L.NumGroups = b[L.ProgAddr + 13];
+        L.ProgEnd = L.ProgAddr + 4 + L.ProgLen;
+
+        int p = L.ProgAddr + 14;
+        for (int i = 0; i < L.NumStreams; i++)
+        {
+            if (p + 24 > b.Length)
+                throw new InvalidDataException($"ProgramInfo 流记录越界（#{i + 1}，偏移 {p}）");
+            L.Streams.Add(Slice(b, p, p + 24));
+            p += 24;
+        }
+        return L;
+    }
+
+    private static List<ushort> RecordPids(byte[] records16)
+    {
+        var pids = new List<ushort>();
+        for (int o = 0; o + 16 <= records16.Length; o += 16)
+            pids.Add((ushort)BE16(records16, o + 2));
+        return pids;
+    }
+
+    // ================================================================ 假素材
+
+    /// <summary>1000 × 192 字节的假 m2ts（只关心包数，内容只需同步字节对）。</summary>
+    private static void WriteFakeClip(string path, int packets)
+    {
+        var bytes = new byte[packets * RecordSize];
+        for (int i = 0; i < packets; i++) bytes[i * RecordSize + 4] = 0x47;
+        File.WriteAllBytes(path, bytes);
+    }
+
+    /// <summary>假 CLPI：只把偏移 56 的 32 位大端 num_source_packets 写成 declared。</summary>
+    private static void WriteFakeClpi(string path, uint declared)
+    {
+        var b = new byte[64];
+        b[56] = (byte)(declared >> 24);
+        b[57] = (byte)(declared >> 16);
+        b[58] = (byte)(declared >> 8);
+        b[59] = (byte)declared;
+        File.WriteAllBytes(path, b);
+    }
+
+    // ================================================================ 断言 / 小工具
+
+    private static void Must(bool condition, string reason)
+    {
+        if (!condition) throw new CheckFailed(reason);
+    }
+
+    private static void ExpectAbort(Action action, string what)
+    {
+        try
+        {
+            action();
+        }
+        catch (InjectGuard.GuardAbortException)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            throw new CheckFailed($"{what} 抛出 {ex.GetType().Name}（{Flatten(ex.Message)}），期望 GuardAbortException");
+        }
+        throw new CheckFailed($"{what} 没有中止，期望抛 GuardAbortException");
+    }
+
+    /// <summary>屏蔽指定代码段的 stderr（BdmvWriter.AppendPgToMpls 有一条 [STN] 调试输出，避免污染清单）。</summary>
+    private static void Quietly(Action action)
+    {
+        var old = Console.Error;
+        try
+        {
+            Console.SetError(TextWriter.Null);
+            action();
+        }
+        finally
+        {
+            try { Console.SetError(old); } catch { }
+        }
+    }
+
+    private static int BE16(byte[] b, int o) => (b[o] << 8) | b[o + 1];
+
+    private static int BE32(byte[] b, int o) => (b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3];
+
+    private static byte[] Slice(byte[] b, int start, int end)
+    {
+        if (start < 0 || end < start || end > b.Length)
+            throw new InvalidDataException($"切片越界 [{start}, {end}) / 长度 {b.Length}");
+        return b.AsSpan(start, end - start).ToArray();
+    }
+
+    private static bool BytesEqual(byte[] a, byte[] b) => a.AsSpan().SequenceEqual(b);
+
+    private static string Hex(ReadOnlySpan<byte> bytes)
+        => string.Join(" ", bytes.ToArray().Select(x => x.ToString("X2")));
+
+    private static string Flatten(string text)
+        => text.Replace("\r", " ").Replace("\n", " ").Trim();
+
+    /// <summary>删除本次运行的临时目录；父目录空了也顺手删掉（跑完不留垃圾）。</summary>
+    private static void Cleanup(string tempDir, string tempRoot)
+    {
+        try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        try
+        {
+            if (Directory.Exists(tempRoot) && !Directory.EnumerateFileSystemEntries(tempRoot).Any())
+                Directory.Delete(tempRoot);
+        }
+        catch { }
+    }
+}
