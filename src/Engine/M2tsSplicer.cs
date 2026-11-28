@@ -1,13 +1,18 @@
-﻿using System.IO;
+using System.IO;
 
 namespace BDTool.Engine;
 
-public enum TrackKind { Subtitle, Audio }
+public enum TrackKind { Subtitle, Audio, AudioPairThdAc3 }
 
 public sealed class TrackSpec
 {
     public TrackKind Kind;
     public string Path = "";
+    /// <summary>
+    /// 仅 <see cref="TrackKind.AudioPairThdAc3"/> 使用：AC-3 伴轨路径。
+    /// 此时 Path = TrueHD 路径，两条流交织进同一个 PID（子流 0x72 = TrueHD，0x76 = AC-3）。
+    /// </summary>
+    public string Path2 = "";
     public ushort Pid;
     public string Language = "und";
     public int DelayMs;
@@ -63,6 +68,13 @@ public sealed class M2tsSplicer
         public DtsFile? Dts;
         /// <summary>TrueHD/MLP 轨：每帧一个 PES（零售蓝光实测封装）。</summary>
         public TrueHdFile? Thd;
+        /// <summary>TrueHD + AC-3 伴轨（同一 PID 双子流）：AC-3 那条流的帧表。</summary>
+        public Ac3File? PairAc3;
+        public int PairFrameIdx;
+        /// <summary>AC-3 伴轨每个 PES 的 90 kHz PTS 步进（1536 样本 = 2880 tick @48 kHz）。</summary>
+        public long PairStep;
+        /// <summary>AC-3 伴轨的文件句柄（与 TrueHD 主轨分开读）。</summary>
+        public FileStream? Fs2;
         /// <summary>写进 PMT 的 ES_info 字节（null/空 = ES_info_length 0，与旧行为一致）。</summary>
         public byte[]? PmtEsInfo;
     }
@@ -94,7 +106,44 @@ public sealed class M2tsSplicer
             }
             else
             {
-                if (TrueHdFile.LooksLikeTrueHd(t.Path))
+                if (t.Kind == TrackKind.AudioPairThdAc3)
+                {
+                    // TrueHD + AC-3 伴轨：两条流交织进同一个 PID（复刻零售蓝光 TrueHD 轨）：
+                    //   * PMT：一条 stream_type 0x83 + 11 字节 ES_info（05 04 "AC-3" + Dolby 私有描述符）；
+                    //   * PES：stream_id 0xFD、flags 0x80/0x81、header_len 8、仅 PTS；
+                    //          TrueHD 子流标记 0F 81 72（每帧一个 PES、PTS 步进 75 tick@48 kHz）；
+                    //          AC-3  子流标记 0F 81 76（每帧一个 PES、PTS 步进 2880 tick@48 kHz）；
+                    //   * 两条流的 PES 按 PTS 顺序交错写入同一个 PID。
+                    if (string.IsNullOrWhiteSpace(t.Path2))
+                        throw new InvalidDataException($"AUDPAIR：PID 0x{t.Pid:X4} 缺少 AC-3 伴轨路径");
+                    if (!File.Exists(t.Path))
+                        throw new FileNotFoundException($"AUDPAIR：TrueHD 文件不存在：{t.Path}");
+                    if (!File.Exists(t.Path2))
+                        throw new FileNotFoundException($"AUDPAIR：AC-3 文件不存在：{t.Path2}");
+
+                    var h = TrueHdFile.Load(t.Path);
+                    var a = Ac3File.LoadStreaming(t.Path2);
+                    if (a.SampleRate <= 0) throw new InvalidDataException("AUDPAIR：AC-3 伴轨采样率非法");
+                    st.Thd = h;
+                    st.PairAc3 = a;
+                    st.Step = h.Step90k;
+                    st.PairStep = (long)1536 * 90000 / a.SampleRate;
+                    st.StreamId = 0xFD;
+                    st.CodingType = 0x83;
+                    st.PmtEsInfo = BuildTrueHdEsInfo(h.Channels);
+                    result.Message += $"TrueHD+AC-3 双子流 {t.Pid:X4}: "
+                                    + $"TrueHD {h.Frames.Count:N0} 帧（{h.SampleRate}Hz / {h.Channels}ch / {h.BitDepth}bit，"
+                                    + $"PTS 步进 {h.Step90k}，{h.DurationText}）"
+                                    + $" + AC-3 {a.Frames.Count:N0} 帧（{a.SampleRate}Hz / {a.Channels}ch，"
+                                    + $"PTS 步进 {st.PairStep}，{TimeSpan.FromSeconds(a.Frames.Count * 1536.0 / a.SampleRate):hh\\:mm\\:ss\\.fff}）; ";
+                    if (h.SampleRate != a.SampleRate)
+                        result.Message += $"（⚠ 两条流采样率不一致：{h.SampleRate} / {a.SampleRate}）; ";
+                    if (h.Channels != a.Channels)
+                        result.Message += $"（⚠ 两条流声道数不一致：{h.Channels} / {a.Channels}，PMT 按 TrueHD 写）; ";
+                    if (h.Resyncs > 0)
+                        result.Message += $"（TrueHD 帧链重新对齐 {h.Resyncs} 次）; ";
+                }
+                else if (TrueHdFile.LooksLikeTrueHd(t.Path))
                 {
                     // 零售蓝光 TrueHD（实测：参考盘 PID 0x1100/0x1101，stream_type 0x83）：
                     //   * 一个 PES 恰好承载一个访问单元（帧），帧头 4 字节 + 可选 major sync；
@@ -168,6 +217,8 @@ public sealed class M2tsSplicer
                 st.BasePts = audioBasePts;
                 st.AudioDelayTicks = (long)t.DelayMs * 90;
                 st.Fs = new FileStream(t.Path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
+                if (t.Kind == TrackKind.AudioPairThdAc3)
+                    st.Fs2 = new FileStream(t.Path2, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16);
             }
             states.Add(st);
         }
@@ -254,6 +305,53 @@ public sealed class M2tsSplicer
                                 EnqueueAudioPes(pending, auBuf, au.CoreSize, au.Size - au.CoreSize, pts, 0x72, 0x84, st.Spec.Pid, ref st.Cc);
 
                             st.FrameIdx++;
+                            result.InsertedAudioFrames++;
+                        }
+                    }
+                    else if (st.Thd != null && st.PairAc3 != null && st.Fs != null && st.Fs2 != null)
+                    {
+                        // TrueHD + AC-3 伴轨：两条子流按 PTS 顺序交错写入同一个 PID。
+                        //   TrueHD PES：0F 81 72，PTS 步进 75 tick（40 样本/帧，1200 帧/秒）；
+                        //   AC-3   PES：0F 81 76，PTS 步进 2880 tick（1536 样本/帧 = 32 ms）。
+                        // PTS 相同时先写 TrueHD（主子流 0x72），再写 AC-3 伴轨（0x76）。
+                        var thd = st.Thd;
+                        var ac3 = st.PairAc3;
+                        while (true)
+                        {
+                            bool thdLeft = st.FrameIdx < thd.Frames.Count;
+                            bool ac3Left = st.PairFrameIdx < ac3.Frames.Count;
+                            if (!thdLeft && !ac3Left) break;
+
+                            long thdPts = st.BasePts + st.AudioDelayTicks + (long)st.FrameIdx * st.Step;
+                            long ac3Pts = st.BasePts + st.AudioDelayTicks + (long)st.PairFrameIdx * st.PairStep;
+                            bool thdDue = thdLeft && thdPts * PtcToAts - LeadTicks <= ext;
+                            bool ac3Due = ac3Left && ac3Pts * PtcToAts - LeadTicks <= ext;
+                            if (!thdDue && !ac3Due) break;
+
+                            if (thdDue && (!ac3Due || thdPts <= ac3Pts))
+                            {
+                                var fr = thd.Frames[st.FrameIdx];
+                                if (fr.Size <= 0 || fr.Size > 65524) break;   // PES_packet_length 只有 16 位
+                                var buf = new byte[fr.Size];
+                                st.Fs.Seek(fr.Offset, SeekOrigin.Begin);
+                                if (ReadFull(st.Fs, buf, fr.Size) < fr.Size) break;
+
+                                var pes = BuildAudioPes(buf, thdPts, 0x72, 0xFD);
+                                foreach (var q in Packetize(pes, st.Spec.Pid, ref st.Cc)) pending.Enqueue(q);
+                                st.FrameIdx++;
+                            }
+                            else
+                            {
+                                var fr = ac3.Frames[st.PairFrameIdx];
+                                if (fr.Size <= 0 || fr.Size > 65524) break;
+                                var buf = new byte[fr.Size];
+                                st.Fs2.Seek(fr.Offset, SeekOrigin.Begin);
+                                if (ReadFull(st.Fs2, buf, fr.Size) < fr.Size) break;
+
+                                var pes = BuildAudioPes(buf, ac3Pts, 0x76, 0xFD);
+                                foreach (var q in Packetize(pes, st.Spec.Pid, ref st.Cc)) pending.Enqueue(q);
+                                st.PairFrameIdx++;
+                            }
                             result.InsertedAudioFrames++;
                         }
                     }
@@ -353,7 +451,7 @@ public sealed class M2tsSplicer
                 fo.Write(outRec, 0, Pkt);
             }
 
-            foreach (var st in states) st.Fs?.Dispose();
+            foreach (var st in states) { st.Fs?.Dispose(); st.Fs2?.Dispose(); }
             result.SourcePackets = count;
             result.PendingAtEnd = pending.Count;
             result.Message += $"源 {count} 包，字幕 {result.InsertedSets} 段，音轨 {result.InsertedAudioFrames} 帧，"

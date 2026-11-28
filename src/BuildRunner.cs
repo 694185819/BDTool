@@ -140,8 +140,14 @@ public static class BuildRunner
                 "REMOVE=" + string.Join(",", o.Remove.Select(x => x.ToString("X"))),
             };
             foreach (var t in o.Tracks)
-                lines.Add((t.Kind == BDTool.Engine.TrackKind.Subtitle ? "SUB" : "AUD")
-                          + $"={t.Pid:X}|{t.Language}|{t.DelayMs}|{t.Path}");
+            {
+                var field = t.Kind == BDTool.Engine.TrackKind.Subtitle ? "SUB"
+                          : t.Kind == BDTool.Engine.TrackKind.AudioPairThdAc3 ? "AUDPAIR"
+                          : "AUD";
+                var value = $"{t.Pid:X}|{t.Language}|{t.DelayMs}|{t.Path}";
+                if (t.Kind == BDTool.Engine.TrackKind.AudioPairThdAc3) value += "|" + t.Path2;
+                lines.Add(field + "=" + value);
+            }
             lines.Add("REPORT=" + reportPath);
             File.WriteAllLines(jobPath, lines, Encoding.UTF8);
 

@@ -1,4 +1,4 @@
-﻿[中文](README.md)
+[中文](README.md)
 
 # BDTool 0.2 — Blu-ray Disc Editor
 
@@ -29,13 +29,15 @@ discs (SSIF/MVC).
 |---|---|
 | `--help` | Categorized command reference; exit code 0 |
 | `--version` | Program version, build time, runtime |
-| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / CLPI ProgramInfo / InjectGuard / timeline / sync bytes (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
+| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
 | `--dump <job file>` | Scan the disc structure and list every playlist with its streams (job file: two lines — BDMV path, report path) |
 | `--diag <BDMV> <report>` | Disc-type diagnosis: single-segment / seamless-branching / 3D, with playlist details and clip-reuse statistics |
 | `--verify <BDMV> <report>` | Integrity check: actual packet count per clip vs. the count declared in CLPI; detects truncation or replacement |
 | `--compare <source BDMV> <output BDMV> <report>` | Compare a build against the source: file differences, added/removed streams, attribute changes |
 | `--epscan <m2ts> <clpi> <report>` | EP_map scan cross-check (H.264 / HEVC) |
 | `--dtsinfo <file> <report>` | DTS / DTS-HD parsing self-check (frame count, channels, sample rate, duration) |
+| `--thdinfo <file> <report>` | TrueHD / MLP parsing self-check (frames, sample rate, channels, duration) |
+| `--mkac3 <input THD> <output AC3> <bitrate kbps> <report>` | Create the AC-3 companion track for a TrueHD stream (ffmpeg decode + encode); the report lists source/output duration, frames, channels, bitrate and size |
 | `--sup <job file>` | SUP subtitle file information (job file: two lines — SUP path, report path) |
 | `--pidscan <m2ts> <report>` | PID packet-count statistics |
 | `--refs <BDMV> <report>` | Reference check: clip ↔ playlist ↔ movie object dependencies |
@@ -155,6 +157,32 @@ Measured result: SSIF and m2ts are structurally identical (4-byte ATS + 188-byte
 TS packet, 192 bytes per record), so inserting subtitle packets does not break
 the base/dependent view pairing.
 
+### 2.4 TrueHD + AC-3 companion track (AUDPAIR)
+
+Retail Blu-ray TrueHD tracks often carry a TrueHD stream plus an AC-3 companion on
+the **same PID** (PMT: a single `stream_type 0x83`; PES substream tags `0F 81 72`
+= TrueHD and `0F 81 76` = AC-3). BDTool can reproduce that layout:
+
+```
+# 1) Generate the 640 kbps AC-3 companion from the TrueHD elementary stream
+#    (requires ffmpeg on PATH, e.g. C:\ffmpeg\bin)
+BDTool.exe --mkac3 "X:\audio\jpn.thd" "C:\audio\jpn_640k.ac3" 640 mkac3.txt
+
+# 2) Interleave both streams into one new PID with AUDPAIR
+#      AUDPAIR=<PID>|<language>|<delay_ms>|<TrueHD path>|<AC3 path>
+BDTool.exe --apply2 job.txt
+```
+
+- One PES per TrueHD frame (PTS step 75 ticks = 40 samples) and one PES per AC-3
+  frame (PTS step 2880 ticks = 1536 samples = 32 ms); the two PES streams are
+  interleaved into the same PID in PTS order.
+- The PMT has exactly one 0x83 entry with 11 bytes of ES_info (`05 04 "AC-3"` plus
+  the Dolby private descriptor; last byte 0x05 for stereo / 0x0F for multichannel).
+  MPLS/CLPI still register one TrueHD audio track (coding 0x83, fmt 0x31 stereo /
+  0x61 multichannel), and players expose both substreams from the same PID.
+- Synthetic-data self-test coverage: `--selftest` group H. `AUDPAIR` coexists with
+  the existing `AUD=` and does not affect it.
+
 ---
 
 ## 3. Job file format
@@ -172,6 +200,7 @@ PI=         PlayItem index (0-based, default 0)
 REMOVE=     PIDs to remove, comma-separated hex (optional)
 SUB=        PID|language|delay_ms|subtitle file path   (repeatable)
 AUD=        PID|language|delay_ms|audio file path      (repeatable)
+AUDPAIR=    PID|language|delay_ms|TrueHD path|AC3 path (repeatable; both streams interleaved into the same PID)
 REPORT=     report file path (default: apply2.txt)
 OVERWRITE=  1 to allow overwriting an existing output file (default: refuse — preflight aborts with exit code 2 when the output exists)
 ```
@@ -179,7 +208,7 @@ OVERWRITE=  1 to allow overwriting an existing output file (default: refuse — 
 `--iso`: line 1 source directory, line 2 ISO path, line 3 volume label, line 4
 log path.
 
-`--inject3d` (KEY=value; SUB/AUD may repeat; omit PID or write 0 to use `PID=`):
+`--inject3d` (KEY=value; SUB/AUD/AUDPAIR may repeat; omit PID or write 0 to use `PID=`):
 
 ```
 SRC_BDMV=   source disc BDMV directory (read-only)
@@ -188,6 +217,7 @@ MPLS=       playlist file name, e.g. 00001.mpls
 PID=        default new PID (hex)
 SUB=        PID|language|delay_ms|subtitle file path   (repeatable)
 AUD=        PID|language|delay_ms|audio file path      (repeatable)
+AUDPAIR=    PID|language|delay_ms|TrueHD path|AC3 path (repeatable; both streams interleaved into the same PID)
 REMOVE=     existing PIDs to remove, comma-separated hex (optional)
 ```
 
@@ -198,7 +228,7 @@ REMOVE=     existing PIDs to remove, comma-separated hex (optional)
 | Kind | Support |
 |---|---|
 | Video | H.264 / HEVC (including UHD HDR10; the Dolby Vision enhancement layer is passed through only) |
-| Audio injection | AC-3 / E-AC-3 / DTS / DTS-HD MA (the `.dtshd` container header is stripped automatically) |
+| Audio injection | AC-3 / E-AC-3 / DTS / DTS-HD MA (the `.dtshd` container header is stripped automatically) / TrueHD (`.thd` `.truehd` `.mlp`) / TrueHD + AC-3 companion pair (`AUDPAIR`, two substreams on one PID) |
 | Subtitle injection | SUP (PGS) |
 | Subtitle conversion | via `sub2sup/` (requires `PYTHONPATH=src`) |
 | 3D | SSIF (MVC) can be injected; `--inject3d` handles m2ts + SSIF in one shot with the same new PID set |
@@ -230,10 +260,12 @@ falls back to `und` when written.
 
 ```
 src/Engine/
-  M2tsSplicer.cs    track injection core (192-byte record copy + insert + PMT maintenance)
+  M2tsSplicer.cs    track injection core (192-byte record copy + insert + PMT maintenance; AUDPAIR dual-substream interleaving)
   DtsFile.cs        DTS / DTS-HD MA parsing (streaming, AU model)
-  Ac3File.cs        AC-3
+  Ac3File.cs        AC-3 (full read / streaming parse)
   Eac3File.cs       E-AC-3
+  FfmpegTool.cs     ffmpeg / ffprobe location and invocation (used by --mkac3)
+  Ac3Creator.cs     --mkac3: TrueHD → AC-3 companion track + report verification
   PgsReader.cs      SUP parsing
   SupFile.cs        SUP information
   EpScan.cs         EP_map scan (H.264 + HEVC, cross-packet AU state machine)
@@ -261,6 +293,7 @@ src/App.xaml.cs           command-line entry point
 ```
 ImgBurn/ImgBurn.exe           ISO packaging
 sub2sup/sub2sup-main/         SRT/ASS → SUP (py -3 app_main.py, requires PYTHONPATH=src)
+ffmpeg (PATH / C:\ffmpeg\bin) --mkac3 TrueHD decoding + AC-3 encoding (auto-detected via PATH, the program directory, and common install locations)
 tools/IGEditor etc.           Reference tools (GUI, not used by automation)
 ```
 

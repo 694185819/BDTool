@@ -1,4 +1,4 @@
-﻿[English](README.en.md)
+[English](README.en.md)
 
 # BDTool 0.2 — 蓝光原盘编辑器
 
@@ -24,7 +24,7 @@
 |---|---|
 | `--help` | 分类命令速查，退出码 0 |
 | `--version` | 程序版本、编译时间、运行时 |
-| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
+| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
 | `--dump <作业文件>` | 扫描盘结构，列出所有播放列表与其流（作业文件两行：BDMV 路径、报告路径） |
 | `--diag <BDMV> <报告>` | 盘类型诊断：单片盘 / 肉酱盘 / 3D 盘，附播放列表明细与 clip 复用统计 |
 | `--verify <BDMV> <报告>` | 完整性检查：每个 clip 实际包数 vs CLPI 声明，发现截断或替换 |
@@ -32,6 +32,7 @@
 | `--epscan <m2ts> <clpi> <报告>` | EP_map 扫描对拍（支持 H.264 / HEVC） |
 | `--dtsinfo <文件> <报告>` | DTS / DTS-HD / TrueHD 解析自检（自动识别类型） |
 | `--thdinfo <文件> <报告>` | TrueHD / MLP 解析自检（帧数、声道、采样率、位深、时长） |
+| `--mkac3 <输入THD> <输出AC3> <码率kbps> <报告>` | 从 TrueHD 生成 AC-3 伴轨（ffmpeg 解码 + 编码）；报告给出源/输出时长、帧数、声道、码率、大小 |
 | `--sup <作业文件>` | SUP 字幕文件信息（作业文件两行：SUP 路径、报告路径） |
 | `--pidscan <m2ts> <报告>` | PID 包数统计 |
 | `--refs <BDMV> <报告>` | 引用检查：clip ↔ 播放列表 ↔ 影片对象依赖 |
@@ -136,6 +137,26 @@ GUI 里也有同样能力：打开 BDMV 后状态栏显示 `盘类型：3D 盘�
 
 实测结论：SSIF 与 m2ts 完全同构（4 字节 ATS + 188 字节 TS，192 字节一条），插入字幕包不会破坏基础/从属视图配对。
 
+### 4. TrueHD + AC-3 伴轨（AUDPAIR）
+
+零售蓝光 TrueHD 轨常见"一条 TrueHD + 一条 AC-3 伴轨封装在同一个 PID 上"的结构（PMT 一条
+`stream_type 0x83`，PES 子流标记 `0F 81 72` = TrueHD、`0F 81 76` = AC-3）。BDTool 可复刻这种结构：
+
+```
+# 1) 从 TrueHD 裸流生成 640 kbps 的 AC-3 伴轨（需要 ffmpeg 在 PATH，如 C:\ffmpeg\bin）
+BDTool.exe --mkac3 "X:\audio\日语.thd" "C:\audio\日语_640k.ac3" 640 mkac3.txt
+
+# 2) 用 AUDPAIR 把两条流交织进同一个新 PID（作业文件其余字段与普通 --apply2 相同）
+#      AUDPAIR=<PID>|<语言>|<延迟ms>|<TrueHD路径>|<AC3路径>
+BDTool.exe --apply2 job.txt
+```
+
+- TrueHD 每帧一个 PES、PTS 步进 75 tick（40 样本）；AC-3 每帧一个 PES、PTS 步进 2880 tick（1536 样本 = 32 ms）；
+  两条流按 PTS 顺序交错写入同一个 PID。
+- PMT 只有一个 0x83 条目，ES_info 11 字节（`05 04 "AC-3"` + Dolby 私有描述符，末字节立体声 0x05 / 多声道 0x0F）；
+  MPLS/CLPI 里仍按一条 TrueHD 音轨登记（coding 0x83，fmt 0x31 立体声 / 0x61 多声道），播放器会从同一 PID 解出两条子流。
+- 合成数据自检覆盖该结构（`--selftest` 的 H 组）；`AUDPAIR` 与原有 `AUD=` 并存、互不影响。
+
 ---
 
 ## 三、作业文件格式
@@ -153,13 +174,14 @@ PI=         PlayItem 序号（0 基，默认 0）
 REMOVE=     要删除的 PID，逗号分隔十六进制（可选）
 SUB=        PID|语言|延迟ms|字幕文件路径     （可多行）
 AUD=        PID|语言|延迟ms|音轨文件路径     （可多行）
+AUDPAIR=    PID|语言|延迟ms|TrueHD路径|AC3路径（可多行；两条流交织进同一个 PID）
 REPORT=     报告文件路径（默认 apply2.txt）
 OVERWRITE=  1 允许覆盖已存在的输出文件（默认禁止：输出已存在时预检中止，退出码 2）
 ```
 
 `--iso`：第一行源目录、第二行 ISO 路径、第三行卷标、第四行日志路径。
 
-`--inject3d`（KEY=value，可多行 SUB/AUD；PID 省略或写 0 表示用 `PID=` 的值）：
+`--inject3d`（KEY=value，可多行 SUB/AUD/AUDPAIR；PID 省略或写 0 表示用 `PID=` 的值）：
 
 ```
 SRC_BDMV=   源盘 BDMV 目录（只读）
@@ -168,6 +190,7 @@ MPLS=       播放列表文件名，如 00001.mpls
 PID=        默认新 PID（十六进制）
 SUB=        PID|语言|延迟ms|字幕文件路径     （可多行）
 AUD=        PID|语言|延迟ms|音轨文件路径     （可多行）
+AUDPAIR=    PID|语言|延迟ms|TrueHD路径|AC3路径（可多行；PID 省略或写 0 表示用 PID= 的值）
 REMOVE=     要删除的既有 PID，逗号分隔十六进制（可选）
 ```
 
@@ -178,7 +201,7 @@ REMOVE=     要删除的既有 PID，逗号分隔十六进制（可选）
 | 类型 | 支持 |
 |---|---|
 | 视频 | H.264 / HEVC（含 UHD HDR10、杜比视界增强层仅透传） |
-| 音轨注入 | AC-3 / E-AC-3 / DTS / DTS-HD MA（`.dtshd` 容器自动剥头） / TrueHD（`.thd` `.truehd` `.mlp`） |
+| 音轨注入 | AC-3 / E-AC-3 / DTS / DTS-HD MA（`.dtshd` 容器自动剥头） / TrueHD（`.thd` `.truehd` `.mlp`） / TrueHD + AC-3 伴轨（`AUDPAIR`，同一 PID 双子流） |
 | 字幕注入 | SUP（PGS） |
 | 字幕转换 | 通过 `C:\BDTool\sub2sup`（需 `PYTHONPATH=src`） |
 | 3D | SSIF（MVC）可注入；`--inject3d` 一键同时处理 m2ts + SSIF（同一组新 PID） |
@@ -204,10 +227,12 @@ REMOVE=     要删除的既有 PID，逗号分隔十六进制（可选）
 
 ```
 src/Engine/
-  M2tsSplicer.cs    轨道注入核心（逐 192 字节复制 + 插入 + PMT 维护）
+  M2tsSplicer.cs    轨道注入核心（逐 192 字节复制 + 插入 + PMT 维护；AUDPAIR 双子流交织）
   DtsFile.cs        DTS / DTS-HD MA 解析（流式，AU 模型）
-  Ac3File.cs        AC-3
+  Ac3File.cs        AC-3（整读 / 流式解析）
   Eac3File.cs       E-AC-3
+  FfmpegTool.cs     ffmpeg / ffprobe 定位与调用（--mkac3 用）
+  Ac3Creator.cs     --mkac3：TrueHD → AC-3 伴轨 + 报告校验
   PgsReader.cs      SUP 解析
   SupFile.cs        SUP 信息
   EpScan.cs         EP_map 扫描（H.264 + HEVC，跨包 AU 状态机）
@@ -235,6 +260,7 @@ src/App.xaml.cs           命令行入口
 ```
 C:\BDTool\ImgBurn\ImgBurn.exe           ISO 封装
 C:\BDTool\sub2sup\sub2sup-main\         SRT/ASS → SUP（py -3 app_main.py，需 PYTHONPATH=src）
+C:\ffmpeg\bin\ffmpeg.exe                --mkac3 的 TrueHD 解码 + AC-3 编码（按 PATH / 程序目录 / 常见安装位置自动查找）
 C:\BDTool\tools\IGEditor 等             参考工具（GUI，不参与自动化）
 ```
 

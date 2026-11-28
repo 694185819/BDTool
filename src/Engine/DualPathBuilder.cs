@@ -125,7 +125,15 @@ public static class DualPathBuilder
         SafeLog(log, $"[双路] 播放列表 {playlistName}：{playlist.PlayItems.Count} 段，新增轨道 {specs.Count} 条，删除 {removeSet.Count} 条");
         if (specs.Count > 0)
             SafeLog(log, "[双路] 新轨道：" + string.Join("，", specs.Select(s =>
-                $"{(s.Kind == TrackKind.Subtitle ? "字幕" : "音轨")} 0x{s.Pid:X4} {Path.GetFileName(s.Path)}")));
+            {
+                var kind = s.Kind == TrackKind.Subtitle ? "字幕"
+                         : s.Kind == TrackKind.AudioPairThdAc3 ? "TrueHD+AC-3 双子流"
+                         : "音轨";
+                var files = s.Kind == TrackKind.AudioPairThdAc3
+                    ? Path.GetFileName(s.Path) + " + " + Path.GetFileName(s.Path2)
+                    : Path.GetFileName(s.Path);
+                return $"{kind} 0x{s.Pid:X4} {files}";
+            })));
 
         // ---- 目标 clip（保持播放列表内顺序去重） ----
         var clipList = new List<string>();
@@ -248,6 +256,12 @@ public static class DualPathBuilder
                 Warn(r, log, $"轨道文件不存在，已跳过：{(string.IsNullOrWhiteSpace(t.Path) ? "(空路径)" : t.Path)}");
                 continue;
             }
+            if (t.Kind == TrackKind.AudioPairThdAc3
+                && (string.IsNullOrWhiteSpace(t.Path2) || !File.Exists(t.Path2)))
+            {
+                Warn(r, log, $"AUDPAIR 轨道缺少 AC-3 伴轨文件，已跳过：{(string.IsNullOrWhiteSpace(t.Path2) ? "(空路径)" : t.Path2)}");
+                continue;
+            }
             var pid = t.Pid;
             if (pid == 0)
             {
@@ -270,6 +284,7 @@ public static class DualPathBuilder
             {
                 Kind = t.Kind,
                 Path = t.Path,
+                Path2 = t.Path2,
                 Pid = pid,
                 Language = NormalizeLanguage(t.Language),
                 DelayMs = t.DelayMs,
@@ -320,6 +335,34 @@ public static class DualPathBuilder
         return meta;
     }
 
+    /// <summary>
+    /// 按轨道类型取 MPLS/CLPI 需要的属性：AUDPAIR 用 TrueHD 主轨的参数、coding 0x83（盘结构里仍是一条 TrueHD 音轨）。
+    /// </summary>
+    private static AudioMeta GetAudioMeta(TrackSpec spec, Dictionary<string, AudioMeta> cache)
+    {
+        if (spec.Kind != TrackKind.AudioPairThdAc3) return GetAudioMeta(spec.Path, cache);
+
+        var key = spec.Path + "|AUDPAIR|" + spec.Path2;
+        if (cache.TryGetValue(key, out var meta)) return meta;
+        meta = new AudioMeta();
+        try
+        {
+            var h = TrueHdFile.Load(spec.Path);
+            meta.Channels = h.Channels;
+            meta.SampleRate = h.SampleRate;
+            meta.Coding = 0x83;
+        }
+        catch
+        {
+            // 探测失败时按 TrueHD 多声道兜底（与 apply2 的兜底保持一致）
+            meta.Channels = 6;
+            meta.SampleRate = 48000;
+            meta.Coding = 0x83;
+        }
+        cache[key] = meta;
+        return meta;
+    }
+
     // ================= 单条路径的注入 =================
 
     private sealed class PathStat
@@ -350,7 +393,11 @@ public static class DualPathBuilder
 
             long addedBytes = 0;
             foreach (var t in specs)
+            {
                 try { addedBytes += new FileInfo(t.Path).Length; } catch { }
+                if (!string.IsNullOrWhiteSpace(t.Path2))
+                    try { addedBytes += new FileInfo(t.Path2).Length; } catch { }
+            }
             long need = srcLen + addedBytes + (64L << 20);
             if (SameRoot(srcPath, dstPath)) need += srcLen;   // 源与目标同盘：临时文件与源同时存在
             if (!HasFreeSpace(dstPath, need, out var avail))
@@ -475,7 +522,7 @@ public static class DualPathBuilder
                 }
                 else
                 {
-                    var meta = GetAudioMeta(spec.Path, audioMeta);
+                    var meta = GetAudioMeta(spec, audioMeta);
                     BdmvWriter.AppendAudioToClpi(cur, t, spec.Pid, spec.Language, meta.Channels, meta.SampleRate, meta.Coding);
                 }
                 cur = t;
@@ -561,7 +608,7 @@ public static class DualPathBuilder
                         }
                         else
                         {
-                            var meta = GetAudioMeta(spec.Path, audioMeta);
+                            var meta = GetAudioMeta(spec, audioMeta);
                             BdmvWriter.AppendAudioToMpls(cur, t, spec.Pid, spec.Language, meta.Channels, meta.SampleRate, meta.Coding, i);
                         }
                         cur = t;

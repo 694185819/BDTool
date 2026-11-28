@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 
@@ -16,6 +16,8 @@ namespace BDTool.Engine;
 ///   E. PlaylistTimeline —— 播放列表时间轴映射
 ///   F. 192 字节记录的同步字节
 ///   G. TrueHD —— 裸流解析（帧长/major sync 参数）与注入后的 PES 头（对齐零售盘实测字节）
+///   H. TrueHD + AC-3 伴轨（AUDPAIR）—— 同一 PID 两条子流（0x72 / 0x76）按 PTS 交错、
+///      PES 头 / PTS 步进（75 / 2880）与 PMT 单条 0x83 + 11 字节 ES_info
 ///
 /// 输出约定：每项一行 "✓ 名称" 或 "✗ 名称 — 原因"；素材缺失的检查记 "⚠ 跳过 名称 — 原因"；
 /// 末尾汇总 "通过 X / 失败 Y"。临时文件全部放在 %TEMP%\bdtool_selftest\ 下，结束时删除。
@@ -70,6 +72,7 @@ public static class SelfTest
             RunTimeline(c, dragon, kiki);
             RunSyncBytes(c, kiki ?? dragon);
             RunTrueHd(c, tempDir);
+            RunAudioPair(c, tempDir);
         }
         catch (Exception ex)
         {
@@ -907,6 +910,214 @@ public static class SelfTest
             Must(round.AsSpan().SequenceEqual(es), "回读字节与源裸流不一致");
         });
     }
+
+    // ================================================================ H. TrueHD + AC-3 伴轨（AUDPAIR）
+
+    /// <summary>
+    /// TrueHD + AC-3 伴轨合成用例（不依赖大素材）：零售蓝光 TrueHD 轨的封装规范是
+    /// “同一个 PID 上两条子流交织”——TrueHD 子流标记 0F 81 72、PTS 步进 75 tick，
+    /// AC-3 伴轨子流标记 0F 81 76、PTS 步进 2880 tick，PMT 只有一条 stream_type 0x83 + 11 字节 ES_info。
+    /// 这里用 3 个 TrueHD 帧 + 3 个 AC-3 帧验证：交错顺序按 PTS、PES 头标记正确、PMT 恰好一条 0x83 条目。
+    /// </summary>
+    private static void RunAudioPair(Checklist c, string tempDir)
+    {
+        c.Line("");
+        c.Line("【H】TrueHD + AC-3 伴轨（AUDPAIR）：同一 PID 交织 0x72 / 0x76 子流（合成数据）");
+
+        const int thdFrameSize = 64;      // TrueHD 帧（含 4 字节帧头）
+        const int ac3FrameSize = 128;     // AC-3 帧（48 kHz / 32 kbps 档的合法帧长）
+        var thdEs = BuildTrueHdEs(3, thdFrameSize);
+        var ac3Es = BuildAc3Es(3, ac3FrameSize);
+        var thdPath = Path.Combine(tempDir, "H_pair.thd");
+        var ac3Path = Path.Combine(tempDir, "H_pair.ac3");
+        try
+        {
+            File.WriteAllBytes(thdPath, thdEs);
+            File.WriteAllBytes(ac3Path, ac3Es);
+        }
+        catch (Exception ex)
+        {
+            c.Skip("H TrueHD + AC-3 伴轨", "无法写临时文件：" + ex.Message);
+            return;
+        }
+
+        c.Item("H1 解析合成 AC-3：3 帧、48000 Hz、PTS 步进 2880（整读与流式解析一致）", () =>
+        {
+            var a = Ac3File.Load(ac3Path);
+            Must(a.Frames.Count == 3, $"帧数 {a.Frames.Count} ≠ 3");
+            Must(a.SampleRate == 48000, $"采样率 {a.SampleRate} ≠ 48000");
+            Must(a.Channels == 6, $"声道 {a.Channels} ≠ 6（acmod=7 + lfeon=1 = 5.1）");
+            Must(a.Frames.All(x => x.Size == ac3FrameSize), "帧长与合成时不符");
+            var step = (long)1536 * 90000 / a.SampleRate;
+            Must(step == 2880, $"AC-3 PTS 步进 {step} ≠ 2880（1536 样本 = 32 ms）");
+            var s = Ac3File.LoadStreaming(ac3Path);
+            Must(s.Frames.Count == 3, $"流式解析帧数 {s.Frames.Count} ≠ 3");
+            Must(s.SampleRate == 48000, $"流式解析采样率 {s.SampleRate} ≠ 48000");
+            Must(s.Frames.Select(x => (x.Offset, x.Size)).SequenceEqual(a.Frames.Select(x => (x.Offset, x.Size))),
+                 "流式解析与整读的帧偏移/长度不一致");
+        });
+
+        // ---- 注入：合成 m2ts（PAT + PMT + 若干视频包） ----
+        ushort pmtPid = 0x0100;
+        ushort videoPid = 0x1011;
+        ushort newPid = 0x1103;
+        var srcM2ts = Path.Combine(tempDir, "H_src.m2ts");
+        var dstM2ts = Path.Combine(tempDir, "H_dst.m2ts");
+        try
+        {
+            File.WriteAllBytes(srcM2ts, BuildTrueHdSourceClip(pmtPid, videoPid, 24));
+        }
+        catch (Exception ex)
+        {
+            c.Skip("H2~H5 AUDPAIR 注入", "无法写临时 m2ts：" + ex.Message);
+            return;
+        }
+
+        M2tsSplicer.Result? res = null;
+        c.Item("H2 AUDPAIR 注入：6 帧（3 TrueHD + 3 AC-3）全部写入、PMT 已改写", () =>
+        {
+            var specs = new List<TrackSpec>
+            {
+                new()
+                {
+                    Kind = TrackKind.AudioPairThdAc3, Pid = newPid, Language = "jpn", DelayMs = 0,
+                    Path = thdPath, Path2 = ac3Path,
+                },
+            };
+            res = M2tsSplicer.Splice(srcM2ts, dstM2ts, pmtPid, new HashSet<ushort>(), specs, 0);
+            Must(res.InsertedAudioFrames == 6, $"注入帧数 {res.InsertedAudioFrames} ≠ 6（{Flatten(res.Message)}）");
+            Must(res.InsertedPackets == 6, $"插入包数 {res.InsertedPackets} ≠ 6");
+            Must(res.PmtRewrites >= 1, "PMT 没有被改写");
+        });
+
+        // 期望的交错顺序（PTS 相同时 TrueHD 在前）：0x72@0、0x76@0、0x72@75、0x72@150、0x76@2880、0x76@5760
+        var expectMarker = new byte[] { 0x72, 0x76, 0x72, 0x72, 0x76, 0x76 };
+        var expectPts = new long[] { 0, 0, 75, 150, 2880, 5760 };
+        // 每个 PES 的期望载荷（源裸流切片）：0x72 依次取 TrueHD 第 0/1/2 帧，0x76 依次取 AC-3 第 0/1/2 帧
+        var thdPayloads = ReadTrueHdFrameBytes(thdEs, 3, thdFrameSize);
+        var ac3Payloads = new List<byte[]>();
+        for (int i = 0; i < 3; i++) ac3Payloads.Add(ac3Es.AsSpan(i * ac3FrameSize, ac3FrameSize).ToArray());
+        var expectPayload = new[]
+        {
+            thdPayloads[0], ac3Payloads[0], thdPayloads[1], thdPayloads[2], ac3Payloads[1], ac3Payloads[2],
+        };
+
+        c.Item("H3 交错顺序按 PTS（THD@0 / AC3@0 / THD@75 / THD@150 / AC3@2880 / AC3@5760）", () =>
+        {
+            var dst = File.ReadAllBytes(dstM2ts);
+            var pesList = CollectPes(dst, newPid);
+            Must(pesList.Count == 6, $"输出里新 PID 的 PES 数 {pesList.Count} ≠ 6");
+            for (int i = 0; i < 6; i++) MustPesShape(pesList[i], expectMarker[i], expectPts[i], expectPayload[i], i);
+        });
+
+        c.Item("H4 PTS 步进：TrueHD 75 tick / AC-3 2880 tick", () =>
+        {
+            var dst = File.ReadAllBytes(dstM2ts);
+            var pesList = CollectPes(dst, newPid);
+            var thdPts = new List<long>();
+            var ac3Pts = new List<long>();
+            foreach (var pes in pesList)
+            {
+                Must(pes[14] == 0x0F && pes[15] == 0x81, "PES 扩展字节不是 0F 81");
+                if (pes[16] == 0x72) thdPts.Add(ReadPesPts(pes));
+                else if (pes[16] == 0x76) ac3Pts.Add(ReadPesPts(pes));
+                else throw new CheckFailed($"未知子流标记 0x{pes[16]:X2}");
+            }
+            Must(thdPts.Count == 3, $"TrueHD PES 数 {thdPts.Count} ≠ 3");
+            Must(ac3Pts.Count == 3, $"AC-3 PES 数 {ac3Pts.Count} ≠ 3");
+            for (int i = 1; i < thdPts.Count; i++)
+                Must(thdPts[i] - thdPts[i - 1] == 75, $"TrueHD PTS 步进 {thdPts[i] - thdPts[i - 1]} ≠ 75");
+            for (int i = 1; i < ac3Pts.Count; i++)
+                Must(ac3Pts[i] - ac3Pts[i - 1] == 2880, $"AC-3 PTS 步进 {ac3Pts[i] - ac3Pts[i - 1]} ≠ 2880");
+            // 全序列 PTS 单调不减（两条流按 PTS 合并）
+            long prev = long.MinValue;
+            foreach (var pes in pesList)
+            {
+                long pts = ReadPesPts(pes);
+                Must(pts >= prev, $"PES 序列 PTS {pts} 小于前一条 {prev}（没有按 PTS 交错）");
+                prev = pts;
+            }
+        });
+
+        c.Item("H5 PMT：恰好一条 stream_type 0x83 条目 + 11 字节 ES_info（多声道 0x0F）", () =>
+        {
+            var dst = File.ReadAllBytes(dstM2ts);
+            var pmt = FindPmtSection(dst, pmtPid);
+            Must(pmt != null, "输出 m2ts 里找不到 PMT");
+            var b = pmt!;
+            int progInfoLen = ((b[10] & 0x0F) << 8) | b[11];
+            int esStart = 12 + progInfoLen;
+            int secLen = ((b[1] & 0x0F) << 8) | b[2];
+            int bodyEnd = 3 + secLen - 4;
+
+            int count83 = 0;
+            bool found = false;
+            var want = new byte[] { 0x05, 0x04, 0x41, 0x43, 0x2D, 0x33, 0x81, 0x03, 0x06, 0x48, 0x0F };
+            for (int p = esStart; p + 5 <= bodyEnd;)
+            {
+                int pid = ((b[p + 1] & 0x1F) << 8) | b[p + 2];
+                int infoLen = ((b[p + 3] & 0x0F) << 8) | b[p + 4];
+                if (b[p] == 0x83) count83++;
+                if (pid == newPid)
+                {
+                    found = true;
+                    Must(b[p] == 0x83, $"PMT 里 0x{newPid:X4} 的 stream_type = 0x{b[p]:X2}，应为 0x83");
+                    Must(infoLen == want.Length, $"ES_info_length = {infoLen} ≠ {want.Length}");
+                    for (int k = 0; k < want.Length; k++)
+                        Must(b[p + 5 + k] == want[k], $"ES_info 第 {k} 字节 = 0x{b[p + 5 + k]:X2} ≠ 0x{want[k]:X2}");
+                }
+                p += 5 + infoLen;
+            }
+            Must(found, $"PMT 里没有新增的 PID 0x{newPid:X4}");
+            Must(count83 == 1, $"PMT 里 stream_type 0x83 的条目有 {count83} 条，应恰好 1 条");
+        });
+    }
+
+    /// <summary>逐字段核对一个双子流 PES：头 / 子流标记 / PTS / 载荷。</summary>
+    private static void MustPesShape(byte[] pes, byte marker, long pts, byte[] payload, int index)
+    {
+        Must(pes.Length >= 17, $"PES#{index} 只有 {pes.Length} 字节");
+        Must(pes[0] == 0x00 && pes[1] == 0x00 && pes[2] == 0x01, $"PES#{index} 缺起始码 00 00 01");
+        Must(pes[3] == 0xFD, $"PES#{index} stream_id = 0x{pes[3]:X2}，零售盘真高清轨是 0xFD");
+        int plen = (pes[4] << 8) | pes[5];
+        int wantLen = 3 + 8 + payload.Length;
+        Must(plen == wantLen, $"PES#{index} PES_packet_length = {plen}，应为 {wantLen}");
+        Must(pes[6] == 0x80, $"PES#{index} flags1 = 0x{pes[6]:X2}，零售盘是 0x80");
+        Must(pes[7] == 0x81, $"PES#{index} flags2 = 0x{pes[7]:X2}，零售盘是 0x81（仅 PTS + PES 扩展）");
+        Must(pes[8] == 0x08, $"PES#{index} header_data_length = {pes[8]}，零售盘是 8");
+        Must(pes[14] == 0x0F && pes[15] == 0x81 && pes[16] == marker,
+             $"PES#{index} 子流标记 = {pes[14]:X2} {pes[15]:X2} {pes[16]:X2}，应为 0F 81 {marker:X2}");
+        long got = ReadPesPts(pes);
+        Must(got == pts, $"PES#{index} PTS = {got}，应为 {pts}");
+        Must(pes.Length == 17 + payload.Length, $"PES#{index} 载荷长度 {pes.Length - 17} ≠ 帧长 {payload.Length}");
+        for (int k = 0; k < payload.Length; k++)
+            Must(pes[17 + k] == payload[k], $"PES#{index} 载荷第 {k} 字节 = {pes[17 + k]:X2} ≠ 源帧 {payload[k]:X2}");
+    }
+
+    /// <summary>合成 count 个 AC-3 帧（48 kHz / frmsizecod 0 = 128 字节；acmod 7 = 5.1）。</summary>
+    private static byte[] BuildAc3Es(int count, int frameSize)
+    {
+        var es = new byte[count * frameSize];
+        for (int i = 0; i < count; i++)
+        {
+            int o = i * frameSize;
+            es[o] = 0x0B;
+            es[o + 1] = 0x77;
+            es[o + 4] = 0x00;            // fscod = 0（48 kHz）+ frmsizecod = 0（64 words = 128 字节）
+            es[o + 5] = 0x40;            // bsid = 8（蓝光 AC-3）
+            es[o + 6] = 0xE1;            // acmod = 7（3/2）+ lfeon = 1 → 6 声道（5.1）
+            for (int k = 7; k < frameSize; k++) es[o + k] = (byte)(0x20 + ((k + i * 7) & 0x3F));
+        }
+        return es;
+    }
+
+    /// <summary>从 PES 头的前 5 字节 PTS 解出 90 kHz PTS（与 M2tsSplicer 的写入口径一致）。</summary>
+    private static long ReadPesPts(byte[] pes)
+        => ((long)((pes[9] >> 1) & 0x07) << 30)
+         | ((long)pes[10] << 22)
+         | ((long)((pes[11] >> 1) & 0x7F) << 15)
+         | ((long)pes[12] << 7)
+         | ((long)(pes[13] >> 1) & 0x7F);
 
     /// <summary>零售盘 5.1 TrueHD major sync 头（28 字节，取自参考盘 PID 0x1101 实测样本）。</summary>
     private static readonly byte[] TrueHdMajorSync51 =

@@ -12,7 +12,7 @@ public partial class App : Application
     /// <summary>已实现的命令名（用于区分“未知命令”和“参数不足”，与 --help 列表一致）。</summary>
     private static readonly HashSet<string> KnownCommands = new(StringComparer.Ordinal)
     {
-        "--dump", "--diag", "--verify", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--sup", "--pidscan", "--refs",
+        "--dump", "--diag", "--verify", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--mkac3", "--sup", "--pidscan", "--refs",
         "--apply2", "--iso", "--guibuild", "--plan", "--split", "--injectclips", "--finish", "--mplsall",
         "--inject3d", "--selftest",
     };
@@ -105,6 +105,7 @@ public partial class App : Application
             L.T("help.cmdEpScan"),
             L.T("help.cmdDtsInfo"),
             L.T("help.cmdThdInfo"),
+            L.T("help.cmdMkAc3"),
             L.T("help.cmdSup"),
             L.T("help.cmdPidScan"),
             L.T("help.cmdRefs"),
@@ -396,6 +397,7 @@ public partial class App : Application
             var kv = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var subs = new List<string>();
             var auds = new List<string>();
+            var audPairs = new List<string>();
             foreach (var line in File.ReadAllLines(e.Args[1]))
             {
                 int i = line.IndexOf('=');
@@ -404,6 +406,7 @@ public partial class App : Application
                 var val = line[(i + 1)..];
                 if (key.Equals("SUB", StringComparison.OrdinalIgnoreCase)) subs.Add(val);
                 else if (key.Equals("AUD", StringComparison.OrdinalIgnoreCase)) auds.Add(val);
+                else if (key.Equals("AUDPAIR", StringComparison.OrdinalIgnoreCase)) audPairs.Add(val);
                 else kv[key] = val;
             }
 
@@ -462,6 +465,22 @@ public partial class App : Application
                         Path = f.Length > 3 ? f[3] : "",
                     });
                 }
+                foreach (var s in audPairs)
+                {
+                    // AUDPAIR=<PID>|<语言>|<延迟ms>|<TrueHD路径>|<AC3路径>
+                    var f = s.Split('|', 5);
+                    if (f.Length < 5)
+                        throw new InvalidDataException($"AUDPAIR 字段不足 5 段（PID|语言|延迟ms|TrueHD路径|AC3路径）：{s}");
+                    specs.Add(new TrackSpec
+                    {
+                        Kind = TrackKind.AudioPairThdAc3,
+                        Pid = Convert.ToUInt16(f[0].Trim(), 16),
+                        Language = f[1].Trim().Length > 0 ? f[1].Trim() : "zho",
+                        DelayMs = int.TryParse(f[2].Trim(), out var pd) ? pd : 0,
+                        Path = f[3].Trim(),
+                        Path2 = f[4].Trim(),
+                    });
+                }
 
                 // 基准 PTS：主视频第一个 PES
                 var srcMpls = kv["SRC_MPLS"];
@@ -475,14 +494,22 @@ public partial class App : Application
                 var dstM2ts = kv["DST_M2TS"];
                 long addedBytes = 0;
                 foreach (var t in specs)
+                {
                     if (!string.IsNullOrEmpty(t.Path) && File.Exists(t.Path))
                         addedBytes += new FileInfo(t.Path).Length;
+                    if (!string.IsNullOrEmpty(t.Path2) && File.Exists(t.Path2))
+                        addedBytes += new FileInfo(t.Path2).Length;
+                }
                 InjectGuard.CheckSourceClip(srcM2ts, kv["SRC_CLPI"], Say);
                 InjectGuard.CheckOutputSpace(srcM2ts, dstM2ts, addedBytes, Say);
                 InjectGuard.CheckOutputTarget(srcM2ts, dstM2ts, overwrite, Say);
 
-                sb.AppendLine($"轨道 {specs.Count} 条（字幕 {subs.Count} / 音轨 {auds.Count}），删除 {remove.Count} 条，PI#{piIndex + 1}，基准 PTS {basePts}");
-                foreach (var t in specs) sb.AppendLine($"  0x{t.Pid:X4} {t.Kind} {Path.GetFileName(t.Path)} lang={t.Language} delay={t.DelayMs}");
+                sb.AppendLine($"轨道 {specs.Count} 条（字幕 {subs.Count} / 音轨 {auds.Count} / 双子流 {audPairs.Count}），"
+                              + $"删除 {remove.Count} 条，PI#{piIndex + 1}，基准 PTS {basePts}");
+                foreach (var t in specs)
+                    sb.AppendLine($"  0x{t.Pid:X4} {t.Kind} {Path.GetFileName(t.Path)}"
+                                  + (t.Kind == TrackKind.AudioPairThdAc3 ? $" + {Path.GetFileName(t.Path2)}" : "")
+                                  + $" lang={t.Language} delay={t.DelayMs}");
 
                 if (specs.Count > 0 || remove.Count > 0)
                 {
@@ -534,7 +561,19 @@ public partial class App : Application
                     {
                         int ch = 2, sr = 48000;
                         byte coding;
-                        if (TrueHdFile.LooksLikeTrueHd(t.Path))
+                        if (t.Kind == TrackKind.AudioPairThdAc3)
+                        {
+                            // TrueHD + AC-3 伴轨：盘结构里仍是一条 0x83 音轨（fmt 0x31 立体声 / 0x61 多声道）
+                            var h = TrueHdFile.Load(t.Path);
+                            var a = Ac3File.LoadStreaming(t.Path2);
+                            ch = h.Channels;
+                            sr = h.SampleRate;
+                            coding = 0x83;
+                            sb.AppendLine($"  TrueHD+AC-3 双子流: THD {h.Frames.Count:N0} 帧（{h.SampleRate}Hz / {h.Channels}ch / {h.BitDepth}bit，"
+                                          + $"{h.DurationText}，PTS 步进 {h.Step90k}）+ AC-3 {a.Frames.Count:N0} 帧"
+                                          + $"（{a.SampleRate}Hz / {a.Channels}ch / {a.BitrateKbps} kbps）");
+                        }
+                        else if (TrueHdFile.LooksLikeTrueHd(t.Path))
                         {
                             // TrueHD / MLP：STN 与 ProgramInfo 都用 coding 0x83（零售盘实测）
                             var h = TrueHdFile.Load(t.Path);
@@ -600,6 +639,7 @@ public partial class App : Application
             catch (Exception ex)
             {
                 sb.AppendLine("ERROR: " + ex);
+                exitCode = 2;
             }
 
             // 报告末尾总结行
@@ -639,6 +679,7 @@ public partial class App : Application
                 var kv = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 var subLines = new List<string>();
                 var audLines = new List<string>();
+                var audPairLines = new List<string>();
                 foreach (var line in File.ReadAllLines(e.Args[1]))
                 {
                     int i = line.IndexOf('=');
@@ -647,6 +688,7 @@ public partial class App : Application
                     var val = line[(i + 1)..].Trim();
                     if (key.Equals("SUB", StringComparison.OrdinalIgnoreCase)) subLines.Add(val);
                     else if (key.Equals("AUD", StringComparison.OrdinalIgnoreCase)) audLines.Add(val);
+                    else if (key.Equals("AUDPAIR", StringComparison.OrdinalIgnoreCase)) audPairLines.Add(val);
                     else kv[key] = val;
                 }
 
@@ -686,12 +728,33 @@ public partial class App : Application
                 AddTracks(subLines, TrackKind.Subtitle);
                 AddTracks(audLines, TrackKind.Audio);
 
+                // AUDPAIR=<PID>|<语言>|<延迟ms>|<TrueHD路径>|<AC3路径>（PID 省略 / 0 时用默认 PID）
+                foreach (var s in audPairLines)
+                {
+                    var f = s.Split(new[] { '|' }, 5);
+                    if (f.Length < 5)
+                        throw new InvalidDataException($"AUDPAIR 字段不足 5 段（PID|语言|延迟ms|TrueHD路径|AC3路径）：{s}");
+                    var pidField = f[0].Trim();
+                    ushort pid = pidField.Length > 0 && pidField != "0"
+                        ? Convert.ToUInt16(pidField, 16)
+                        : defaultPid;
+                    specs.Add(new TrackSpec
+                    {
+                        Kind = TrackKind.AudioPairThdAc3,
+                        Pid = pid,
+                        Language = f[1].Trim().Length > 0 ? f[1].Trim() : "zho",
+                        DelayMs = int.TryParse(f[2].Trim(), out var pd) ? pd : 0,
+                        Path = f[3].Trim(),
+                        Path2 = f[4].Trim(),
+                    });
+                }
+
                 sbJ.AppendLine("== 3D 双路注入 ==");
                 sbJ.AppendLine($"源盘 BDMV : {kv["SRC_BDMV"]}");
                 sbJ.AppendLine($"工作 BDMV : {kv["DST_BDMV"]}");
                 sbJ.AppendLine($"播放列表  : {kv["MPLS"]}");
                 sbJ.AppendLine($"默认 PID  : {(defaultPid == 0 ? "(未指定)" : $"0x{defaultPid:X4}")}");
-                sbJ.AppendLine($"新增轨道  : {specs.Count} 条（字幕 {subLines.Count} / 音轨 {audLines.Count}），删除 {remove.Count} 条");
+                sbJ.AppendLine($"新增轨道  : {specs.Count} 条（字幕 {subLines.Count} / 音轨 {audLines.Count} / 双子流 {audPairLines.Count}），删除 {remove.Count} 条");
                 sbJ.AppendLine();
 
                 var result = DualPathBuilder.Build(kv["SRC_BDMV"], kv["DST_BDMV"], kv["MPLS"],
@@ -837,6 +900,36 @@ public partial class App : Application
             Shutdown(0);
             return;
         }
+        // TrueHD → AC-3 伴轨： BDTool.exe --mkac3 <输入THD> <输出AC3> <码率kbps> <报告>
+        // 内部调 ffmpeg 一条命令完成“解码 TrueHD + 编码 AC-3”（不落中间 WAV）；
+        // 报告给出源/输出时长、帧数、声道、采样率、码率、文件大小；失败时附 ffmpeg stderr 摘要。
+        if (e.Args.Length >= 5 && e.Args[0] == "--mkac3")
+        {
+            int exit = 0;
+            string text;
+            try
+            {
+                if (!int.TryParse(e.Args[3], out var kbps))
+                    throw new InvalidDataException($"码率参数不是整数：{e.Args[3]}");
+                text = Ac3Creator.Run(e.Args[1], e.Args[2], kbps, s => Console.WriteLine(s));
+            }
+            catch (Ac3Creator.CreateException ex)
+            {
+                text = ex.Report;      // 过程与 ffmpeg stderr 摘要已写进报告（并已实时打印）
+                exit = 2;
+            }
+            catch (Exception ex)
+            {
+                text = "ERROR: " + ex;
+                Console.WriteLine(text);
+                exit = 2;
+            }
+            try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+            WriteReport(e.Args[4], text.EndsWith('\n') ? text : text + Environment.NewLine);
+            Shutdown(exit);
+            return;
+        }
+
         // DTS 解析自检： BDTool.exe --dtsinfo <文件> <报告>
         // TrueHD 也走这里：检出 TrueHD/MLP 裸流时自动改打印 TrueHD 信息（另有 --thdinfo 别名）。
         if (e.Args.Length >= 3 && (e.Args[0] == "--dtsinfo" || e.Args[0] == "--thdinfo"))
