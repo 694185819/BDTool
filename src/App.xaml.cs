@@ -12,13 +12,33 @@ public partial class App : Application
     /// <summary>已实现的命令名（用于区分“未知命令”和“参数不足”，与 --help 列表一致）。</summary>
     private static readonly HashSet<string> KnownCommands = new(StringComparer.Ordinal)
     {
-        "--dump", "--diag", "--verify", "--compare", "--epscan", "--dtsinfo", "--sup", "--pidscan", "--refs",
+        "--dump", "--diag", "--verify", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--sup", "--pidscan", "--refs",
         "--apply2", "--iso", "--guibuild", "--plan", "--split", "--injectclips", "--finish", "--mplsall",
         "--inject3d", "--selftest",
     };
 
     /// <summary>写报告文件，并把报告内容一并留一份到当前运行日志。</summary>
     private static void WriteReport(string path, string text) => RunLog.WriteReport(path, text);
+
+    /// <summary>--thdinfo / --dtsinfo 的 TrueHD 报告文本。</summary>
+    private static string DescribeTrueHd(TrueHdFile h)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"流类型 {h.FormatText}（{(h.IsTrueHd ? "0xF8726FBA" : "0xF8726FBB")}）  帧数 {h.Frames.Count:N0}  "
+                      + $"采样率 {h.SampleRate}  声道 {h.Channels}  位深 {h.BitDepth}  每帧样本 {h.SamplesPerFrame}");
+        sb.AppendLine($"重新对齐 {h.Resyncs} 次  PTS 步进 {h.Step90k} tick@90kHz（{h.SamplesPerFrame * 90000.0 / h.SampleRate:F1}）"
+                      + $"  每帧时长 {h.SamplesPerFrame * 1000.0 / h.SampleRate:F4} ms"
+                      + $"{(h.HaveParameters ? "" : "  ⚠ 未取到 major sync 参数（按 48000/2ch/24bit 兜底）")}");
+        sb.AppendLine($"major sync 帧 {h.MajorSyncFrames:N0}（{100.0 * h.MajorSyncFrames / Math.Max(1, h.Frames.Count):F2}%）  "
+                      + $"substream 数 {h.Substreams}"
+                      + $"{(h.SyncWordStream ? "  裸流形态：同步字直开（无 4 字节帧头）" : "")}");
+        sb.AppendLine($"帧字节 {h.StreamBytes:N0}  文件 {h.StreamBytes + h.SkippedBytes + h.TailBytes:N0}"
+                      + (h.SkippedBytes > 0 ? $"  跳过(杂字节/重对齐) {h.SkippedBytes:N0}" : "")
+                      + (h.TailBytes > 0 ? $"  尾部非帧数据 {h.TailBytes:N0}" : ""));
+        sb.AppendLine($"首帧 {h.Frames[0].Offset}/{h.Frames[0].Size}  末帧 {h.Frames[^1].Offset}/{h.Frames[^1].Size}");
+        sb.AppendLine($"时长 {h.DurationSeconds:N2}s（{h.DurationText}）");
+        return sb.ToString();
+    }
 
     private static string? FindImgBurn()
     {
@@ -84,6 +104,7 @@ public partial class App : Application
             L.T("help.cmdCompare"),
             L.T("help.cmdEpScan"),
             L.T("help.cmdDtsInfo"),
+            L.T("help.cmdThdInfo"),
             L.T("help.cmdSup"),
             L.T("help.cmdPidScan"),
             L.T("help.cmdRefs"),
@@ -513,7 +534,17 @@ public partial class App : Application
                     {
                         int ch = 2, sr = 48000;
                         byte coding;
-                        if (DtsFile.LooksLikeDts(t.Path))
+                        if (TrueHdFile.LooksLikeTrueHd(t.Path))
+                        {
+                            // TrueHD / MLP：STN 与 ProgramInfo 都用 coding 0x83（零售盘实测）
+                            var h = TrueHdFile.Load(t.Path);
+                            ch = h.Channels;
+                            sr = h.SampleRate;
+                            coding = 0x83;
+                            sb.AppendLine($"  TrueHD: {h.Frames.Count:N0} 帧，{h.SampleRate}Hz / {h.Channels}ch / {h.BitDepth}bit，"
+                                          + $"{h.DurationText}，major sync {h.MajorSyncFrames:N0}，PTS 步进 {h.Step90k} tick");
+                        }
+                        else if (DtsFile.LooksLikeDts(t.Path))
                         {
                             var d = DtsFile.Load(t.Path);
                             ch = d.Channels;
@@ -807,21 +838,31 @@ public partial class App : Application
             return;
         }
         // DTS 解析自检： BDTool.exe --dtsinfo <文件> <报告>
-        if (e.Args.Length >= 3 && e.Args[0] == "--dtsinfo")
+        // TrueHD 也走这里：检出 TrueHD/MLP 裸流时自动改打印 TrueHD 信息（另有 --thdinfo 别名）。
+        if (e.Args.Length >= 3 && (e.Args[0] == "--dtsinfo" || e.Args[0] == "--thdinfo"))
         {
             var sbD = new StringBuilder();
             try
             {
                 var swD = System.Diagnostics.Stopwatch.StartNew();
-                var d = DtsFile.Load(e.Args[1]);
-                sbD.AppendLine($"流类型 {d.ProfileText}  帧数 {d.Frames.Count:N0}  采样率 {d.SampleRate}  声道 {d.Channels}  位深 {d.BitDepth}  每帧样本 {d.SamplesPerFrame}  码率 {d.BitrateKbps} kbps");
-                sbD.AppendLine($"AU {d.AuCount:N0}（核心帧 {d.CoreFrames:N0} / 扩展帧 {d.ExtensionFrames:N0}）  PTS 步长 {d.Step90k} tick@90kHz"
-                               + (d.IsDtsHd ? $"  扩展组件 {(d.HasXll ? "XLL(MA)" : d.HasHra ? "XBR/XXCH/X96(HRA)" : "未知")}" : ""));
-                sbD.AppendLine($"容器 {(d.Container.Length > 0 ? d.Container : "裸流")}  裸流起点 {d.DataStart:N0}  流字节 {d.StreamBytes:N0}"
-                               + (d.DeclaredStreamLength > 0 ? $"（声明 {d.DeclaredStreamLength:N0}）" : "")
-                               + (d.TailBytes > 0 ? $"  尾部非音频数据 {d.TailBytes:N0}" : ""));
-                sbD.AppendLine($"首帧 {d.Frames[0].Offset}/{d.Frames[0].Size}  末帧 {d.Frames[^1].Offset}/{d.Frames[^1].Size}");
-                sbD.AppendLine($"时长 {d.DurationSeconds:N1}s（{d.DurationText}）  解析耗时 {swD.Elapsed.TotalSeconds:N1}s");
+                if (TrueHdFile.LooksLikeTrueHd(e.Args[1]))
+                {
+                    var h = TrueHdFile.Load(e.Args[1]);
+                    sbD.Append(DescribeTrueHd(h));
+                    sbD.AppendLine($"解析耗时 {swD.Elapsed.TotalSeconds:N1}s");
+                }
+                else
+                {
+                    var d = DtsFile.Load(e.Args[1]);
+                    sbD.AppendLine($"流类型 {d.ProfileText}  帧数 {d.Frames.Count:N0}  采样率 {d.SampleRate}  声道 {d.Channels}  位深 {d.BitDepth}  每帧样本 {d.SamplesPerFrame}  码率 {d.BitrateKbps} kbps");
+                    sbD.AppendLine($"AU {d.AuCount:N0}（核心帧 {d.CoreFrames:N0} / 扩展帧 {d.ExtensionFrames:N0}）  PTS 步长 {d.Step90k} tick@90kHz"
+                                   + (d.IsDtsHd ? $"  扩展组件 {(d.HasXll ? "XLL(MA)" : d.HasHra ? "XBR/XXCH/X96(HRA)" : "未知")}" : ""));
+                    sbD.AppendLine($"容器 {(d.Container.Length > 0 ? d.Container : "裸流")}  裸流起点 {d.DataStart:N0}  流字节 {d.StreamBytes:N0}"
+                                   + (d.DeclaredStreamLength > 0 ? $"（声明 {d.DeclaredStreamLength:N0}）" : "")
+                                   + (d.TailBytes > 0 ? $"  尾部非音频数据 {d.TailBytes:N0}" : ""));
+                    sbD.AppendLine($"首帧 {d.Frames[0].Offset}/{d.Frames[0].Size}  末帧 {d.Frames[^1].Offset}/{d.Frames[^1].Size}");
+                    sbD.AppendLine($"时长 {d.DurationSeconds:N1}s（{d.DurationText}）  解析耗时 {swD.Elapsed.TotalSeconds:N1}s");
+                }
             }
             catch (Exception ex) { sbD.AppendLine("ERROR: " + ex.GetType().Name + ": " + ex.Message); }
             WriteReport(e.Args[2], sbD.ToString());

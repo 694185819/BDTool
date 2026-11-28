@@ -549,6 +549,9 @@ public static class Strings
         ["help.cmdDtsInfo"] = (
             "  --dtsinfo <文件> <报告>  DTS / DTS-HD 解析自检（帧数、声道、采样率、时长）",
             "  --dtsinfo <file> <report>  DTS / DTS-HD parse self-check (frames, channels, sample rate, duration)"),
+        ["help.cmdThdInfo"] = (
+            "  --thdinfo <文件> <报告>  TrueHD / MLP 解析自检（帧数、采样率、声道、时长；--dtsinfo 也会自动识别）",
+            "  --thdinfo <file> <report>  TrueHD / MLP parse self-check (frames, sample rate, channels, duration; --dtsinfo auto-detects too)"),
         ["help.cmdSup"] = (
             "  --sup <作业文件>  SUP 字幕文件信息（作业文件两行：SUP 路径、报告路径）",
             "  --sup <job file>  SUP subtitle file info (job file: 2 lines — SUP path, report path)"),

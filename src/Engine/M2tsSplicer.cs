@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 
 namespace BDTool.Engine;
 
@@ -33,6 +33,8 @@ public sealed class M2tsSplicer
         public long SourcePackets;
         public long RemovedPackets;
         public long Clamped;
+        /// <summary>时间轴结束时还没写出去的待插入包数（多发生在尾部，属于预期丢弃）。</summary>
+        public long PendingAtEnd;
         public string Message = "";
     }
 
@@ -59,6 +61,10 @@ public sealed class M2tsSplicer
         public FileStream? Fs;
         /// <summary>DTS-HD 轨：按 AU 封装（核心 0x71 / 扩展 0x72 两个 PES）。</summary>
         public DtsFile? Dts;
+        /// <summary>TrueHD/MLP 轨：每帧一个 PES（零售蓝光实测封装）。</summary>
+        public TrueHdFile? Thd;
+        /// <summary>写进 PMT 的 ES_info 字节（null/空 = ES_info_length 0，与旧行为一致）。</summary>
+        public byte[]? PmtEsInfo;
     }
 
     public static Result Splice(string srcPath, string dstPath, ushort pmtPid,
@@ -88,7 +94,31 @@ public sealed class M2tsSplicer
             }
             else
             {
-                if (DtsFile.LooksLikeDts(t.Path))
+                if (TrueHdFile.LooksLikeTrueHd(t.Path))
+                {
+                    // 零售蓝光 TrueHD（实测：参考盘 PID 0x1100/0x1101，stream_type 0x83）：
+                    //   * 一个 PES 恰好承载一个访问单元（帧），帧头 4 字节 + 可选 major sync；
+                    //   * PES：stream_id 0xFD、flags 0x80/0x81、header_len 8、PTS 后跟 0F 81 72；
+                    //   * PTS 步进 = 每帧样本数（48 kHz 时 40 样本 = 75 tick@90kHz）；
+                    //   * PMT 的 0x83 条目带 11 字节 ES_info：05 04 "AC-3" + 81 03 06 48 0x0X。
+                    var h = TrueHdFile.Load(t.Path);
+                    st.Thd = h;
+                    st.Frames = h.Frames.Select(x => (x.Offset, x.Size)).ToList();
+                    st.Step = h.Step90k;
+                    st.SamplesPerPes = 1;
+                    st.StreamId = 0xFD;
+                    st.ExtByte = 0x72;
+                    st.CodingType = 0x83;
+                    st.PmtEsInfo = BuildTrueHdEsInfo(h.Channels);
+                    result.Message += $"{h.FormatText} {t.Pid:X4}: {h.Frames.Count} 帧（major sync {h.MajorSyncFrames}；"
+                                    + $"{h.SampleRate}Hz / {h.Channels}ch / {h.BitDepth}bit，"
+                                    + $"PTS 步进 {h.Step90k} tick，{h.DurationText}）; ";
+                    if (!h.HaveParameters)
+                        result.Message += "（未取到 major sync 参数，按 48000/2ch/24bit 兜底）; ";
+                    if (h.Resyncs > 0)
+                        result.Message += $"（帧链重新对齐 {h.Resyncs} 次）; ";
+                }
+                else if (DtsFile.LooksLikeDts(t.Path))
                 {
                     var d = DtsFile.Load(t.Path);
                     st.Frames = d.Frames;
@@ -142,11 +172,11 @@ public sealed class M2tsSplicer
             states.Add(st);
         }
 
-        var adds = new List<(ushort Pid, byte Type)>();
+        var adds = new List<(ushort Pid, byte Type, byte[]? EsInfo)>();
         foreach (var st in states)
         {
             byte type = st.IsSub ? (byte)0x90 : st.CodingType;
-            adds.Add((st.Spec.Pid, type));
+            adds.Add((st.Spec.Pid, type, st.PmtEsInfo));
         }
 
         var pending = new Queue<byte[]>();
@@ -206,8 +236,7 @@ public sealed class M2tsSplicer
                         }
                     }
                     else if (st.Dts != null && st.Fs != null)
-                    {
-                        // DTS-HD：一个 AU 拆成“核心 0x71 + 扩展 0x72”两个 PES，共用同一 PTS
+                    {                        // DTS-HD：一个 AU 拆成“核心 0x71 + 扩展 0x72”两个 PES，共用同一 PTS
                         var d = st.Dts;
                         while (st.FrameIdx < st.Frames.Count)
                         {
@@ -224,6 +253,29 @@ public sealed class M2tsSplicer
                             if (au.Size > au.CoreSize)
                                 EnqueueAudioPes(pending, auBuf, au.CoreSize, au.Size - au.CoreSize, pts, 0x72, 0x84, st.Spec.Pid, ref st.Cc);
 
+                            st.FrameIdx++;
+                            result.InsertedAudioFrames++;
+                        }
+                    }
+                    else if (st.Thd != null && st.Fs != null)
+                    {
+                        // TrueHD：一帧一个 PES（零售盘实测；不合并、不拆分）。
+                        // PES 头 = 00 00 01 FD | PES_packet_length | 80 | 81 | 08 | PTS(5) | 0F 81 72，
+                        // 载荷 = 完整一帧（含 4 字节帧头，major sync 帧含 28 字节 major sync）。
+                        var thd = st.Thd;
+                        while (st.FrameIdx < thd.Frames.Count)
+                        {
+                            long pts = st.BasePts + st.AudioDelayTicks + st.FrameIdx * st.Step;
+                            if (pts * PtcToAts - LeadTicks > ext) break;
+
+                            var fr = thd.Frames[st.FrameIdx];
+                            if (fr.Size <= 0 || fr.Size > 65524) break;   // PES_packet_length 只有 16 位
+                            var buf = new byte[fr.Size];
+                            st.Fs.Seek(fr.Offset, SeekOrigin.Begin);
+                            if (ReadFull(st.Fs, buf, fr.Size) < fr.Size) break;
+
+                            var pes = BuildAudioPes(buf, pts, st.ExtByte, st.StreamId);
+                            foreach (var q in Packetize(pes, st.Spec.Pid, ref st.Cc)) pending.Enqueue(q);
                             st.FrameIdx++;
                             result.InsertedAudioFrames++;
                         }
@@ -303,9 +355,11 @@ public sealed class M2tsSplicer
 
             foreach (var st in states) st.Fs?.Dispose();
             result.SourcePackets = count;
+            result.PendingAtEnd = pending.Count;
             result.Message += $"源 {count} 包，字幕 {result.InsertedSets} 段，音轨 {result.InsertedAudioFrames} 帧，"
                             + $"插入 {result.InsertedPackets} 包，删除 {result.RemovedPackets} 包，"
-                            + $"PMT {result.PmtRewrites} 次，强制偏移 {result.Clamped} 次";
+                            + $"PMT {result.PmtRewrites} 次，强制偏移 {result.Clamped} 次"
+                            + (result.PendingAtEnd > 0 ? $"，末尾未及写入 {result.PendingAtEnd} 包（时间轴结束，预期丢弃）" : "");
         }
                 if (Environment.GetEnvironmentVariable("BDTOOL_DEBUG") == "1")
                 {
@@ -396,6 +450,22 @@ public sealed class M2tsSplicer
         }
     }
 
+    /// <summary>
+    /// TrueHD 轨在 PMT 里的 ES_info（零售盘实测 11 字节）：
+    ///   05 04 "AC-3"       —— registration_descriptor，Dolby 音频注册标识
+    ///   81 03 06 48 0x0X   —— Dolby 私有描述符，末字节实测两例：立体声 0x1100 = 05，5.0 的 0x1101 = 0F
+    /// 该私有描述符的语义没有公开文档，这里按“声道数 ≤ 2 用 05、否则用 0F”复刻实测样本。
+    /// </summary>
+    private static byte[] BuildTrueHdEsInfo(int channels)
+    {
+        return new byte[]
+        {
+            0x05, 0x04, 0x41, 0x43, 0x2D, 0x33,   // registration_descriptor "AC-3"
+            0x81, 0x03, 0x06, 0x48,               // Dolby 私有描述符（tag 0x81，长度 3）
+            channels <= 2 ? (byte)0x05 : (byte)0x0F,
+        };
+    }
+
     private static byte[] BuildAudioPes(byte[] frame, long pts, byte extByte, byte streamId, byte flags1 = 0x80)
     {
         bool withExt = streamId == 0xFD;
@@ -470,7 +540,7 @@ public sealed class M2tsSplicer
         return list;
     }
 
-    private static bool RewritePmt(byte[] rec, byte[] outRec, long ats, List<(ushort Pid, byte Type)> adds,
+    private static bool RewritePmt(byte[] rec, byte[] outRec, long ats, List<(ushort Pid, byte Type, byte[]? EsInfo)> adds,
                                    ushort pmtPid, HashSet<ushort> remove)
     {
         if ((rec[5] & 0x40) == 0) return false;
@@ -522,13 +592,29 @@ public sealed class M2tsSplicer
         foreach (var add in adds)
         {
             if (add.Pid == 0 || keptPids.Contains(add.Pid)) continue;
-            kept.Add(new byte[]
+            var info = add.EsInfo;
+            if (info is { Length: > 0 })
             {
-                add.Type,
-                (byte)(0xE0 | ((add.Pid >> 8) & 0x1F)),
-                (byte)(add.Pid & 0xFF),
-                0xF0, 0x00,
-            });
+                // TrueHD 的 0x83 条目按零售盘同样带 ES_info（旧分支保持 ES_info_length=0 不变）
+                var entry = new byte[5 + info.Length];
+                entry[0] = add.Type;
+                entry[1] = (byte)(0xE0 | ((add.Pid >> 8) & 0x1F));
+                entry[2] = (byte)(add.Pid & 0xFF);
+                entry[3] = (byte)(0xF0 | ((info.Length >> 8) & 0x0F));
+                entry[4] = (byte)(info.Length & 0xFF);
+                Array.Copy(info, 0, entry, 5, info.Length);
+                kept.Add(entry);
+            }
+            else
+            {
+                kept.Add(new byte[]
+                {
+                    add.Type,
+                    (byte)(0xE0 | ((add.Pid >> 8) & 0x1F)),
+                    (byte)(add.Pid & 0xFF),
+                    0xF0, 0x00,
+                });
+            }
             anyAdded = true;
         }
 

@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.IO;
 using System.Text;
 
@@ -15,6 +15,7 @@ namespace BDTool.Engine;
 ///   D. InjectGuard —— 源 clip 包数 / 输出目标预检
 ///   E. PlaylistTimeline —— 播放列表时间轴映射
 ///   F. 192 字节记录的同步字节
+///   G. TrueHD —— 裸流解析（帧长/major sync 参数）与注入后的 PES 头（对齐零售盘实测字节）
 ///
 /// 输出约定：每项一行 "✓ 名称" 或 "✗ 名称 — 原因"；素材缺失的检查记 "⚠ 跳过 名称 — 原因"；
 /// 末尾汇总 "通过 X / 失败 Y"。临时文件全部放在 %TEMP%\bdtool_selftest\ 下，结束时删除。
@@ -68,6 +69,7 @@ public static class SelfTest
             RunGuard(c, tempDir);
             RunTimeline(c, dragon, kiki);
             RunSyncBytes(c, kiki ?? dragon);
+            RunTrueHd(c, tempDir);
         }
         catch (Exception ex)
         {
@@ -714,6 +716,373 @@ public static class SelfTest
             Must(records > 0, "没有读到任何完整记录");
             Must(bad == 0, $"{records:N0} 条记录中有 {bad:N0} 条第 5 字节不是 0x47（首个：{firstBad}）");
         });
+    }
+
+    // ================================================================ G. TrueHD
+
+    /// <summary>
+    /// TrueHD 合成用例（不依赖大素材）：
+    ///   G1 解析：合成 3 帧裸流 → 3 帧、参数正确（48 kHz / 6ch / 24bit / 40 样本 / 75 tick）
+    ///   G2 兼容：同步字直开的剥离版裸流（每帧都是 major sync）
+    ///   G3 容错：中间插一段垃圾字节 → 重新对齐后仍解析出全部帧
+    ///   G4 注入：合成 m2ts 里注入 → PES 头字节与零售盘实测规范逐字节一致
+    ///   G5 注入：PMT 里新 PID 的条目 = stream_type 0x83 + 11 字节 ES_info（零售盘实测）
+    ///   G6 注入：PTS 按帧步进（75 tick），载荷可被解析器原样读回
+    /// 零售盘实测样本（《魔女宅急便》UHD PID 0x1100，2ch）：
+    ///   PES 头 00 00 01 FD | len | 80 81 08 | PTS(5) | 0F 81 72
+    /// </summary>
+    private static void RunTrueHd(Checklist c, string tempDir)
+    {
+        c.Line("");
+        c.Line("【G】TrueHD 裸流解析与注入封装（合成数据，对照零售盘实测字节）");
+
+        // 合成 3 帧：第 1 帧带 major sync（28 字节头直接取零售盘 5.1 轨的头，字段真实）
+        const int frameSize = 64;                 // 帧字节数（含 4 字节帧头）
+        var es = BuildTrueHdEs(3, frameSize);
+        var thdPath = Path.Combine(tempDir, "G_synth.thd");
+        try
+        {
+            File.WriteAllBytes(thdPath, es);
+        }
+        catch (Exception ex)
+        {
+            c.Skip("G TrueHD", "无法写临时文件：" + ex.Message);
+            return;
+        }
+
+        TrueHdFile? h = null;
+        c.Item("G1 解析合成 TrueHD：3 帧、参数 48000/6ch/24bit、IsTrueHd", () =>
+        {
+            h = TrueHdFile.Load(thdPath);
+            Must(h.Frames.Count == 3, $"帧数 {h.Frames.Count} ≠ 3");
+            Must(h.SampleRate == 48000, $"采样率 {h.SampleRate} ≠ 48000");
+            Must(h.Channels == 6, $"声道 {h.Channels} ≠ 6");
+            Must(h.BitDepth == 24, $"位深 {h.BitDepth} ≠ 24");
+            Must(h.IsTrueHd, "IsTrueHd 应为 true（major sync 是 0xF8726FBA）");
+            Must(h.SamplesPerFrame == 40, $"每帧样本 {h.SamplesPerFrame} ≠ 40");
+            Must(h.Step90k == 75, $"PTS 步进 {h.Step90k} ≠ 75");
+            Must(h.MajorSyncFrames == 1, $"major sync 帧数 {h.MajorSyncFrames} ≠ 1");
+            Must(h.Frames[0].IsMajorSync && !h.Frames[1].IsMajorSync, "major sync 标记落错帧");
+            Must(h.Frames[0].Size == frameSize && h.Frames[1].Offset == frameSize, "帧偏移/长度不对");
+            Must(Math.Abs(h.DurationSeconds - 3 * 40.0 / 48000) < 1e-9,
+                 $"时长 {h.DurationSeconds} 应 = 3*40/48000");
+        });
+
+        c.Item("G2 兼容同步字直开的剥离版裸流：3 帧全为 major sync、参数正确", () =>
+        {
+            var p = Path.Combine(tempDir, "G_syncword.thd");
+            File.WriteAllBytes(p, BuildTrueHdSyncWordStream(3));
+            var hs = TrueHdFile.Load(p);
+            Must(hs.SyncWordStream, "应识别为同步字直开的裸流");
+            Must(hs.Frames.Count == 3, $"帧数 {hs.Frames.Count} ≠ 3");
+            Must(hs.Frames.All(x => x.IsMajorSync), "同步字直开时每帧都应标记为 major sync");
+            Must(hs.SampleRate == 48000 && hs.Channels == 6 && hs.BitDepth == 24,
+                 $"参数 {hs.SampleRate}/{hs.Channels}ch/{hs.BitDepth}bit 不对");
+            Must(hs.Step90k == 75, $"PTS 步进 {hs.Step90k} ≠ 75");
+        });
+        c.Item("G3 帧链容错：中间插 7 字节垃圾后重新对齐，仍解析出全部 3 帧", () =>
+        {
+            var broken = new byte[es.Length + 7];
+            Buffer.BlockCopy(es, 0, broken, 0, frameSize);
+            for (int i = 0; i < 7; i++) broken[frameSize + i] = 0x00;   // 垃圾（帧头 0000 → 长度 0，非法）
+            Buffer.BlockCopy(es, frameSize, broken, frameSize + 7, es.Length - frameSize);
+            var p = Path.Combine(tempDir, "G_synth_broken.thd");
+            File.WriteAllBytes(p, broken);
+            var hb = TrueHdFile.Load(p);
+            Must(hb.Frames.Count == 3, $"重新对齐后帧数 {hb.Frames.Count} ≠ 3");
+            Must(hb.Resyncs >= 1, "应记录到至少一次重新对齐");
+            Must(hb.SkippedBytes >= 7, $"跳过字节 {hb.SkippedBytes} 应 ≥ 7");
+        });
+
+        // ---- 注入：合成 m2ts（PAT + PMT + 若干视频包） ----
+        ushort pmtPid = 0x0100;
+        ushort videoPid = 0x1011;
+        ushort newPid = 0x1102;
+        var srcM2ts = Path.Combine(tempDir, "G_src.m2ts");
+        var dstM2ts = Path.Combine(tempDir, "G_dst.m2ts");
+        try
+        {
+            File.WriteAllBytes(srcM2ts, BuildTrueHdSourceClip(pmtPid, videoPid, 24));
+        }
+        catch (Exception ex)
+        {
+            c.Skip("G4~G6 TrueHD 注入", "无法写临时 m2ts：" + ex.Message);
+            return;
+        }
+
+        M2tsSplicer.Result? res = null;
+        c.Item("G4 注入合成单轨 TrueHD → 3 帧全部写入、PES 头与零售规范一致", () =>
+        {
+            var specs = new List<TrackSpec>
+            {
+                new() { Kind = TrackKind.Audio, Pid = newPid, Language = "jpn", DelayMs = 0, Path = thdPath },
+            };
+            res = M2tsSplicer.Splice(srcM2ts, dstM2ts, pmtPid, new HashSet<ushort>(), specs, 0);
+            Must(res.InsertedAudioFrames == 3, $"注入帧数 {res.InsertedAudioFrames} ≠ 3（{Flatten(res.Message)}）");
+            Must(res.InsertedPackets == 3, $"插入包数 {res.InsertedPackets} ≠ 3");
+            Must(res.PmtRewrites >= 1, "PMT 没有被改写");
+
+            var dst = File.ReadAllBytes(dstM2ts);
+            var pesList = CollectPes(dst, newPid);
+            Must(pesList.Count == 3, $"输出里新 PID 的 PES 数 {pesList.Count} ≠ 3");
+
+            var frames = ReadTrueHdFrameBytes(es, 3, frameSize);
+            for (int i = 0; i < pesList.Count && i < 3; i++)
+            {
+                var pes = pesList[i];
+                var expectLen = 3 + 8 + frames[i].Length;
+                Must(pes.Length >= 17, $"PES#{i} 只有 {pes.Length} 字节");
+                Must(pes[0] == 0x00 && pes[1] == 0x00 && pes[2] == 0x01, $"PES#{i} 缺起始码 00 00 01");
+                Must(pes[3] == 0xFD, $"PES#{i} stream_id = 0x{pes[3]:X2}，零售盘是 0xFD");
+                int plen = (pes[4] << 8) | pes[5];
+                Must(plen == expectLen, $"PES#{i} PES_packet_length = {plen}，应为 {expectLen}");
+                Must(pes[6] == 0x80, $"PES#{i} flags1 = 0x{pes[6]:X2}，零售盘是 0x80");
+                Must(pes[7] == 0x81, $"PES#{i} flags2 = 0x{pes[7]:X2}，零售盘是 0x81（仅 PTS + PES 扩展）");
+                Must(pes[8] == 0x08, $"PES#{i} header_data_length = {pes[8]}，零售盘是 8");
+                // 零售盘尾部三字节：0F 81 72（TrueHD substream id；AC-3 伴轨才是 0F 81 76）
+                Must(pes[14] == 0x0F && pes[15] == 0x81 && pes[16] == 0x72,
+                     $"PES#{i} 尾部字节 = {pes[14]:X2} {pes[15]:X2} {pes[16]:X2}，零售盘是 0F 81 72");
+                // PTS：0 / 75 / 150
+                long pts = ((long)((pes[9] >> 1) & 0x07) << 30)
+                           | ((long)pes[10] << 22)
+                           | ((long)((pes[11] >> 1) & 0x7F) << 15)
+                           | ((long)pes[12] << 7)
+                           | ((long)(pes[13] >> 1) & 0x7F);
+                Must(pts == i * 75, $"PES#{i} PTS = {pts}，应为 {i * 75}（75 tick/帧）");
+                // 载荷逐字节等于源帧
+                Must(pes.Length == 17 + frames[i].Length, $"PES#{i} 载荷长度 {pes.Length - 17} ≠ 帧长 {frames[i].Length}");
+                for (int k = 0; k < frames[i].Length; k++)
+                    Must(pes[17 + k] == frames[i][k], $"PES#{i} 载荷第 {k} 字节 = {pes[17 + k]:X2} ≠ 源帧 {frames[i][k]:X2}");
+            }
+        });
+
+        c.Item("G5 PMT：新 PID 条目 = stream_type 0x83 + 零售盘 11 字节 ES_info", () =>
+        {
+            var dst = File.ReadAllBytes(dstM2ts);
+            var pmt = FindPmtSection(dst, pmtPid);
+            Must(pmt != null, "输出 m2ts 里找不到 PMT");
+            var b = pmt!;
+            int progInfoLen = ((b[10] & 0x0F) << 8) | b[11];
+            int esStart = 12 + progInfoLen;
+            int secLen = ((b[1] & 0x0F) << 8) | b[2];
+            int bodyEnd = 3 + secLen - 4;
+            bool found = false;
+            for (int p = esStart; p + 5 <= bodyEnd;)
+            {
+                int pid = ((b[p + 1] & 0x1F) << 8) | b[p + 2];
+                int infoLen = ((b[p + 3] & 0x0F) << 8) | b[p + 4];
+                if (pid == newPid)
+                {
+                    found = true;
+                    Must(b[p] == 0x83, $"PMT 里 0x{newPid:X4} 的 stream_type = 0x{b[p]:X2}，零售盘 TrueHD 是 0x83");
+                    var want = new byte[] { 0x05, 0x04, 0x41, 0x43, 0x2D, 0x33, 0x81, 0x03, 0x06, 0x48, 0x0F };
+                    Must(infoLen == want.Length, $"ES_info_length = {infoLen} ≠ {want.Length}");
+                    for (int k = 0; k < want.Length; k++)
+                        Must(b[p + 5 + k] == want[k], $"ES_info 第 {k} 字节 = 0x{b[p + 5 + k]:X2} ≠ 0x{want[k]:X2}");
+                    break;
+                }
+                p += 5 + infoLen;
+            }
+            Must(found, $"PMT 里没有新增的 PID 0x{newPid:X4}");
+        });
+
+        c.Item("G6 注入载荷可原样解析回 TrueHD 帧（帧数/参数/字节不变）", () =>
+        {
+            var dst = File.ReadAllBytes(dstM2ts);
+            var pesList = CollectPes(dst, newPid);
+            Must(pesList.Count == 3, $"PES 数 {pesList.Count} ≠ 3");
+            var round = new byte[pesList.Sum(x => x.Length - 17)];
+            int o = 0;
+            foreach (var pes in pesList)
+            {
+                Buffer.BlockCopy(pes, 17, round, o, pes.Length - 17);
+                o += pes.Length - 17;
+            }
+            var p = Path.Combine(tempDir, "G_roundtrip.thd");
+            File.WriteAllBytes(p, round);
+            var hr = TrueHdFile.Load(p);
+            Must(hr.Frames.Count == 3, $"回读帧数 {hr.Frames.Count} ≠ 3");
+            Must(hr.SampleRate == 48000 && hr.Channels == 6 && hr.BitDepth == 24, "回读参数不一致");
+            Must(hr.Step90k == 75, $"回读 PTS 步进 {hr.Step90k} ≠ 75");
+            Must(round.AsSpan().SequenceEqual(es), "回读字节与源裸流不一致");
+        });
+    }
+
+    /// <summary>零售盘 5.1 TrueHD major sync 头（28 字节，取自参考盘 PID 0x1101 实测样本）。</summary>
+    private static readonly byte[] TrueHdMajorSync51 =
+    {
+        0xF8, 0x72, 0x6F, 0xBA, 0x00, 0x17, 0xA0, 0x0F, 0xB7, 0x52, 0x00, 0x00, 0x00, 0x00,
+        0x86, 0xBD, 0x20, 0x3C, 0x00, 0x20, 0x4A, 0xEF, 0xE3, 0x07, 0xE3, 0x00, 0x46, 0x97,
+    };
+
+    /// <summary>合成 count 帧 TrueHD 裸流：帧头 4 字节（12 位长度*2）+ 首帧 major sync + 填充。</summary>
+    private static byte[] BuildTrueHdEs(int count, int frameSize)
+    {
+        var es = new byte[count * frameSize];
+        for (int i = 0; i < count; i++)
+        {
+            int o = i * frameSize;
+            int half = frameSize / 2;
+            es[o] = (byte)(half >> 8);
+            es[o + 1] = (byte)half;
+            es[o + 2] = (byte)(0xA0 + i);            // 帧头第 3/4 字节：零售盘是递增计数器，这里只求结构合法
+            es[o + 3] = 0xD8;
+            int body = o + 4;
+            if (i == 0)
+            {
+                Buffer.BlockCopy(TrueHdMajorSync51, 0, es, body, TrueHdMajorSync51.Length);
+                body += TrueHdMajorSync51.Length;
+            }
+            for (int k = body; k < o + frameSize; k++)
+                es[k] = (byte)(0x40 + ((k - body) & 0x3F));   // 帧数据（任意，但避免出现同步字）
+        }
+        return es;
+    }
+
+    /// <summary>合成“同步字直开”的剥离版裸流：每帧 = 28 字节 major sync + 帧数据，帧之间靠下一个同步字分隔。</summary>
+    private static byte[] BuildTrueHdSyncWordStream(int count)
+    {
+        const int payload = 20;
+        var es = new byte[count * (TrueHdMajorSync51.Length + payload)];
+        for (int i = 0; i < count; i++)
+        {
+            int o = i * (TrueHdMajorSync51.Length + payload);
+            Buffer.BlockCopy(TrueHdMajorSync51, 0, es, o, TrueHdMajorSync51.Length);
+            for (int k = 0; k < payload; k++)
+                es[o + TrueHdMajorSync51.Length + k] = (byte)(0x30 + k);   // 帧数据（不含同步字）
+        }
+        return es;
+    }
+    /// <summary>从合成裸流里按帧头长度切出每帧（供 PES 载荷逐字节比对）。</summary>
+    private static List<byte[]> ReadTrueHdFrameBytes(byte[] es, int count, int frameSize)
+    {
+        var list = new List<byte[]>();
+        int p = 0;
+        for (int i = 0; i < count && p + 4 <= es.Length; i++)
+        {
+            int size = (((es[p] << 8) | es[p + 1]) & 0x0FFF) * 2;
+            if (size <= 0 || p + size > es.Length) break;
+            var f = new byte[size];
+            Buffer.BlockCopy(es, p, f, 0, size);
+            list.Add(f);
+            p += size;
+        }
+        return list;
+    }
+
+    /// <summary>合成源 m2ts：PAT + PMT（PCR=videPid）+ 若干视频包，供注入测试用。</summary>
+    private static byte[] BuildTrueHdSourceClip(ushort pmtPid, ushort videoPid, int videoPackets)
+    {
+        var packets = new List<(ushort Pid, bool Pusi, byte[] Payload)>();
+
+        // PAT（splicer 不解析，只为结构完整）
+        var pat = new List<byte> { 0x00 };
+        pat.AddRange(new byte[] { 0x00, 0xB0, 0x0D, 0x00, 0x01, 0xC1, 0x00, 0x00, 0x00, 0x01 });
+        pat.AddRange(new byte[] { (byte)(0xE0 | ((pmtPid >> 8) & 0x1F)), (byte)(pmtPid & 0xFF) });
+        pat.AddRange(new byte[4]);                    // CRC 占位
+        packets.Add((0x0000, true, pat.ToArray()));
+
+        // PMT：PCR = videoPid，1 条视频流
+        packets.Add((pmtPid, true, SynthPmtSection(videoPid, new[] { (videoPid, (byte)0x24) })));
+
+        // 视频包（合成 AU：AUD + 一小段任意数据，M2tsSplicer 只做搬运）
+        for (int i = 0; i < videoPackets; i++)
+        {
+            var payload = new byte[TsPayloadMax];
+            int p = 0;
+            foreach (var part in new[] { HevcAud(), HevcIdr(), Repeat((byte)(0x11 + i), 40) })
+            {
+                if (p + part.Length > payload.Length) break;
+                Buffer.BlockCopy(part, 0, payload, p, part.Length);
+                p += part.Length;
+            }
+            packets.Add((videoPid, true, payload));
+        }
+        return BuildM2ts(packets);
+    }
+
+    /// <summary>合成 PMT 段（含 pointer_field 前缀），CRC 占 0（RewritePmt 会重算）。</summary>
+    private static byte[] SynthPmtSection(ushort pcrPid, (ushort Pid, byte Type)[] streams)
+    {
+        var body = new List<byte>
+        {
+            0x00, 0x01,                   // program_number
+            0xC1, 0x00, 0x00,             // version / section_number / last_section_number
+            (byte)(0xE0 | ((pcrPid >> 8) & 0x1F)), (byte)(pcrPid & 0xFF),
+            0xF0, 0x00,                   // program_info_length = 0
+        };
+        foreach (var (pid, type) in streams)
+        {
+            body.Add(type);
+            body.Add((byte)(0xE0 | ((pid >> 8) & 0x1F)));
+            body.Add((byte)(pid & 0xFF));
+            body.Add(0xF0); body.Add(0x00);
+        }
+        int secLen = body.Count + 4;
+        var sec = new List<byte> { 0x00, 0x02, (byte)(0xB0 | ((secLen >> 8) & 0x0F)), (byte)(secLen & 0xFF) };
+        sec.AddRange(body);
+        sec.AddRange(new byte[4]);                    // CRC 占位
+        return sec.ToArray();
+    }
+
+    /// <summary>从 m2ts 里按 PID 重建 PES（按 PUSI 分段，跳过 adaptation field）。</summary>
+    private static List<byte[]> CollectPes(byte[] m2ts, ushort pid)
+    {
+        var list = new List<byte[]>();
+        byte[]? cur = null;
+        for (int o = 0; o + RecordSize <= m2ts.Length; o += RecordSize)
+        {
+            if (m2ts[o + 4] != 0x47) continue;
+            int p = ((m2ts[o + 5] & 0x1F) << 8) | m2ts[o + 6];
+            if (p != pid) continue;
+            bool pusi = (m2ts[o + 5] & 0x40) != 0;
+            int afc = (m2ts[o + 7] >> 4) & 0x03;
+            int start;
+            if (afc == 3) start = o + 9 + m2ts[o + 8];
+            else if (afc == 1) start = o + 8;
+            else continue;
+            int n = o + RecordSize - start;
+            if (n <= 0) continue;
+            if (pusi)
+            {
+                if (cur != null) list.Add(cur);
+                cur = new byte[n];
+                Buffer.BlockCopy(m2ts, start, cur, 0, n);
+            }
+            else if (cur != null)
+            {
+                var bigger = new byte[cur.Length + n];
+                Buffer.BlockCopy(cur, 0, bigger, 0, cur.Length);
+                Buffer.BlockCopy(m2ts, start, bigger, cur.Length, n);
+                cur = bigger;
+            }
+        }
+        if (cur != null) list.Add(cur);
+        return list;
+    }
+
+    /// <summary>取出 m2ts 里 PMT（table_id 0x02）的段字节（不含 pointer_field）。</summary>
+    private static byte[]? FindPmtSection(byte[] m2ts, ushort pmtPid)
+    {
+        for (int o = 0; o + RecordSize <= m2ts.Length; o += RecordSize)
+        {
+            if (m2ts[o + 4] != 0x47) continue;
+            int p = ((m2ts[o + 5] & 0x1F) << 8) | m2ts[o + 6];
+            if (p != pmtPid || (m2ts[o + 5] & 0x40) == 0) continue;
+            int afc = (m2ts[o + 7] >> 4) & 0x03;
+            int start;
+            if (afc == 3) start = o + 9 + m2ts[o + 8];
+            else if (afc == 1) start = o + 8;
+            else continue;
+            int ptr = m2ts[start];
+            int sec = start + 1 + ptr;
+            if (sec + 3 > o + RecordSize || m2ts[sec] != 0x02) continue;
+            int secLen = ((m2ts[sec + 1] & 0x0F) << 8) | m2ts[sec + 2];
+            var buf = new byte[3 + secLen];
+            Buffer.BlockCopy(m2ts, sec, buf, 0, Math.Min(buf.Length, o + RecordSize - sec));
+            return buf;
+        }
+        return null;
     }
 
     // ================================================================ 素材定位

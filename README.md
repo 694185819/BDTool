@@ -1,4 +1,4 @@
-[English](README.en.md)
+﻿[English](README.en.md)
 
 # BDTool 0.2 — 蓝光原盘编辑器
 
@@ -30,7 +30,8 @@
 | `--verify <BDMV> <报告>` | 完整性检查：每个 clip 实际包数 vs CLPI 声明，发现截断或替换 |
 | `--compare <原盘BDMV> <成品BDMV> <报告>` | 成品对比：文件差异、流的新增/删除/属性变化 |
 | `--epscan <m2ts> <clpi> <报告>` | EP_map 扫描对拍（支持 H.264 / HEVC） |
-| `--dtsinfo <文件> <报告>` | DTS / DTS-HD 解析自检（帧数、声道、采样率、时长） |
+| `--dtsinfo <文件> <报告>` | DTS / DTS-HD / TrueHD 解析自检（自动识别类型） |
+| `--thdinfo <文件> <报告>` | TrueHD / MLP 解析自检（帧数、声道、采样率、位深、时长） |
 | `--sup <作业文件>` | SUP 字幕文件信息（作业文件两行：SUP 路径、报告路径） |
 | `--pidscan <m2ts> <报告>` | PID 包数统计 |
 | `--refs <BDMV> <报告>` | 引用检查：clip ↔ 播放列表 ↔ 影片对象依赖 |
@@ -177,7 +178,7 @@ REMOVE=     要删除的既有 PID，逗号分隔十六进制（可选）
 | 类型 | 支持 |
 |---|---|
 | 视频 | H.264 / HEVC（含 UHD HDR10、杜比视界增强层仅透传） |
-| 音轨注入 | AC-3 / E-AC-3 / DTS / DTS-HD MA（`.dtshd` 容器自动剥头） |
+| 音轨注入 | AC-3 / E-AC-3 / DTS / DTS-HD MA（`.dtshd` 容器自动剥头） / TrueHD（`.thd` `.truehd` `.mlp`） |
 | 字幕注入 | SUP（PGS） |
 | 字幕转换 | 通过 `C:\BDTool\sub2sup`（需 `PYTHONPATH=src`） |
 | 3D | SSIF（MVC）可注入；`--inject3d` 一键同时处理 m2ts + SSIF（同一组新 PID） |

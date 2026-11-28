@@ -46,3 +46,8 @@ PUSH.md
 # ===== Python锛坰ub2sup 鑷甫 .gitignore锛岃繖閲屽厹搴曪級=====
 __pycache__/
 *.py[cod]
+
+# 发布输出目录
+/win-x64/
+/dist/
+*.zip
