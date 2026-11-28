@@ -529,8 +529,8 @@ public static class Strings
             "  --version  显示程序版本、编译时间与运行时信息后退出",
             "  --version  Show program version, build time and runtime info, then exit"),
         ["help.cmdSelfTest"] = (
-            "  --selftest <报告>  核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2）",
-            "  --selftest <report>  Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure)"),
+            "  --selftest <报告>  核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / SUP 时间轴偏移（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2）",
+            "  --selftest <report>  Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / SUP timeline shift (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure)"),
         ["help.cmdDump"] = (
             "  --dump <作业文件>  扫描盘结构，列出所有播放列表与其流（作业文件两行：BDMV 路径、报告路径）",
             "  --dump <job file>  Scan the disc structure and list all playlists and their streams (job file: 2 lines — BDMV path, report path)"),
@@ -558,6 +558,9 @@ public static class Strings
         ["help.cmdSup"] = (
             "  --sup <作业文件>  SUP 字幕文件信息（作业文件两行：SUP 路径、报告路径）",
             "  --sup <job file>  SUP subtitle file info (job file: 2 lines — SUP path, report path)"),
+        ["help.cmdSupShift"] = (
+            "  --sup-shift <输入SUP> <输出SUP> <偏移毫秒> <报告>  SUP（PGS）字幕时间轴整体偏移：按显示集整组平移 PTS/DTS（负数=提前；整组时间 <= 0 的显示集连 PCS/ODS 一起丢弃），写完自检段字节与单调性",
+            "  --sup-shift <input SUP> <output SUP> <offset ms> <report>  Shift the whole SUP (PGS) timeline: move every display set's PTS/DTS by the offset (negative = earlier; display sets that end up at/before time 0 are dropped as a whole, PCS and ODS together), then self-check segment bytes and monotonicity"),
         ["help.cmdPidScan"] = (
             "  --pidscan <m2ts> <报告>  PID 包数统计",
             "  --pidscan <m2ts> <report>  PID packet count statistics"),

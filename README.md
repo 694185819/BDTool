@@ -24,7 +24,7 @@
 |---|---|
 | `--help` | 分类命令速查，退出码 0 |
 | `--version` | 程序版本、编译时间、运行时 |
-| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
+| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / SUP 时间轴偏移（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
 | `--dump <作业文件>` | 扫描盘结构，列出所有播放列表与其流（作业文件两行：BDMV 路径、报告路径） |
 | `--diag <BDMV> <报告>` | 盘类型诊断：单片盘 / 肉酱盘 / 3D 盘，附播放列表明细与 clip 复用统计 |
 | `--verify <BDMV> <报告>` | 完整性检查：每个 clip 实际包数 vs CLPI 声明，发现截断或替换 |
@@ -34,6 +34,7 @@
 | `--thdinfo <文件> <报告>` | TrueHD / MLP 解析自检（帧数、声道、采样率、位深、时长） |
 | `--mkac3 <输入THD> <输出AC3> <码率kbps> <报告>` | 从 TrueHD 生成 AC-3 伴轨（ffmpeg 解码 + 编码）；报告给出源/输出时长、帧数、声道、码率、大小 |
 | `--sup <作业文件>` | SUP 字幕文件信息（作业文件两行：SUP 路径、报告路径） |
+| `--sup-shift <输入SUP> <输出SUP> <偏移毫秒> <报告>` | SUP（PGS）字幕时间轴整体偏移：按显示集整组平移 PTS/DTS（负数 = 提前），整组时间 ≤ 0 的显示集连 PCS/ODS 一起丢弃；写完自检段字节与单调性 |
 | `--pidscan <m2ts> <报告>` | PID 包数统计 |
 | `--refs <BDMV> <报告>` | 引用检查：clip ↔ 播放列表 ↔ 影片对象依赖 |
 | `--apply2 <作业文件>` | **核心**：单段注入（字幕/音轨/删轨 + 重建 CLPI/MPLS） |
@@ -189,6 +190,30 @@ BDTool.exe --marks "Y:\build\BDMV\PLAYLIST\00001.mpls" check.txt
   随段长同步更新；写完自动重读比对全部字段，再做段外逐字节核对。
 - 段内顺序强制按 `(PlayItem, 时间)` 升序（输入乱序会自动排序并提示）；pid 留空或写 0 → `0xFFFF`（不指向具体基本流）。
 
+### 6. 字幕时间轴整体偏移（SUP / PGS）
+
+字幕与画面差半秒到几秒时，用 `--sup-shift` 把整份 SUP 的所有时间戳整体前移 / 后移，不必重新做字幕：
+
+```
+# 字幕整体延后 1.5 秒（正数 = 延后，负数 = 提前）
+BDTool.exe --sup-shift "C:\subs\中文.sup" "C:\subs\中文_shift.sup" +1500 shift.txt
+
+# 字幕整体提前 3 秒；平移后落到时间 0 之前的显示集会被整组丢弃
+BDTool.exe --sup-shift "C:\subs\中文.sup" "C:\subs\中文_shift.sup" -3000 shift.txt
+
+# 用现有命令回读，确认输出能被正常解析（分辨率 / 帧率 / 段数 / 时长）
+BDTool.exe --sup sup_job.txt
+```
+
+- **按“显示集”整组处理，不按单段处理**：显示集以 PCS（0x16）开头、END（0x80）结尾，中间是 WDS（0x17）/ PDS（0x14）/ ODS（0x15）。
+  平移后整组时间戳（含组内非 0 的 DTS）只要有一项 ≤ 0，就连 PCS 带 ODS 整组丢弃——只丢 PCS 留 ODS 会让解码器保留上一状态、后续显示集错乱。
+- PTS 是每段必填时间戳，全部平移；DTS=0 视为“该段没有单独 DTS”（PDS / END 常见），保持 0 不参与平移，
+  非 0 的 DTS 与 PTS 同步平移，组内解码 / 显示相对时序不变。
+- 段字节（`[type][size][data]`，即 `PgsReader` 的粒度）原样保留；输出按显示集首段 PTS 升序（稳定排序，组内顺序不变）。
+- 写完立刻回读自检：段数守恒、每段字节与源逐字节相同、PTS 单调；偏移 0 时还校验整文件与输入逐字节相同（MD5 一致）。
+- 偏移量非数字 / 输入文件不存在 / 输出路径与输入相同 → 退出码 2，且不产出输出文件（先写临时文件，自检通过才改名）。
+- 合成数据自检覆盖该能力（`--selftest` 的 I 组）。
+
 ---
 
 ## 三、作业文件格式
@@ -263,6 +288,8 @@ type|playitem|time|pid|duration
 · DTS-HD MA 注入已验证无损，但只支持带核心帧的 MA 流
 · 杜比视界增强层（0x1015）只透传，不解析
 · 菜单（IG）修改能力已移除
+· SUP 时间轴偏移（--sup-shift）只整体平移 PTS/DTS：不做画面内容对位检查，也不改变显示集内部的原始相对时序；
+  平移后整组 ≤ 0 的显示集是整组丢弃（不保留半个显示集）
 ```
 
 ---
@@ -279,6 +306,7 @@ src/Engine/
   Ac3Creator.cs     --mkac3：TrueHD → AC-3 伴轨 + 报告校验
   PgsReader.cs      SUP 解析
   SupFile.cs        SUP 信息
+  SupShift.cs       SUP 时间轴整体偏移（按 PCS…END 切显示集、整组平移/丢弃、回读自检）
   EpScan.cs         EP_map 扫描（H.264 + HEVC，跨包 AU 状态机）
   ClpiRebuild.cs    CLPI 重建
   ClpiAdjust.cs     CLPI 微调

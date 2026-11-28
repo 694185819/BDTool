@@ -18,6 +18,7 @@ namespace BDTool.Engine;
 ///   G. TrueHD —— 裸流解析（帧长/major sync 参数）与注入后的 PES 头（对齐零售盘实测字节）
 ///   H. TrueHD + AC-3 伴轨（AUDPAIR）—— 同一 PID 两条子流（0x72 / 0x76）按 PTS 交错、
 ///      PES 头 / PTS 步进（75 / 2880）与 PMT 单条 0x83 + 11 字节 ES_info
+///   I. SupShift —— SUP 时间轴整体偏移：显示集切组（PCS…END）、整组丢弃、段字节守恒、0 偏移逐字节一致
 ///
 /// 输出约定：每项一行 "✓ 名称" 或 "✗ 名称 — 原因"；素材缺失的检查记 "⚠ 跳过 名称 — 原因"；
 /// 末尾汇总 "通过 X / 失败 Y"。临时文件全部放在 %TEMP%\bdtool_selftest\ 下，结束时删除。
@@ -73,6 +74,7 @@ public static class SelfTest
             RunSyncBytes(c, kiki ?? dragon);
             RunTrueHd(c, tempDir);
             RunAudioPair(c, tempDir);
+            RunSupShift(c, tempDir);
         }
         catch (Exception ex)
         {
@@ -1163,6 +1165,196 @@ public static class SelfTest
             Must(found, $"PMT 里没有新增的 PID 0x{newPid:X4}");
             Must(count83 == 1, $"PMT 里 stream_type 0x83 的条目有 {count83} 条，应恰好 1 条");
         });
+    }
+
+    // ================================================================ I. SUP 时间轴整体偏移（SupShift）
+
+    /// <summary>
+    /// 合成 SUP（3 个显示集，各 PCS + ODS + END）验证时间轴整体偏移：
+    /// I1 正偏移：全部 PTS/DTS 精确 +N tick，段字节不变、显示集结构完整；
+    /// I2 负偏移：首组整组越过 0 → 整组丢弃（3 段 1 组），其后两组保留且段字节不变、输出仍从 PCS 开始；
+    /// I3 零偏移：输出与输入逐字节相同（MD5 也相同），现有 SupFile / PgsReader 仍能解析。
+    /// </summary>
+    private static void RunSupShift(Checklist c, string tempDir)
+    {
+        c.Line("");
+        c.Line("【I】SUP（PGS）字幕时间轴整体偏移：按显示集整组平移 / 整组丢弃（合成数据）");
+
+        // 3 个显示集：1s / 2s / 3s（90kHz），每组 PCS(0x16) + ODS(0x15) + END(0x80)，共 9 段。
+        var srcPath = Path.Combine(tempDir, "I_shift_src.sup");
+        var srcBytes = BuildSyntheticSup(new long[] { 90000, 180000, 270000 }, out var srcSegs);
+        try
+        {
+            File.WriteAllBytes(srcPath, srcBytes);
+        }
+        catch (Exception ex)
+        {
+            c.Skip("I SUP 时间轴偏移", "无法写临时 SUP：" + ex.Message);
+            return;
+        }
+
+        c.Item("I1 正偏移 +1500ms：全部 PTS/DTS +135000 tick、段字节不变、显示集结构完整", () =>
+        {
+            var dst = Path.Combine(tempDir, "I_shift_p1500.sup");
+            var r = SupShift.Shift(srcPath, dst, 1500);
+            Must(r.TotalSegments == 9, $"源段数 {r.TotalSegments} ≠ 9");
+            Must(r.TotalDisplaySets == 3, $"源显示集数 {r.TotalDisplaySets} ≠ 3");
+            Must(r.WrittenSegments == 9, $"写出段数 {r.WrittenSegments} ≠ 9");
+            Must(r.DroppedSegments == 0 && r.DroppedDisplaySets == 0, "正偏移不应丢弃任何段 / 显示集");
+            Must(r.FirstPts == 90000 + 135000, $"首段 PTS {r.FirstPts} ≠ {90000 + 135000}");
+            Must(r.LastPts == 270000 + 135000, $"末段 PTS {r.LastPts} ≠ {270000 + 135000}");
+            Must(r.OriginalFirstPts == 90000 && r.OriginalLastPts == 270000,
+                 $"源首末 PTS 记录不对（{r.OriginalFirstPts} ~ {r.OriginalLastPts}）");
+
+            var outRaw = ReadSupRecords(File.ReadAllBytes(dst));
+            Must(outRaw.Count == 9, $"回读段数 {outRaw.Count} ≠ 9");
+            for (int i = 0; i < srcSegs.Count; i++)
+            {
+                Must(outRaw[i].Pts == srcSegs[i].Pts + 135000,
+                     $"第 {i + 1} 段 PTS {outRaw[i].Pts} ≠ 源 {srcSegs[i].Pts} + 135000");
+                Must(outRaw[i].Dts == srcSegs[i].Pts + 135000,
+                     $"第 {i + 1} 段 DTS {outRaw[i].Dts} 未随 PTS 同步平移（合成源 DTS=PTS={srcSegs[i].Pts}）");
+                Must(BytesEqual(outRaw[i].Segment, srcSegs[i].Bytes), $"第 {i + 1} 段字节与源不一致");
+            }
+            // 显示集结构：每 3 段 = PCS + ODS + END
+            for (int s = 0; s < 3; s++)
+            {
+                Must(outRaw[s * 3].Type == 0x16, $"显示集 #{s + 1} 首段不是 PCS（0x{outRaw[s * 3].Type:X2}）");
+                Must(outRaw[s * 3 + 2].Type == 0x80, $"显示集 #{s + 1} 末段不是 END（0x{outRaw[s * 3 + 2].Type:X2}）");
+            }
+            // 现有读取器 PgsReader 也能正常拆段
+            var outSegs = PgsReader.ReadSegments(dst);
+            Must(outSegs.Count == 9, $"PgsReader 回读段数 {outSegs.Count} ≠ 9");
+            for (int i = 0; i < 9; i++)
+                Must(outSegs[i].Pts == outRaw[i].Pts && BytesEqual(outSegs[i].Bytes, outRaw[i].Segment),
+                     $"PgsReader 与自检解析的第 {i + 1} 段不一致");
+        });
+
+        c.Item("I2 负偏移 -1500ms：首组（1s）整组丢弃、其后两组保留且段字节不变、输出仍从 PCS 开始", () =>
+        {
+            var dst = Path.Combine(tempDir, "I_shift_m1500.sup");
+            var r = SupShift.Shift(srcPath, dst, -1500);
+            Must(r.TotalSegments == 9, $"源段数 {r.TotalSegments} ≠ 9");
+            Must(r.WrittenSegments == 6, $"写出段数 {r.WrittenSegments} ≠ 6（应为 3 组减 1 组）");
+            Must(r.DroppedSegments == 3, $"丢弃段数 {r.DroppedSegments} ≠ 3（应为整组 3 段）");
+            Must(r.DroppedDisplaySets == 1, $"丢弃显示集数 {r.DroppedDisplaySets} ≠ 1");
+            Must(r.FirstDroppedOriginalPts == 90000, $"被丢显示集原首段 PTS {r.FirstDroppedOriginalPts} ≠ 90000");
+            Must(r.FirstPts == 180000 - 135000, $"写出首段 PTS {r.FirstPts} ≠ {180000 - 135000}");
+            Must(r.LastPts == 270000 - 135000, $"写出末段 PTS {r.LastPts} ≠ {270000 - 135000}");
+
+            var outRaw = ReadSupRecords(File.ReadAllBytes(dst));
+            Must(outRaw.Count == 6, $"回读段数 {outRaw.Count} ≠ 6");
+            Must(outRaw[0].Type == 0x16,
+                 $"输出首段不是 PCS（0x{outRaw[0].Type:X2}）：整组丢弃后必须从 PCS 开始，不能残留 ODS");
+            Must(outRaw[^1].Type == 0x80, $"输出末段不是 END（0x{outRaw[^1].Type:X2}）");
+            for (int i = 0; i < 6; i++)
+            {
+                // 输出第 i 段 = 源第 i+4 段（跳过被整组丢弃的第 1 组 3 段）
+                Must(outRaw[i].Pts == srcSegs[i + 3].Pts - 135000,
+                     $"第 {i + 1} 段 PTS {outRaw[i].Pts} ≠ 源 {srcSegs[i + 3].Pts} - 135000");
+                Must(outRaw[i].Dts == srcSegs[i + 3].Pts - 135000, $"第 {i + 1} 段 DTS 未同步平移");
+                Must(BytesEqual(outRaw[i].Segment, srcSegs[i + 3].Bytes),
+                     $"第 {i + 1} 段字节与源不一致（整组丢弃不应改动剩余段）");
+                Must(outRaw[i].Type == srcSegs[i + 3].Bytes[0], $"第 {i + 1} 段类型与源不一致");
+            }
+        });
+
+        c.Item("I3 偏移 0ms：输出与输入逐字节相同（内容与 MD5 一致），现有解析器仍可读", () =>
+        {
+            var dst = Path.Combine(tempDir, "I_shift_0.sup");
+            var r = SupShift.Shift(srcPath, dst, 0);
+            Must(r.WrittenSegments == 9 && r.DroppedSegments == 0, "0 偏移不应丢弃任何段");
+            var outBytes = File.ReadAllBytes(dst);
+            Must(outBytes.Length == srcBytes.Length,
+                 $"0 偏移输出 {outBytes.Length} 字节 ≠ 输入 {srcBytes.Length} 字节");
+            Must(BytesEqual(outBytes, srcBytes), "0 偏移输出与输入不是逐字节相同");
+            string md5Src = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(srcBytes));
+            string md5Dst = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(outBytes));
+            Must(md5Src == md5Dst, $"MD5 不一致：源 {md5Src} / 输出 {md5Dst}");
+
+            var sup = SupFile.Load(dst);
+            Must(sup.Valid, "现有 SupFile 解析器把输出判为无效：" + string.Join("；", sup.Warnings));
+            Must(sup.SegmentCount == 9, $"SupFile 解析段数 {sup.SegmentCount} ≠ 9");
+            Must(sup.Width == 1920 && sup.Height == 1080, $"SupFile 解析分辨率 {sup.ResolutionText} ≠ 1920×1080");
+            var outSegs = PgsReader.ReadSegments(dst);
+            Must(outSegs.Count == 9, $"PgsReader 回读段数 {outSegs.Count} ≠ 9");
+        });
+    }
+
+    /// <summary>合成一个最小但结构完整的 SUP：每个显示集 = PCS + ODS + END（DTS 与 PTS 相同）。</summary>
+    private static byte[] BuildSyntheticSup(long[] displaySetPts, out List<PgsSegment> segments)
+    {
+        // PCS 载荷 19 字节：1920×1080、帧率索引 1（23.976）——与零售 PCS 头部同构，SupFile 可解析。
+        var pcsData = new byte[19];
+        pcsData[0] = 0x07; pcsData[1] = 0x80;   // video_width  = 1920
+        pcsData[2] = 0x04; pcsData[3] = 0x38;   // video_height = 1080
+        pcsData[4] = 0x10;                      // frame_rate  = 1 → 23.976
+        var odsData = new byte[24];
+        for (int k = 0; k < odsData.Length; k++) odsData[k] = (byte)(0xA0 + k);
+
+        var all = new List<byte>();
+        segments = new List<PgsSegment>();
+        foreach (long pts in displaySetPts)
+        {
+            AppendSupRecord(all, segments, pts, dts: pts, type: 0x16, data: pcsData);
+            AppendSupRecord(all, segments, pts, dts: pts, type: 0x15, data: odsData);
+            AppendSupRecord(all, segments, pts, dts: pts, type: 0x80, data: Array.Empty<byte>());
+        }
+        return all.ToArray();
+    }
+
+    /// <summary>追加一条 SUP 记录（PG + PTS + DTS + type + size + data），并登记对应的 PgsSegment。</summary>
+    private static void AppendSupRecord(List<byte> output, List<PgsSegment> segments, long pts, long dts, byte type, byte[] data)
+    {
+        int size = data.Length;
+        void Be32(long v)
+        {
+            output.Add((byte)(v >> 24));
+            output.Add((byte)(v >> 16));
+            output.Add((byte)(v >> 8));
+            output.Add((byte)v);
+        }
+
+        output.Add(0x50);
+        output.Add(0x47);
+        Be32(pts);
+        Be32(dts);
+        output.Add(type);
+        output.Add((byte)(size >> 8));
+        output.Add((byte)size);
+        output.AddRange(data);
+
+        var seg = new byte[3 + size];
+        seg[0] = type;
+        seg[1] = (byte)(size >> 8);
+        seg[2] = (byte)size;
+        Buffer.BlockCopy(data, 0, seg, 3, size);
+        segments.Add(new PgsSegment { Pts = pts, Bytes = seg });
+    }
+
+    /// <summary>只读解析 SUP 记录（PTS / DTS / 类型 / 段字节），供偏移自检核对时间戳。</summary>
+    private static List<(long Pts, long Dts, byte Type, byte[] Segment)> ReadSupRecords(byte[] b)
+    {
+        var list = new List<(long Pts, long Dts, byte Type, byte[] Segment)>();
+        int p = 0;
+        while (p + 13 <= b.Length)
+        {
+            Must(b[p] == 0x50 && b[p + 1] == 0x47, $"偏移 {p} 处不是 PG 标记");
+            long pts = ((long)b[p + 2] << 24) | ((long)b[p + 3] << 16) | ((long)b[p + 4] << 8) | b[p + 5];
+            long dts = ((long)b[p + 6] << 24) | ((long)b[p + 7] << 16) | ((long)b[p + 8] << 8) | b[p + 9];
+            byte type = b[p + 10];
+            int size = (b[p + 11] << 8) | b[p + 12];
+            Must(p + 13 + size <= b.Length, $"偏移 {p} 处段长度 {size} 越界");
+            var seg = new byte[3 + size];
+            seg[0] = type;
+            seg[1] = (byte)(size >> 8);
+            seg[2] = (byte)size;
+            Array.Copy(b, p + 13, seg, 3, size);
+            list.Add((pts, dts, type, seg));
+            p += 13 + size;
+        }
+        Must(p == b.Length, $"记录解析后剩余 {b.Length - p} 字节（不是完整的 SUP 记录序列）");
+        return list;
     }
 
     /// <summary>逐字段核对一个双子流 PES：头 / 子流标记 / PTS / 载荷。</summary>

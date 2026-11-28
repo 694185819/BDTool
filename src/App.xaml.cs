@@ -13,7 +13,7 @@ public partial class App : Application
     /// <summary>已实现的命令名（用于区分“未知命令”和“参数不足”，与 --help 列表一致）。</summary>
     private static readonly HashSet<string> KnownCommands = new(StringComparer.Ordinal)
     {
-        "--dump", "--diag", "--verify", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--mkac3", "--sup", "--pidscan", "--refs",
+        "--dump", "--diag", "--verify", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--mkac3", "--sup", "--sup-shift", "--pidscan", "--refs",
         "--apply2", "--iso", "--guibuild", "--plan", "--split", "--injectclips", "--finish", "--mplsall",
         "--inject3d", "--selftest", "--marks", "--marks-set",
     };
@@ -108,6 +108,7 @@ public partial class App : Application
             L.T("help.cmdThdInfo"),
             L.T("help.cmdMkAc3"),
             L.T("help.cmdSup"),
+            L.T("help.cmdSupShift"),
             L.T("help.cmdPidScan"),
             L.T("help.cmdRefs"),
             L.T("help.cmdApply2"),
@@ -273,6 +274,75 @@ public partial class App : Application
                 string.Join("", sup.Warnings.Select(w => $"WARN   : {w}\r\n"));
             WriteReport(dst, text);
             Shutdown(0);
+            return;
+        }
+
+        // SUP（PGS）字幕时间轴整体偏移： BDTool.exe --sup-shift <输入SUP> <输出SUP> <偏移毫秒> <报告>
+        // 正数整体延后、负数提前；必须按“显示集”整组处理（PCS 0x16 … END 0x80，中间 WDS/PDS/ODS），
+        // 平移后整组时间戳 <= 0 的显示集整组丢弃（只丢 PCS 留 ODS 会造成解码器状态错乱）。
+        if (e.Args.Length >= 5 && e.Args[0] == "--sup-shift")
+        {
+            var sb = new StringBuilder();
+            int exit = 0;
+            try
+            {
+                var src = e.Args[1];
+                var dst = e.Args[2];
+                var shiftText = e.Args[3].Trim();
+                if (!long.TryParse(shiftText, NumberStyles.Integer, CultureInfo.InvariantCulture, out long shiftMs))
+                    throw new InvalidDataException(
+                        $"偏移量 \"{shiftText}\" 不是整数毫秒（可带正负号，例如 +1500 / -1500）");
+
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var r = SupShift.Shift(src, dst, shiftMs);   // 内含回读自检；失败抛异常且不留输出文件
+                sw.Stop();
+
+                long shiftTicks = shiftMs * 90;
+                int writtenSets = r.TotalDisplaySets - r.DroppedDisplaySets;
+                string Signed(long v) => v > 0 ? "+" + v.ToString("N0") : v.ToString("N0");
+                string Time(long ticks) => PlaylistMarks.FormatTime(ticks);
+                string Seconds(long ticks) => (ticks / 90000.0).ToString("0.000", CultureInfo.InvariantCulture);
+
+                sb.AppendLine("SUP（PGS）字幕时间轴整体偏移（按显示集整组处理：PCS + WDS/PDS/ODS + END）");
+                sb.AppendLine($"输入：{Path.GetFileName(src)}  {r.TotalSegments:N0} 段 / {r.TotalDisplaySets:N0} 个显示集  "
+                              + $"原时间 {Time(r.OriginalFirstPts)} ~ {Time(r.OriginalLastPts)}");
+                sb.AppendLine($"偏移：{Signed(shiftMs)} ms（{Signed(shiftTicks)} ticks @90kHz）");
+                sb.AppendLine($"输出：{Path.GetFileName(dst)}  {r.WrittenSegments:N0} 段 / {writtenSets:N0} 个显示集  "
+                              + $"新时间 {Time(r.FirstPts)} ~ {Time(r.LastPts)}");
+                if (r.DroppedDisplaySets == 0)
+                {
+                    sb.AppendLine(shiftMs < 0
+                        ? $"丢弃：0 段 / 0 个显示集（负偏移未触到时间 0：最早显示集原首段 PTS {Time(r.OriginalFirstPts)}"
+                          + $" → {Seconds(r.OriginalFirstPts + shiftTicks)} s，仍 > 0）"
+                        : "丢弃：0 段 / 0 个显示集");
+                }
+                else
+                {
+                    sb.AppendLine($"丢弃：{r.DroppedSegments:N0} 段 / {r.DroppedDisplaySets:N0} 个显示集"
+                                  + $"（平移后整组时间戳 <= 0，整组丢弃：最早一组原首段 PTS {Time(r.FirstDroppedOriginalPts)}"
+                                  + $" → {Seconds(r.FirstDroppedOriginalPts + shiftTicks)} s，PCS 与同组 WDS/PDS/ODS 一起丢，不残留半组）");
+                }
+                if (r.WrittenSegments == 0) sb.AppendLine("⚠ 所有显示集都在时间 0 之前，输出为空文件");
+                sb.AppendLine("自检：段数守恒 ✓；每段字节与源逐字节相同 ✓；PTS 单调 ✓");
+                if (shiftMs == 0)
+                {
+                    string md5 = Convert.ToHexString(
+                        System.Security.Cryptography.MD5.HashData(File.ReadAllBytes(dst)));
+                    sb.AppendLine($"零偏移：输出与输入逐字节相同（MD5 {md5}）");
+                }
+                sb.AppendLine($"用时 {sw.Elapsed.TotalSeconds:F2}s");
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("ERROR: " + ex.Message);
+                exit = 2;
+            }
+
+            var text = sb.ToString();
+            try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+            Console.Write(text);
+            WriteReport(e.Args[4], text);
+            Shutdown(exit);
             return;
         }
 

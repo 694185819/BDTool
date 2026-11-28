@@ -29,7 +29,7 @@ discs (SSIF/MVC).
 |---|---|
 | `--help` | Categorized command reference; exit code 0 |
 | `--version` | Program version, build time, runtime |
-| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
+| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / SUP timeline shift (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
 | `--dump <job file>` | Scan the disc structure and list every playlist with its streams (job file: two lines — BDMV path, report path) |
 | `--diag <BDMV> <report>` | Disc-type diagnosis: single-segment / seamless-branching / 3D, with playlist details and clip-reuse statistics |
 | `--verify <BDMV> <report>` | Integrity check: actual packet count per clip vs. the count declared in CLPI; detects truncation or replacement |
@@ -39,6 +39,7 @@ discs (SSIF/MVC).
 | `--thdinfo <file> <report>` | TrueHD / MLP parsing self-check (frames, sample rate, channels, duration) |
 | `--mkac3 <input THD> <output AC3> <bitrate kbps> <report>` | Create the AC-3 companion track for a TrueHD stream (ffmpeg decode + encode); the report lists source/output duration, frames, channels, bitrate and size |
 | `--sup <job file>` | SUP subtitle file information (job file: two lines — SUP path, report path) |
+| `--sup-shift <input SUP> <output SUP> <offset ms> <report>` | Shift the whole SUP (PGS) timeline: move each display set's PTS/DTS as a unit (negative = earlier); display sets that end up at/before time 0 are dropped as a whole (PCS and ODS together), then segment bytes and monotonicity are self-checked |
 | `--pidscan <m2ts> <report>` | PID packet-count statistics |
 | `--refs <BDMV> <report>` | Reference check: clip ↔ playlist ↔ movie object dependencies |
 | `--apply2 <job file>` | **Core**: single-segment injection (subtitle / audio / track removal + CLPI/MPLS rebuild) |
@@ -223,6 +224,41 @@ BDTool.exe --marks "Y:\build\BDMV\PLAYLIST\00001.mpls" check.txt
 - Entries are forced into ascending `(PlayItem, time)` order (unsorted input is sorted with a
   note); an empty pid or 0 is written as `0xFFFF` ("no specific elementary stream").
 
+### 2.6 Whole-timeline subtitle shift (SUP / PGS)
+
+When subtitles are half a second to a few seconds off, `--sup-shift` moves every
+timestamp of an existing SUP forward or backward — no subtitle rebuild needed:
+
+```
+# Delay all subtitles by 1.5 s (positive = later, negative = earlier)
+BDTool.exe --sup-shift "C:\subs\zh.sup" "C:\subs\zh_shift.sup" +1500 shift.txt
+
+# Advance all subtitles by 3 s; display sets that would land at/before time 0 are dropped as a whole
+BDTool.exe --sup-shift "C:\subs\zh.sup" "C:\subs\zh_shift.sup" -3000 shift.txt
+
+# Read the result back with the existing command (resolution / frame rate / segments / duration)
+BDTool.exe --sup sup_job.txt
+```
+
+- **Display sets are handled as a unit, never segment by segment**: a display set starts with
+  PCS (0x16) and ends with END (0x80), with WDS (0x17) / PDS (0x14) / ODS (0x15) in between.
+  If any shifted timestamp in the set (including a non-zero DTS) ends up ≤ 0, the whole set —
+  PCS and ODS together — is dropped; dropping just the PCS while keeping the ODS would leave
+  the decoder holding stale state and corrupt later display sets.
+- PTS is mandatory on every segment and is always shifted; DTS=0 means "no separate DTS for
+  this segment" (common on PDS / END) and stays 0, while non-zero DTS values are shifted with
+  PTS so the intra-set decode/presentation relationship is preserved.
+- Segment bytes (`[type][size][data]`, the same granularity `PgsReader` exposes) are copied
+  verbatim; the output is written in ascending display-set start PTS (stable sort, so the
+  segment order inside each set is unchanged).
+- The file is read back immediately after writing: segment count conserved, every segment
+  byte-identical to the source, PTS monotonic. For an offset of 0 the output is additionally
+  verified byte-identical to the input (matching MD5).
+- A non-numeric offset / a missing input file / an output path equal to the input → exit code 2
+  and no output file is produced (data is written to a temp file and only renamed after the
+  self-check passes).
+- Synthetic-data self-test coverage: `--selftest` group I.
+
 ---
 
 ## 3. Job file format
@@ -306,6 +342,10 @@ falls back to `und` when written.
   a core frame are supported
 · The Dolby Vision enhancement layer (0x1015) is passed through, not parsed
 · Menu (IG) editing has been removed
+· The SUP timeline shift (--sup-shift) only moves PTS/DTS: it does not check whether the
+  shifted subtitles now match the picture, and it does not change the original relative
+  timing inside a display set; display sets that fall at/before time 0 are dropped as a
+  whole (no half display set is kept)
 ```
 
 ---
@@ -322,6 +362,7 @@ src/Engine/
   Ac3Creator.cs     --mkac3: TrueHD → AC-3 companion track + report verification
   PgsReader.cs      SUP parsing
   SupFile.cs        SUP information
+  SupShift.cs       SUP timeline shift (PCS…END display-set grouping, whole-set shift/drop, read-back self-check)
   EpScan.cs         EP_map scan (H.264 + HEVC, cross-packet AU state machine)
   ClpiRebuild.cs    CLPI rebuild
   ClpiAdjust.cs     CLPI fine-tuning
