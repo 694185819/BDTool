@@ -4,14 +4,43 @@
 
 ---
 
+## v0.5.2
+
+**更新检查：缓存 + 失败分类 + GUI 提示**
+
+- 检查结果缓存 6 小时（`--check-update` 默认走缓存，`--force` 强制刷新；GUI 手动按钮强制刷新、启动检查走缓存）
+- 失败分类：限流 / 网络不可达 / 仓库·资产不存在，各自不同的提示与建议
+- Atom 兜底不再携带 Authorization（坏 token 不会连累兜底），并新增 `来源：` 行标明数据来自 API / Atom / 缓存
+- GUI 检查失败时在状态栏非阻塞提示一次（不弹窗、不阻塞启动）
+- 自检 38 → 40 项（新增 Atom 解析、失败分类与缓存往返）
+- 修复：真实安装目录更新时，若顶层有被占用的无关文件会失败并回滚——安装目录顶层请勿放临时文件
 ## v0.5.1
 
 **修复更新检查在匿名访问时被 GitHub API 限流**
 
 - GitHub 的 REST API 匿名额度只有 60 次/小时/IP，共享出口 IP 下几乎必然 403，导致"检查更新"直接失败
 - 现在 API 失败自动退回 **releases.atom**（免限流），从 feed 里取最新 tag，按命名约定推导资产下载地址
-- 实测：不带 token 也能正确识别 `0.4.2 → v0.5.0`（Atom 无 sha256，跳过摘要校验但仍校验 zip 结构与长度）
+  `.../releases/download/<tag>/BDTool-<tag>-win-x64.zip`；报告里标明 `来源：GitHub API` /
+  `来源：Atom（API 限流兜底）`
+- Atom 没有 digest：下载时跳过 sha256 摘要校验，但仍然校验 HTTP 状态、Content-Length / 实际长度、
+  zip 结构与包内 `BDTool.exe`（不会因为是兜底路径就放松安装包校验）
+- **结果缓存**：上次成功的检查结果（时间、最新版本、来源、资产、说明）写进
+  `%APPDATA%\BDTool\settings.txt`（沿用 `ReadSetting/WriteSetting`）；距上次检查不足 6 小时时
+  直接复用缓存、**不发网络请求**（报告显示 `来源：缓存（Xs 前）`），GUI 启动自动检查也走缓存；
+  新增 `--check-update --force` 强制刷新（GUI 手动点「检查更新」同样强制刷新）
+- **失败分类**：限流（403/429）/ 网络不可达（超时、DNS、连接失败等）/ 仓库或资产不存在（404/410、内容不可解析）
+  三类分开提示，命令行输出带分类的完整原因；GUI 不再只写日志，启动自动检查失败时在状态栏**非阻塞提示一次**
+  （如「更新检查失败（限流）：6 小时后再试，或设置 BDTOOL_GITHUB_TOKEN…」，不弹窗、不打断操作）
+- `--help` 与 `README.md` / `README.en.md` 补充 `BDTOOL_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN`
+  环境变量、`--force` 参数与缓存行为
+- `--selftest` 新增 J6（releases.atom 解析 + 资产名 / 下载地址推导）与 J7（失败分类、缓存有效期 /
+  正文编码 / 年龄文本），总计 **40/40** 通过
+- 实测（本机 IP 已被 GitHub API 限流，未设任何 token）：`--check-update --force` 退出码 1，
+  报告显示 `来源：Atom（API 限流兜底）`、`API 失败：限流 — HTTP 403 rate limit exceeded（…）`，
+  最新版本与按约定推导的资产名正确；连续第二次 `--check-update` 显示 `来源：缓存（Xs 前）` 且
+  在断网（死代理）下仍成功，证明缓存命中不联网；`--update --yes` 用 Atom 推导的 URL 正常下载并安装
 - 设置 `BDTOOL_GITHUB_TOKEN` 环境变量仍可提高 API 额度并保留摘要校验
+
 ## v0.5.0
 
 **新增版本检测与在线自更新**

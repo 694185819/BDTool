@@ -121,6 +121,7 @@ public partial class App : Application
             L.T("help.cmdCheckUpdate"),
             L.T("help.cmdUpdate"),
             L.T("help.cmdApplyUpdate"),
+            L.T("help.token"),
             "",
             L.T("help.groupMarks"),
             L.T("help.cmdMarks"),
@@ -195,12 +196,14 @@ public partial class App : Application
     // ================================================================ 在线更新（版本检测 / 下载 / 更新器）
 
     /// <summary>
-    /// `--check-update`：打印当前版本 / 最新版本 / 是否有更新。
-    /// 退出码：0 无更新，1 有更新（可下载），3 网络或接口失败（含 Release 缺 win-x64 资产）。只读网络，不碰本地文件。
+    /// `--check-update [--force]`：打印当前版本 / 数据来源 / 最新版本 / 是否有更新。
+    /// 默认复用 6 小时内的本地缓存（不发网络请求）；--force 强制刷新。
+    /// 退出码：0 无更新，1 有更新（可下载），3 检查失败（已分类：限流 / 网络不可达 / 仓库或资产不存在）。
     /// </summary>
-    private void RunCheckUpdate()
+    private void RunCheckUpdate(string[] args)
     {
-        var r = UpdateChecker.CheckAsync().GetAwaiter().GetResult();
+        bool force = args.Any(a => a.Equals("--force", StringComparison.OrdinalIgnoreCase));
+        var r = UpdateChecker.CheckAsync(force).GetAwaiter().GetResult();
         var sb = new StringBuilder();
         sb.AppendLine(L.T("update.cliTitle"));
         sb.AppendLine(L.T("update.cliRepo", UpdateChecker.RepositoryUrl));
@@ -214,9 +217,12 @@ public partial class App : Application
         }
         else
         {
+            sb.AppendLine(L.T("update.cliSource", UpdateChecker.DescribeSource(r)));
+            if (r.Source == UpdateSource.AtomFallback && !string.IsNullOrWhiteSpace(r.ApiErrorMessage))
+                sb.AppendLine(L.T("update.cliApiFailed", UpdateChecker.DescribeFailure(r.ApiErrorKind, r.ApiErrorMessage)));
             sb.AppendLine(L.T("update.cliLatest", r.LatestTag ?? "?", r.LatestVersion ?? "?"));
             if (r.Asset != null)
-                sb.AppendLine(L.T("update.cliAsset", r.Asset.Name, UpdateChecker.FormatBytes(r.Asset.Size),
+                sb.AppendLine(L.T("update.cliAsset", r.Asset.Name, DescribeAssetSize(r.Asset),
                     r.Asset.Digest ?? L.T("update.cliNoDigest")));
             sb.AppendLine(r.HasUpdate
                 ? L.T("update.cliAvailable", r.CurrentVersion, r.LatestVersion ?? "?")
@@ -236,6 +242,10 @@ public partial class App : Application
         RunLog.Append(text.TrimEnd());
         Shutdown(exit);
     }
+
+    /// <summary>资产大小显示：API 有 size；Atom 兜底 / 缓存里某些条目没有，改为“以下载响应为准”。</summary>
+    private static string DescribeAssetSize(UpdateAsset asset) =>
+        asset.Size > 0 ? UpdateChecker.FormatBytes(asset.Size) : L.T("update.cliSizeUnknown");
 
     /// <summary>
     /// `--update [--yes]`：检查 → 下载（前台进度）→ 启动 %TEMP% 里的更新器 → 本进程退出（更新器等本进程退出后替换文件）。
@@ -261,6 +271,9 @@ public partial class App : Application
             Shutdown(3);
             return;
         }
+        Out(L.T("update.cliSource", UpdateChecker.DescribeSource(r)));
+        if (r.Source == UpdateSource.AtomFallback && !string.IsNullOrWhiteSpace(r.ApiErrorMessage))
+            Out(L.T("update.cliApiFailed", UpdateChecker.DescribeFailure(r.ApiErrorKind, r.ApiErrorMessage)));
         Out(L.T("update.cliLatest", r.LatestTag ?? "?", r.LatestVersion ?? "?"));
         if (!r.HasUpdate)
         {
@@ -278,7 +291,7 @@ public partial class App : Application
         }
 
         Out(L.T("update.cliAvailable", r.CurrentVersion, r.LatestVersion ?? "?"));
-        Out(L.T("update.cliAsset", r.Asset.Name, UpdateChecker.FormatBytes(r.Asset.Size),
+        Out(L.T("update.cliAsset", r.Asset.Name, DescribeAssetSize(r.Asset),
             r.Asset.Digest ?? L.T("update.cliNoDigest")));
         var notes = UpdateChecker.FirstLines(r.Body, 20);
         if (notes.Length > 0)
@@ -398,10 +411,11 @@ public partial class App : Application
             return;
         }
 
-        // 更新检查：只读网络，不下载、不碰安装目录（有更新退出码 1，无更新 0，网络失败 3）
+        // 更新检查：只读网络（默认 6 小时内复用缓存，--force 强制刷新），不下载、不碰安装目录
+        // （有更新退出码 1，无更新 0，失败 3；失败已分类：限流 / 网络不可达 / 仓库或资产不存在）
         if (e.Args.Length > 0 && e.Args[0] == "--check-update")
         {
-            RunCheckUpdate();
+            RunCheckUpdate(e.Args);
             return;
         }
 

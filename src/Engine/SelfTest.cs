@@ -20,8 +20,9 @@ namespace BDTool.Engine;
 ///   H. TrueHD + AC-3 伴轨（AUDPAIR）—— 同一 PID 两条子流（0x72 / 0x76）按 PTS 交错、
 ///      PES 头 / PTS 步进（75 / 2880）与 PMT 单条 0x83 + 11 字节 ES_info
 ///   I. SupShift —— SUP 时间轴整体偏移：显示集切组（PCS…END）、整组丢弃、段字节守恒、0 偏移逐字节一致
-///   J. 在线更新 —— 版本号解析/比较、GitHub releases/latest JSON 与资产选择、sha256 digest、
-///      更新 zip 载荷校验、旧文件保留规则 / --apply-update 参数解析（纯逻辑，不联网）
+///   J. 在线更新 —— 版本号解析/比较、GitHub releases/latest JSON 与资产选择、releases.atom 解析与
+///      资产名推导、失败分类（限流 / 网络不可达 / 不存在）、结果缓存有效期与正文编码、
+///      sha256 digest、更新 zip 载荷校验、旧文件保留规则 / --apply-update 参数解析（纯逻辑，不联网）
 ///
 /// 输出约定：每项一行 "✓ 名称" 或 "✗ 名称 — 原因"；素材缺失的检查记 "⚠ 跳过 名称 — 原因"；
 /// 末尾汇总 "通过 X / 失败 Y"。临时文件全部放在 %TEMP%\bdtool_selftest\ 下，结束时删除。
@@ -1835,12 +1836,13 @@ public static class SelfTest
 
     /// <summary>
     /// 在线更新的纯逻辑回归：版本号解析 / 比较、GitHub releases/latest JSON 解析与资产选择、
+    /// releases.atom 解析与资产名推导、失败分类、结果缓存（有效期 / 正文编码 / 年龄文本）、
     /// sha256 digest 校验、更新 zip 载荷校验、旧文件保留规则与参数解析。全程不联网、不碰安装目录。
     /// </summary>
     private static void RunUpdate(Checklist c, string tempDir)
     {
         c.Line("");
-        c.Line("【J】在线更新：版本比较 / API 解析 / zip+sha256 校验 / 保留规则（合成数据，不联网）");
+        c.Line("【J】在线更新：版本比较 / API+Atom 解析 / 失败分类 / 缓存 / zip+sha256 校验（合成数据，不联网）");
 
         c.Item("J1 版本号解析与比较（v 前缀 / 预发布后缀 / 多段 / 非法输入）", () =>
         {
@@ -1979,6 +1981,117 @@ public static class SelfTest
                 "非法 --wait-pid 应判参数错误");
             Must(SelfUpdater.ParseApplyArgs(new[] { "--apply-update", "a.zip", @"C:\t", "--other", "1" }) == null,
                 "未知参数应判参数错误");
+        });
+
+        c.Item("J6 releases.atom 解析 + 资产名推导（Atom 免限流兜底）", () =>
+        {
+            var xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en-US">
+              <title>Release notes from BDTool</title>
+              <entry>
+                <id>tag:github.com,2008:Repository/1475365563/v0.5.0</id>
+                <updated>2026-11-28T14:41:22Z</updated>
+                <link rel="alternate" type="text/html" href="https://github.com/694185819/BDTool/releases/tag/v0.5.0"/>
+                <title>v0.5.0</title>
+                <content type="html">&lt;h2&gt;v0.5.0&lt;/h2&gt;&lt;p&gt;新增&lt;strong&gt;在线更新&lt;/strong&gt;&lt;/p&gt;&lt;ul&gt;&lt;li&gt;Atom 兜底&lt;/li&gt;&lt;/ul&gt;</content>
+              </entry>
+              <entry>
+                <id>tag:github.com,2008:Repository/1475365563/v0.4.3</id>
+                <updated>2026-11-20T10:00:00Z</updated>
+                <link rel="alternate" type="text/html" href="https://github.com/694185819/BDTool/releases/tag/v0.4.3"/>
+                <title>v0.4.3</title>
+                <content type="html">old</content>
+              </entry>
+            </feed>
+            """;
+            var rel = UpdateChecker.ParseAtom(xml);
+            Must(rel != null, "合法 releases.atom 应解析成功");
+            Must(rel!.TagName == "v0.5.0", $"应取最新 entry 的 tag（v0.5.0），实际 {rel.TagName}");
+            Must(rel.Body.Contains("在线更新"), $"HTML 说明应转成纯文本，实际：{rel.Body}");
+            Must(!rel.Body.Contains("<h2>", StringComparison.Ordinal), "正文不应残留 HTML 标签");
+            Must(!rel.Body.Contains("&lt;", StringComparison.Ordinal), "正文不应残留 XML 实体");
+            Must(rel.PublishedAt == "2026-11-28T14:41:22Z", $"updated 时间不对：{rel.PublishedAt}");
+
+            var asset = UpdateChecker.DeriveAsset(rel.TagName);
+            Must(asset.Name == "BDTool-v0.5.0-win-x64.zip", $"资产名推导不对：{asset.Name}");
+            Must(asset.DownloadUrl == "https://github.com/694185819/BDTool/releases/download/v0.5.0/BDTool-v0.5.0-win-x64.zip",
+                $"资产下载地址推导不对：{asset.DownloadUrl}");
+            Must(asset.Digest == null && asset.Size == 0, "Atom 推导的资产应没有 digest / size（跳过 sha256，但校验长度与 zip 结构）");
+            Must(UpdateChecker.IsNewer("0.4.2", rel.TagName), "0.4.2 → Atom v0.5.0 应判定为有更新");
+
+            // tag 以 <link rel="alternate"> 的 /releases/tag/<tag> 为准（title 不规范也能纠正）
+            var linkOnly = UpdateChecker.ParseAtom(
+                """<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Release 0.6</title><link rel="alternate" href="https://github.com/694185819/BDTool/releases/tag/v0.6.0"/></entry></feed>""");
+            Must(linkOnly != null && linkOnly!.TagName == "v0.6.0", $"应从 link href 取 tag，实际 {linkOnly?.TagName}");
+            Must(UpdateChecker.TryGetTagFromReleaseUrl("https://github.com/x/y/releases/tag/v1.2.3?foo=1") == "v1.2.3",
+                "release URL 带查询串也应取出 tag");
+            Must(UpdateChecker.TryGetTagFromReleaseUrl("https://github.com/x/y/releases") == null,
+                "不是 release 页面的 URL 应返回 null");
+            Must(UpdateChecker.ParseAtom("<html><body>404</body></html>") == null, "非 Atom XML 应返回 null");
+            Must(UpdateChecker.ParseAtom("""<feed xmlns="http://www.w3.org/2005/Atom"></feed>""") == null,
+                "没有 entry 的 feed 应返回 null");
+            Must(UpdateChecker.ParseAtom("") == null, "空串应返回 null");
+            Must(UpdateChecker.ParseAtom("{not xml") == null, "坏 XML 应返回 null");
+        });
+
+        c.Item("J7 失败分类 / 缓存有效期 + 正文编码（纯逻辑，不联网）", () =>
+        {
+            // 三类失败必须能区分（GUI / 命令行据此给不同提示）
+            Must(UpdateChecker.ClassifyHttpFailure(403, "API rate limit exceeded") == UpdateErrorKind.RateLimited,
+                "403 应判为限流");
+            Must(UpdateChecker.ClassifyHttpFailure(429, "") == UpdateErrorKind.RateLimited, "429 应判为限流");
+            Must(UpdateChecker.ClassifyHttpFailure(404, "Not Found") == UpdateErrorKind.NotFound,
+                "404 应判为仓库/资产不存在");
+            Must(UpdateChecker.ClassifyHttpFailure(410, "") == UpdateErrorKind.NotFound, "410 应判为仓库/资产不存在");
+            Must(UpdateChecker.ClassifyHttpFailure(502, "") == UpdateErrorKind.Unreachable, "5xx 应判为网络不可达");
+            Must(UpdateChecker.ClassifyFailure(null, "The operation has timed out") == UpdateErrorKind.Unreachable,
+                "超时应判为网络不可达");
+            Must(UpdateChecker.ClassifyFailure(null, "No such host is known") == UpdateErrorKind.Unreachable,
+                "DNS 失败应判为网络不可达");
+            Must(UpdateChecker.ClassifyFailure(null, "API rate limit exceeded for 1.2.3.4") == UpdateErrorKind.RateLimited,
+                "异常消息里的 rate limit 也应判为限流");
+            Must(UpdateChecker.ClassifyFailure(404, "Not Found") == UpdateErrorKind.NotFound,
+                "带状态码 404 应判为不存在");
+            Must(UpdateChecker.DescribeErrorKind(UpdateErrorKind.RateLimited).Length > 0, "失败分类应有显示文本");
+            Must(UpdateChecker.ErrorHint(UpdateErrorKind.RateLimited).Length > 0, "限流应给出下一步提示");
+
+            // 缓存正文要能写进按行读的 settings.txt（换行 / 反斜杠往返一致）
+            const string body = "第一行\n第二行 C:\\path\\tool\r\n第三行";
+            var escaped = UpdateChecker.EscapeCacheText(body);
+            Must(!escaped.Contains('\n') && !escaped.Contains('\r'), "编码后不应含真实换行（否则 settings.txt 会被截断）");
+            Must(UpdateChecker.UnescapeCacheText(escaped) == body, "缓存正文编码应可逆");
+            Must(UpdateChecker.EscapeCacheText(null) == "" && UpdateChecker.UnescapeCacheText(null) == "",
+                "空正文应安全处理");
+
+            // 6 小时缓存有效期 / 用当前版本重算“是否有更新” / 资产还原
+            var now = new DateTimeOffset(2026, 11, 28, 12, 0, 0, TimeSpan.Zero);
+            var entry = new UpdateCacheEntry(
+                now.AddMinutes(-5), "v0.5.0", "0.5.0", UpdateSource.AtomFallback,
+                "BDTool-v0.5.0-win-x64.zip", "https://example.invalid/a.zip", 0, null, body);
+            var fresh = UpdateChecker.BuildResultFromCache(entry, "0.4.2", now);
+            Must(fresh != null, "5 分钟前的缓存应命中");
+            Must(fresh!.FromCache && fresh.Source == UpdateSource.Cache, "缓存结果的应用来源应为 Cache");
+            Must(fresh.CacheOrigin == UpdateSource.AtomFallback, "缓存应记住上次真实来源（atom）");
+            Must(fresh.HasUpdate && fresh.LatestVersion == "0.5.0", "缓存应给出最新版本并判定有更新");
+            Must(fresh.Asset != null && fresh.Asset!.Name == "BDTool-v0.5.0-win-x64.zip", "缓存应还原资产");
+            Must(fresh.Body == body, "缓存应还原 Release 说明");
+            Must(UpdateChecker.BuildResultFromCache(entry with { CheckedAt = now.AddMinutes(-300) }, "0.4.2", now) != null,
+                "5 小时前的缓存仍有效");
+            Must(UpdateChecker.BuildResultFromCache(entry with { CheckedAt = now.AddHours(-6) }, "0.4.2", now) == null,
+                "正好 6 小时应失效（不足 6 小时才用缓存）");
+            Must(UpdateChecker.BuildResultFromCache(entry with { CheckedAt = now.AddHours(2) }, "0.4.2", now) != null,
+                "时钟回拨（缓存时间在未来）应按刚检查处理，而不是永久失效");
+            Must(UpdateChecker.BuildResultFromCache(entry with { Version = "abc", Tag = "abc" }, "0.4.2", now) == null,
+                "版本非法的缓存应忽略并改走网络");
+            var alreadyLatest = UpdateChecker.BuildResultFromCache(entry, "0.6.0", now);
+            Must(alreadyLatest != null && !alreadyLatest!.HasUpdate,
+                "程序已更新到 0.6.0 时，缓存里的 v0.5.0 不应再提示有更新");
+
+            // 缓存年龄文本：报告里显示“来源：缓存（12s 前）”
+            Must(UpdateChecker.FormatAge(TimeSpan.FromSeconds(12)) == "12s", "年龄 <60 秒应显示 12s");
+            Must(UpdateChecker.FormatAge(TimeSpan.FromSeconds(125)) == "2m 5s", "年龄分钟格式应为 2m 5s");
+            Must(UpdateChecker.FormatAge(TimeSpan.FromHours(5.5)) == "5h 30m", "年龄小时格式应为 5h 30m");
         });
     }
 

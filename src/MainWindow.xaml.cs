@@ -40,6 +40,8 @@ public partial class MainWindow : Window
     private UpdateCheckResult? _pendingUpdate;
     /// <summary>检查 / 下载进行中（避免重复点击）。</summary>
     private bool _updateBusy;
+    /// <summary>启动自动检查失败时是否已经在状态栏提示过（每次启动只提示一次，不打断用户）。</summary>
+    private bool _updateFailureHintShown;
 
     public MainWindow(string? autoOpen = null, string? autoSup = null)
     {
@@ -340,7 +342,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 检查更新（manual=true 时在状态栏 / 日志给出结果；自动检查只在日志写一行，网络失败静默）。
+    /// 检查更新：手动点按钮 = 强制刷新（force，忽略 6 小时缓存）；启动自动检查 = 允许用缓存，避免每次启动都发请求。
+    /// manual=true 时在状态栏 / 日志给出结果；自动检查只在日志写一行，失败时状态栏提示一次（非阻塞，不弹窗）。
     /// 有更新时显示工具栏「有新版本 vX.Y.Z」按钮，同时记住结果供点击使用。
     /// </summary>
     private async Task CheckUpdateAsync(bool manual)
@@ -356,18 +359,36 @@ public partial class MainWindow : Window
                 LogLine(L.T("update.checking"));
             }
 
-            var r = await UpdateChecker.CheckAsync();
+            var r = await UpdateChecker.CheckAsync(force: manual);
+
+            // 数据来源写进日志：缓存命中说明这次没有网络请求；Atom 兜底说明 API 被限流了。
+            if (r.FromCache)
+                LogLine(L.T("update.cacheUsedLog", UpdateChecker.FormatAge(r.CacheAge ?? TimeSpan.Zero)));
+            if (r.Source == UpdateSource.AtomFallback && !string.IsNullOrWhiteSpace(r.ApiErrorMessage))
+                LogLine(L.T("update.atomFallbackLog", UpdateChecker.DescribeFailure(r.ApiErrorKind, r.ApiErrorMessage)));
 
             if (r.Status != UpdateCheckStatus.Ok)
             {
                 LogLine(L.T("update.checkFailedLog", r.ErrorMessage ?? ""));
-                if (manual) SetStatus("update.statusCheckFailed");
+                var kindText = UpdateChecker.DescribeErrorKind(r.ErrorKind);
+                var hint = UpdateChecker.ErrorHint(r.ErrorKind);
+                // 手动检查：每次都提示；自动检查：每次启动只提示一次（状态栏，非阻塞）
+                if (manual || !_updateFailureHintShown)
+                {
+                    _updateFailureHintShown = true;
+                    SetStatus("update.statusCheckFailedKind", kindText, hint);
+                    TxtStatus.ToolTip = L.T("update.statusCheckFailedTip", kindText, r.ErrorMessage ?? "");
+                }
                 return;
             }
             if (!r.HasUpdate)
             {
                 LogLine(L.T("update.latestLog", r.CurrentVersion, r.LatestVersion ?? "?"));
-                if (manual) SetStatus("update.statusLatest", r.CurrentVersion);
+                if (manual)
+                {
+                    TxtStatus.ToolTip = null;
+                    SetStatus("update.statusLatest", r.CurrentVersion);
+                }
                 return;
             }
 
@@ -388,7 +409,11 @@ public partial class MainWindow : Window
             BtnNewVersion.ToolTip = L.T("update.newVersionTip");
             BtnNewVersion.Visibility = Visibility.Visible;
             LogLine(L.T("update.foundLog", r.LatestTag ?? "?", r.CurrentVersion));
-            if (manual) SetStatus("update.statusFound", r.LatestTag ?? "?");
+            if (manual)
+            {
+                TxtStatus.ToolTip = null;
+                SetStatus("update.statusFound", r.LatestTag ?? "?");
+            }
         }
         catch (Exception ex)
         {

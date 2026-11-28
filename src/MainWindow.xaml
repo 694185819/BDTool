@@ -172,7 +172,7 @@
         <!-- Progress bar -->
         <Border Grid.Row="2" Background="#FAFAFA" BorderBrush="#DCDCDC" BorderThickness="0,1,0,0" Padding="8,5">
             <DockPanel LastChildFill="True">
-                <TextBlock x:Name="TxtStatus" DockPanel.Dock="Left" Width="260"
+                <TextBlock x:Name="TxtStatus" DockPanel.Dock="Left" Width="440"
                            VerticalAlignment="Center" Foreground="#444"
                            TextTrimming="CharacterEllipsis"/>
                 <TextBlock x:Name="TxtDiscType" DockPanel.Dock="Left" Width="300" Margin="6,0,0,0"

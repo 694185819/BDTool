@@ -17,7 +17,8 @@ discs (SSIF/MVC), plus version checks and online self-update.
 >
 > Exit codes: 0 = success; 1 = `--check-update` found a newer version; 2 = unknown
 > command / missing arguments / preflight abort; 3 = update check or download failed
-> (network / invalid package); 4 = update target not writable / not enough disk space;
+> (rate limited / network unreachable / repository or asset missing / invalid package);
+> 4 = update target not writable / not enough disk space;
 > 5 = wait for process timed out / replacement failed (rolled back).
 >
 > Every run with arguments writes `run_<timestamp>.log` next to the executable
@@ -32,7 +33,7 @@ discs (SSIF/MVC), plus version checks and online self-update.
 |---|---|
 | `--help` | Categorized command reference; exit code 0 |
 | `--version` | Program version, build time, runtime |
-| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / SUP timeline shift / online-update pure logic (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
+| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / SUP timeline shift / online-update pure logic (version compare, API+Atom parsing, failure classification, cache, zip+sha256; synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
 | `--dump <job file>` | Scan the disc structure and list every playlist with its streams (job file: two lines — BDMV path, report path) |
 | `--diag <BDMV> <report>` | Disc-type diagnosis: single-segment / seamless-branching / 3D, with playlist details and clip-reuse statistics |
 | `--verify <BDMV> <report>` | Integrity check: actual packet count per clip vs. the count declared in CLPI; detects truncation or replacement |
@@ -54,8 +55,8 @@ Version updates:
 
 | Command | Purpose |
 |---|---|
-| `--check-update` | Read-only check of the latest GitHub Release (5 s timeout): prints current version / latest version / whether an update exists. Exit 0 = up to date, 1 = update available, 3 = network/API failure |
-| `--update [--yes]` | Check, download and install (foreground progress): after download+verification it starts the updater copied to `%TEMP%`, exits, and the updater replaces the files and launches the new version; `--yes` skips confirmation |
+| `--check-update [--force]` | Check the latest GitHub Release: the GitHub API has a 5 s timeout per request and falls back to `releases.atom` (not rate limited) when the API fails; results younger than 6 h are reused from the cache without any request, `--force` refreshes. Prints current version / data source / latest version / asset / whether an update exists. Exit 0 = up to date, 1 = update available, 3 = check failed (rate limited / network unreachable / repository or asset missing) |
+| `--update [--yes]` | Check, download and install (foreground progress; the check also prefers the 6 h cache): after download+verification it starts the updater copied to `%TEMP%`, exits, and the updater replaces the files and launches the new version; `--yes` skips confirmation |
 | `--apply-update <zip> <target dir> [--wait-pid N]` | Internal updater mode: wait for the pid (up to 60 s) → extract to a temp subdirectory → back up old files → replace → launch; rolls back on failure and writes `<target dir>\update.log` |
 
 Seamless-branching specific:
@@ -274,20 +275,60 @@ BDTool.exe --sup sup_job.txt
 
 ```
 # Check only (no download, does not touch the installation): exit 0 = up to date,
-# 1 = update available, 3 = network/API failure
+# 1 = update available, 3 = check failed
 BDTool.exe --check-update --lang en
+
+# Force a refresh (ignore the 6 h cache)
+BDTool.exe --check-update --force
 
 # Check + download + install (foreground progress; --yes skips confirmation)
 BDTool.exe --update --yes
 ```
 
-**GUI**: three seconds after startup the app checks once in the background (non-blocking;
-a network failure just writes one log line). When a new version exists, a highlighted
-"New version vX.Y.Z" button appears on the right of the toolbar; clicking it opens a dialog
-with the current/latest version, the first 20 lines of the release notes, and
+**Data source (API → Atom fallback)**
+
+1. The GitHub REST API comes first: `GET https://api.github.com/repos/694185819/BDTool/releases/latest`,
+   using `tag_name` and the first `*-win-x64.zip` in `assets[]` (with GitHub's `digest`, which
+   allows a sha256 check).
+2. If the API fails (403/429 rate limit, timeout, network error, unparsable response) the checker
+   **automatically falls back to the unthrottled `https://github.com/694185819/BDTool/releases.atom`**:
+   it takes the newest `<entry>`, whose `<title>` is the tag (confirmed via the
+   `<link rel="alternate" href=".../releases/tag/<tag>">` target), then derives the asset name
+   `BDTool-<tag>-win-x64.zip` and the URL
+   `https://github.com/694185819/BDTool/releases/download/<tag>/BDTool-<tag>-win-x64.zip`.
+3. Reports/logs state the source: `Source: GitHub API` / `Source: Atom (API rate-limit fallback)` /
+   `Source: cache (Xs ago)`. Atom provides no digest, so the sha256 check is skipped, but the HTTP
+   status, Content-Length / real length, the zip structure and the embedded `BDTool.exe` are
+   still verified.
+
+**Result cache (6 hours)**
+
+- The last **successful** check (time, latest version, source, asset name/URL/size/digest,
+  release notes) is written to `%APPDATA%\BDTool\settings.txt` using the existing
+  `ReadSetting/WriteSetting` key-value mechanism (other settings are untouched).
+- If the last check is **less than 6 hours old** the cached result is used and **no network
+  request is made** (both the CLI and the GUI startup check use the cache);
+  `--check-update --force` or a manual "Check Updates" click forces a refresh. Failures
+  (rate limit / offline) are not cached, so a failure is never mistaken for a fresh check.
+- The cache only stores "what the latest version is"; whether it is an update is recomputed
+  against the **running** version (a just-updated install never reports a false update).
+
+**Failure classification (CLI exit code 3; non-blocking GUI status-bar hint)**
+
+| Class | Detection | GUI hint |
+|---|---|---|
+| rate limited | API 403 / 429 (`X-RateLimit-Remaining: 0` / `Retry-After`), or Atom also 403/429 | Update check failed (rate limited): retry in 6 hours, or set `BDTOOL_GITHUB_TOKEN` |
+| network unreachable | timeout, DNS, connection failure, SSL, 5xx | Update check failed (network unreachable): check your network and retry |
+| repository/asset missing | 404 / 410, unparsable response | Update check failed (repository/asset not found): check the repository and release assets |
+
+**GUI**: three seconds after startup the app checks once in the background (non-blocking; the
+6 h cache is allowed, so a startup does not necessarily make a request). When a new version
+exists, a highlighted "New version vX.Y.Z" button appears on the right of the toolbar; clicking
+it opens a dialog with the current/latest version, the first 20 lines of the release notes, and
 "Download & Update" / "Later" / "Skip This Version". While downloading, the status bar and
 progress bar show the percentage; after the download is verified you confirm once more before
-the app exits and installs.
+the app exits and installs. An automatic check failure is no longer log-only: once per startup
+the status bar shows the classified reason and advice (non-blocking, no dialog).
 
 **Update flow (the updater bootstraps itself)**
 
@@ -309,10 +350,12 @@ the app exits and installs.
 **Safety**
 
 - Downloads go to `%TEMP%\BDTool_update\` and are first written as `.part`; the
-  Content-Length, the GitHub release `digest` (`sha256:...`, skipped when absent) and the zip
-  structure (must contain `BDTool.exe`) are verified before the file is renamed.
-- Transient network failures are retried (up to 3 attempts); the check timeout is 5 s and a
-  single download attempt times out after 30 minutes.
+  Content-Length, the GitHub release `digest` (`sha256:...`, skipped when absent — the Atom
+  fallback has no digest) and the zip structure (must contain `BDTool.exe`) are verified
+  before the file is renamed.
+- Transient network failures are retried (up to 3 attempts); the check timeout is 5 s **per
+  request** (a failed API attempt is followed by a 5 s Atom attempt, so at most about 10 s)
+  and a single download attempt times out after 30 minutes.
 - A non-writable target, not enough disk space, a corrupt zip, or running the updater from
   inside the target directory all abort with a clear message and leave the old version
   untouched.
@@ -327,9 +370,13 @@ the app exits and installs.
   by "Skip This Version").
 - `UpdatePreserve=foo.txt;bar.dat`: extra file names to keep instead of deleting as old
   version files (semicolon/comma separated, optional).
+- The check-result cache keys (`UpdateCheckTime` / `UpdateCheckTag` / `UpdateCheckVersion` /
+  `UpdateCheckSource` etc.) are maintained by the program and normally need no manual edits;
+  use `--check-update --force` to refresh (deleting those keys has the same effect).
 - Optional environment variables `BDTOOL_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN`: the
-  unauthenticated GitHub API is limited to 60 requests/hour/IP; a token raises the limit
-  (not required for a public repository).
+  unauthenticated GitHub API is limited to 60 requests/hour/IP; a token raises the limit and
+  keeps the `digest` sha256 check. Without a token the Atom fallback still works, just
+  without sha256.
 
 **Install directory**: the update only deletes **top-level old files** (subdirectories are
 left alone), but unrelated top-level files are replaced as old version files, so install

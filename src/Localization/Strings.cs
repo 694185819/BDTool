@@ -819,14 +819,20 @@ public static class Strings
             "  --guibuild <job file>  Batch build equivalent to the GUI workflow"),
         ["help.groupUpdate"] = ("【版本更新】", "[Version update]"),
         ["help.cmdCheckUpdate"] = (
-            "  --check-update  只读网络检查最新 GitHub Release（5 秒超时）；退出码 0 无更新 / 1 有更新 / 3 网络失败",
-            "  --check-update  Read-only check of the latest GitHub Release (5 s timeout); exit 0 = up to date, 1 = update available, 3 = network failure"),
+            "  --check-update [--force]  检查最新 GitHub Release：API 5 秒超时，失败自动退回 releases.atom（免限流）；\n"
+            + "                            6 小时内的结果直接复用缓存（不发请求），--force 强制刷新；退出码 0 无更新 / 1 有更新 / 3 检查失败",
+            "  --check-update [--force]  Check the latest GitHub Release: GitHub API (5 s timeout), falling back to releases.atom\n"
+            + "                            when the API fails (rate limit); results younger than 6 h come from the cache without any\n"
+            + "                            request, --force refreshes. Exit 0 = up to date, 1 = update available, 3 = check failed"),
         ["help.cmdUpdate"] = (
-            "  --update [--yes]  检查并下载安装：显示进度，主进程退出后由 %TEMP% 里的更新器替换文件并启动新版本",
-            "  --update [--yes]  Check, download and install: shows progress, then hands over to a updater copied to %TEMP% which replaces files after this process exits"),
+            "  --update [--yes]  检查并下载安装：显示进度，主进程退出后由 %TEMP% 里的更新器替换文件并启动新版本（检查同样优先用 6 小时缓存）",
+            "  --update [--yes]  Check, download and install: shows progress, then hands over to a updater copied to %TEMP% which replaces files after this process exits (the check also prefers the 6 h cache)"),
         ["help.cmdApplyUpdate"] = (
             "  --apply-update <zip> <目标目录> [--wait-pid N]  内部命令：更新器模式（等主进程退出 → 解压 → 备份旧文件 → 替换 → 启动；失败回滚）",
             "  --apply-update <zip> <target dir> [--wait-pid N]  Internal updater mode (wait for the main process, extract, back up old files, replace, launch; rolls back on failure)"),
+        ["help.token"] = (
+            "环境变量：BDTOOL_GITHUB_TOKEN=ghp_xxx 提高 GitHub API 额度（未认证只有 60 次/小时/IP；不设也能用 Atom 兜底）",
+            "Env: BDTOOL_GITHUB_TOKEN=ghp_xxx raises the GitHub API limit (unauthenticated: 60 requests/hour/IP; the Atom fallback works without it)"),
         ["help.groupMarks"] = ("【章节标记】", "[Playlist marks]"),
         ["help.cmdMarks"] = (
             "  --marks <mpls> <报告>  列出播放列表的章节 / 链接标记（类型、PlayItem、播放列表时间轴时间、时长）",
@@ -858,10 +864,10 @@ public static class Strings
             "Tip: without arguments the GUI starts and keeps running; always pass arguments in scripts."),
         ["help.exitCodes"] = (
             "退出码：0 = 成功；1 = --check-update 发现新版本；2 = 未知命令 / 参数不足 / 预检中止；\n"
-            + "        3 = 更新检查 / 下载失败（网络或更新包无效）；4 = 更新目标目录不可写 / 空间不足；\n"
+            + "        3 = 更新检查 / 下载失败（限流 / 网络不可达 / 仓库或资产不存在 / 更新包无效）；4 = 更新目标目录不可写 / 空间不足；\n"
             + "        5 = 等待进程超时 / 替换失败（已回滚）。失败原因见报告或 update.log。",
             "Exit codes: 0 = success; 1 = --check-update found a newer version; 2 = unknown command / missing arguments / preflight abort;\n"
-            + "        3 = update check / download failed (network or invalid package); 4 = update target not writable / not enough disk space;\n"
+            + "        3 = update check / download failed (rate limited / network unreachable / repository or asset missing / invalid package); 4 = update target not writable / not enough disk space;\n"
             + "        5 = wait for process timed out / replacement failed (rolled back). See the report or update.log for details."),
         ["help.readme"] = (
             "完整说明见 C:\\BDTool\\README.md",
@@ -870,13 +876,25 @@ public static class Strings
         // ==== 在线更新（GUI 工具栏 / 对话框 / 状态栏） ====
         ["update.checkButton"] = ("检查更新", "Check Updates"),
         ["update.checkTip"] = (
-            "检查 GitHub 上的最新 Release（只读网络，超时 5 秒；不影响正在编辑的盘）",
-            "Check the latest GitHub Release (read-only, 5 s timeout; does not affect the disc being edited)"),
+            "检查 GitHub 上的最新 Release（只读网络，API 限流时自动退回 releases.atom；6 小时内的结果复用缓存，点击本按钮强制刷新）",
+            "Check the latest GitHub Release (read-only; falls back to releases.atom when the API is rate limited; results younger than 6 h are cached, clicking this button forces a refresh)"),
         ["update.checking"] = ("正在检查更新…", "Checking for updates…"),
         ["update.statusChecking"] = ("正在检查更新…", "Checking for updates…"),
         ["update.statusLatest"] = ("已是最新版本 {0}", "Already the latest version {0}"),
         ["update.statusFound"] = ("发现新版本 {0}，点击右上角高亮按钮查看", "New version {0} available — click the highlighted button"),
         ["update.statusCheckFailed"] = ("更新检查失败（网络不可用，已忽略）", "Update check failed (network unavailable, ignored)"),
+        ["update.statusCheckFailedKind"] = (
+            "更新检查失败（{0}）：{1}",
+            "Update check failed ({0}): {1}"),
+        ["update.statusCheckFailedTip"] = (
+            "更新检查失败（{0}）：{1}",
+            "Update check failed ({0}): {1}"),
+        ["update.cacheUsedLog"] = (
+            "更新检查：使用 {0} 前的缓存结果（本次不联网，点「检查更新」可强制刷新）",
+            "Update check: using the cached result from {0} ago (no network request; click \"Check Updates\" to force a refresh)"),
+        ["update.atomFallbackLog"] = (
+            "更新检查：GitHub API 失败（{0}），已退回 releases.atom 兜底",
+            "Update check: GitHub API failed ({0}); fell back to releases.atom"),
         ["update.statusDownloading"] = ("正在下载更新…", "Downloading update…"),
         ["update.newVersionButton"] = ("有新版本 {0}", "New version {0}"),
         ["update.newVersionTip"] = (
@@ -912,11 +930,16 @@ public static class Strings
         ["update.cliTitle"] = ("BDTool 在线更新", "BDTool online update"),
         ["update.cliRepo"] = ("仓库      : {0}", "Repository : {0}"),
         ["update.cliCurrent"] = ("当前版本  : {0}", "Current    : {0}"),
-        ["update.cliChecking"] = ("查询 GitHub 最新 Release（超时 5 秒）…", "Querying the latest GitHub Release (5 s timeout)…"),
+        ["update.cliSource"] = ("来源：{0}", "Source: {0}"),
+        ["update.cliApiFailed"] = ("API 失败  : {0}", "API failed : {0}"),
+        ["update.cliChecking"] = (
+            "查询 GitHub 最新 Release（API 5 秒超时，失败退回 releases.atom；6 小时内的缓存结果直接复用）…",
+            "Querying the latest GitHub Release (GitHub API 5 s timeout, falls back to releases.atom; cached results younger than 6 h are reused)…"),
         ["update.cliLatest"] = ("最新版本  : {0}（{1}）", "Latest     : {0} ({1})"),
         ["update.cliLatestUnknown"] = ("最新版本  : 获取失败", "Latest     : unavailable"),
         ["update.cliCheckFailed"] = ("更新检查失败：{0}", "Update check failed: {0}"),
         ["update.cliAsset"] = ("下载资产  : {0}（{1}，{2}）", "Asset      : {0} ({1}, {2})"),
+        ["update.cliSizeUnknown"] = ("大小以下载响应为准", "size from the download response"),
         ["update.cliNoDigest"] = ("无 digest，跳过 sha256 校验", "no digest, sha256 check skipped"),
         ["update.cliAvailable"] = ("是否有更新: 是（{0} → {1}）", "Update     : yes ({0} -> {1})"),
         ["update.cliUpToDate"] = ("是否有更新: 否（已是最新版本 {0}）", "Update     : no (already latest {0})"),
@@ -935,6 +958,31 @@ public static class Strings
 
         // ==== 在线更新（引擎 / 更新器错误与日志，zh/en 供 GUI 与命令行共用） ====
         ["update.errTimeout"] = ("更新检查超时（{0} 秒），请检查网络后重试", "Update check timed out after {0} s; check your network and retry"),
+        ["update.sourceApi"] = ("GitHub API", "GitHub API"),
+        ["update.sourceAtom"] = ("Atom（API 限流兜底）", "Atom (API rate-limit fallback)"),
+        ["update.sourceCache"] = ("缓存（{0} 前）", "cache ({0} ago)"),
+        ["update.errKindRateLimited"] = ("限流", "rate limited"),
+        ["update.errKindUnreachable"] = ("网络不可达", "network unreachable"),
+        ["update.errKindNotFound"] = ("仓库/资产不存在", "repository/asset not found"),
+        ["update.errHintRateLimited"] = (
+            "6 小时后再试，或设置 BDTOOL_GITHUB_TOKEN 提高 GitHub API 额度",
+            "retry in 6 hours, or set BDTOOL_GITHUB_TOKEN to raise the GitHub API limit"),
+        ["update.errHintUnreachable"] = ("请检查网络连接后重试", "check your network connection and retry"),
+        ["update.errHintNotFound"] = (
+            "请确认仓库地址 / Release 资产是否存在（见 README 的在线更新说明）",
+            "check that the repository and release assets exist (see the online-update section in README)"),
+        ["update.errBoth"] = (
+            "{0} — {1}；{2}",
+            "{0} — {1}; {2}"),
+        ["update.errApiFailedLine"] = ("API 失败：{0}", "API failed: {0}"),
+        ["update.errAtomFailedLine"] = ("Atom 兜底也失败：{0}", "Atom fallback also failed: {0}"),
+        ["update.errApiUnparsable"] = (
+            "GitHub 返回内容无法解析（缺少 tag_name）",
+            "Cannot parse the GitHub response (no tag_name)"),
+        ["update.errAtomUnparsable"] = (
+            "releases.atom 内容无法解析（没有可用的 release entry）",
+            "Cannot parse releases.atom (no usable release entry)"),
+        ["update.errBadVersion"] = ("无法解析最新版本号：{0}", "Cannot parse the latest version: {0}"),
         ["update.errNoAsset"] = ("该 Release 没有可下载的 win-x64 zip 资产", "This release has no downloadable win-x64 zip asset"),
         ["update.errEmptyDownload"] = ("下载到的更新包是空文件", "The downloaded update package is empty"),
         ["update.errSizeMismatch"] = ("更新包大小不一致：下载 {0} 字节，应为 {1} 字节", "Update package size mismatch: got {0} bytes, expected {1} bytes"),
