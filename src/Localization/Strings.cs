@@ -784,6 +784,12 @@ public static class Strings
         ["help.cmdEpScan"] = (
             "  --epscan <m2ts> <clpi> <报告>  EP_map 扫描对拍（支持 H.264 / HEVC）",
             "  --epscan <m2ts> <clpi> <report>  EP_map scan comparison (H.264 / HEVC)"),
+        ["help.cmdSsifCheck"] = (
+            "  --ssifcheck <ssif> <base m2ts> <报告> [原SSIF]  SSIF 3D 叠层结构校验：base view 逐包对拍 + 交织块交替 / 上限；给原 SSIF 时额外对拍 dependent 视图",
+            "  --ssifcheck <ssif> <base m2ts> <report> [original SSIF]  SSIF 3D structure check: packet-level base-view comparison + interleave block alternation / limits; with the original SSIF, the dependent view is compared packet by packet as well"),
+        ["help.cmdSsifRebuild"] = (
+            "  --ssifrebuild <新base m2ts> <原SSIF> <输出SSIF> <报告> [参考SSIF]  SSIF 重新交织：用注入后的 base m2ts + 原 SSIF 的 dependent 视图按原块结构重装块（--inject3d 的 3D 路径；给参考 SSIF 时逐字节比对）",
+            "  --ssifrebuild <new base m2ts> <original SSIF> <output SSIF> <report> [reference SSIF]  SSIF re-interleave: rebuild the 3D interleave from the injected base m2ts plus the original dependent view, reusing the original 6144-byte block layout (the --inject3d 3D path; byte-compares against the reference SSIF when given)"),
         ["help.cmdDtsInfo"] = (
             "  --dtsinfo <文件> <报告>  DTS / DTS-HD 解析自检（帧数、声道、采样率、时长）",
             "  --dtsinfo <file> <report>  DTS / DTS-HD parse self-check (frames, channels, sample rate, duration)"),
@@ -812,8 +818,8 @@ public static class Strings
             "  --apply2 <作业文件>  核心：单段注入（字幕 / 音轨 / 删轨 + 重建 CLPI / MPLS）",
             "  --apply2 <job file>  Core: single-segment injection (subtitle / audio / remove tracks + rebuild CLPI / MPLS)"),
         ["help.cmdInject3d"] = (
-            "  --inject3d <作业文件> <报告>  3D 盘一键双路注入：m2ts 与 SSIF 用同一组新 PID 同时注入，并更新 MPLS / CLPI",
-            "  --inject3d <job file> <report>  One-step 3D dual-path injection: inject the same new PIDs into m2ts and SSIF, updating MPLS / CLPI"),
+            "  --inject3d <作业文件> <报告>  3D 盘一键双路注入：2D 路径注入 m2ts，3D 路径用\"新 m2ts + 原 dependent 视图\"重新交织 SSIF（同一组新 PID），并更新 MPLS / CLPI",
+            "  --inject3d <job file> <report>  One-step 3D dual-path injection: 2D path injects the m2ts, 3D path re-interleaves the SSIF from the new m2ts plus the original dependent view (same new PIDs), then updates MPLS / CLPI"),
         ["help.cmdIso"] = (
             "  --iso <作业文件>  ISO 封装（UDF 2.50 + 自动补 CERTIFICATE）",
             "  --iso <job file>  ISO packaging (UDF 2.50 + auto-created CERTIFICATE)"),

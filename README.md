@@ -26,12 +26,14 @@
 |---|---|
 | `--help` | 分类命令速查，退出码 0 |
 | `--version` | 程序版本、编译时间、运行时 |
-| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / SUP 时间轴偏移 / PGS 边界规则 / 在线更新纯逻辑 / 静音 AC-3 合成（版本比较、API+Atom 解析、失败分类、缓存、zip+sha256；合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
+| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / SUP 时间轴偏移 / PGS 边界规则 / 在线更新纯逻辑 / 静音 AC-3 合成 / SSIF 重新交织（版本比较、API+Atom 解析、失败分类、缓存、zip+sha256；合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
 | `--dump <作业文件>` | 扫描盘结构，列出所有播放列表与其流（作业文件两行：BDMV 路径、报告路径） |
 | `--diag <BDMV> <报告>` | 盘类型诊断：单片盘 / 肉酱盘 / 3D 盘，附播放列表明细与 clip 复用统计 |
 | `--verify <BDMV> <报告>` | 完整性检查：每个 clip 实际包数 vs CLPI 声明，发现截断或替换 |
 | `--compare <原盘BDMV> <成品BDMV> <报告>` | 成品对比：文件差异、流的新增/删除/属性变化 |
-| `--epscan <m2ts> <clpi> <报告>` | EP_map 扫描对拍（支持 H.264 / HEVC） |
+| `--epscan <m2ts> <clpi> <报告>` | EP_map 扫描对拍（支持 H.264 / HEVC）：包号逐条比对、PTS 按 512 tick 量化窗口判定、条目集合差异（EP_map 只登记入口点）与 10 条抽样对照；详见 `docs/epmap-accuracy.md` |
+| `--ssifcheck <ssif> <base m2ts> <报告> [原SSIF]` | SSIF 3D 叠层结构校验：base 路径（视频/音频/字幕）逐包对拍 188 字节 + ATS 时间轴判据，并检查 base/dependent 交织块交替与块大小；给原 SSIF 时额外把 dependent 视图逐包（含 ATS）对拍。详见 `docs/ssif-validation.md`、`docs/ssif-reinterleave.md` |
+| `--ssifrebuild <新base m2ts> <原SSIF> <输出SSIF> <报告> [参考SSIF]` | SSIF 重新交织：用注入后的 base m2ts + 原 SSIF 的 dependent 视图按原 6144 字节块结构重装块（`--inject3d` 的 3D 路径）；给参考 SSIF 时逐字节比对（未注入的原盘重新交织应与原 SSIF 完全相同） |
 | `--dtsinfo <文件> <报告>` | DTS / DTS-HD / TrueHD 解析自检（自动识别类型） |
 | `--thdinfo <文件> <报告>` | TrueHD / MLP 解析自检（帧数、声道、采样率、位深、时长） |
 | `--mkac3 <输入THD> <输出AC3> <码率kbps> <报告>` | 从 TrueHD 生成 AC-3 伴轨（ffmpeg 解码 + 编码）；报告给出源/输出时长、帧数、声道、码率、大小。若只需兼容占位，可用 `--mkac3silent`，**不依赖 ffmpeg** |
@@ -41,7 +43,7 @@
 | `--pidscan <m2ts> <报告>` | PID 包数统计 |
 | `--refs <BDMV> <报告>` | 引用检查：clip ↔ 播放列表 ↔ 影片对象依赖 |
 | `--apply2 <作业文件>` | **核心**：单段注入（字幕/音轨/删轨 + 重建 CLPI/MPLS） |
-| `--inject3d <作业文件> <报告>` | **3D 一键双路**：m2ts 与 SSIF 用同一组新 PID 同时注入，并更新 2D/3D 播放列表与 CLPI |
+| `--inject3d <作业文件> <报告>` | **3D 一键双路**：2D 路径照旧注入 m2ts；3D 路径不再在 SSIF 上原地插包，而是用"注入后的 base m2ts + 原 SSIF 的 dependent 视图"按原 6144 字节交织块结构**重新交织**（base 视图与 m2ts 逐包一致、dep 视图原样保留），并更新 2D/3D 播放列表与 CLPI |
 | `--iso <作业文件>` | ISO 封装（UDF 2.50 + 自动补 CERTIFICATE） |
 | `--guibuild <作业文件>` | 界面流程的批量构建 |
 
@@ -142,19 +144,26 @@ BDTool.exe --iso    iso.txt
 
 一键双路做的事：
 
-- 用文件系统判断该 clip 是否有 `STREAM\SSIF\<clip>.ssif`：有则 m2ts 与 ssif 各注入一份，没有则只注入 m2ts；
-- 两条路径使用 **同一个新 PID、同一个基准 PTS**，字幕/音轨时间轴一致；
-- 只读原盘的 m2ts / ssif / mpls / clpi，成品写到 `DST_BDMV`；注入后重建 CLPI 的 EP_map，
-  并给所有"只引用该 clip"的播放列表追加轨道（3D 的 SubPath 播放列表与 2D 播放列表各一份）。
+- 用文件系统判断该 clip 是否有 `STREAM\SSIF\<clip>.ssif`：有则走 2D + 3D 双路，没有则只注入 m2ts；
+- **2D 路径**：照旧用 Splicer 往 base m2ts 插包（单时间轴，ATS 连续）；
+- **3D 路径**：不在 SSIF 上原地插包（SSIF 是"base / dependent 各自独立 ATS + 6144 字节块交替"结构，
+  原地插包会把 base 路径 ATS 改写成伪递增、把字幕包插进 dependent 块——见 `docs/ssif-validation.md`），
+  而是用**注入后的 base m2ts + 原 SSIF 的 dependent 视图**按原盘块结构重新交织：base 包用新 m2ts 的包与 ATS、
+  dep 包用原 SSIF 的包与 ATS，每包原样搬运；新字幕包只会进 base 块（`docs/ssif-reinterleave.md`）；
+- 两条路径使用 **同一个新 PID、同一个基准 PTS**，字幕/音轨时间轴一致；成品写到 `DST_BDMV`；
+  注入后重建 CLPI 的 EP_map，并给所有"只引用该 clip"的播放列表追加轨道（3D 的 SubPath 播放列表与 2D 播放列表各一份）；
+- 3D 路径写完后自动用 `--ssifcheck` 的全量逻辑复核一遍（base 视图逐包 188 字节 + ATS 时间轴 + 交织块交替），
+  结论写进报告；需要 dependent 视图逐包对拍时手动跑 `--ssifcheck <ssif> <m2ts> <报告> <原SSIF>`；
 - 全程逐行日志（`[双路] 2D 路径完成 …` / `[双路] 3D 路径完成 …`）与自检结论写进报告。
 
 GUI 里也有同样能力：打开 BDMV 后状态栏显示 `盘类型：3D 盘（检测到 SSIF）`，
 工具栏出现 `3D 双路注入` 勾选框，勾选后「开始构建」即走双路注入。
 
-> 旧的两次 `--apply2` 手工流程仍可用：3D 路径的作业文件把 `SRC_M2TS` 指向 `.ssif`、
-> `SRC_MPLS` 指向带 SubPath 的播放列表，2D 路径再跑一遍另一个 m2ts。
+> 旧的两次 `--apply2` 手工流程不再推荐：SSIF 不是单时间轴流，`--apply2` 直接处理 `.ssif` 会破坏 3D 交织结构。
+> 需要单独处理 3D 路径时请用 `--ssifrebuild`（先注入 m2ts，再用新 m2ts + 原 SSIF 重新交织）。
 
-实测结论：SSIF 与 m2ts 完全同构（4 字节 ATS + 188 字节 TS，192 字节一条），插入字幕包不会破坏基础/从属视图配对。
+实测结论：对未注入的原盘，"新 base m2ts（= 原 m2ts）+ 原 SSIF"重新交织的输出与原 SSIF **逐字节相同**
+（28,529,915,904 字节，SHA256 一致），说明"两路源流按 6144 字节块交替"的提取 / 装块逻辑可以完整复现原盘结构。
 
 ### 4. TrueHD + AC-3 伴轨（AUDPAIR）
 
@@ -373,7 +382,7 @@ type|playitem|time|pid|duration
 | 音轨注入 | AC-3 / E-AC-3 / DTS / DTS-HD MA（`.dtshd` 容器自动剥头） / TrueHD（`.thd` `.truehd` `.mlp`） / TrueHD + AC-3 伴轨（`AUDPAIR`，同一 PID 双子流） |
 | 字幕注入 | SUP（PGS） |
 | 字幕转换 | 通过 `C:\BDTool\sub2sup`（需 `PYTHONPATH=src`） |
-| 3D | SSIF（MVC）可注入；`--inject3d` 一键同时处理 m2ts + SSIF（同一组新 PID） |
+| 3D | SSIF（MVC）可注入：2D 路径注入 m2ts，3D 路径用"新 m2ts + 原 dependent 视图"重新交织 SSIF（同一组新 PID；base 视图与 m2ts 逐包一致、dep 视图原样保留） |
 
 语言代码必须是 3 位 ISO 639-2（如 `zho`/`jpn`/`eng`），否则写入时回落为 `und`。
 
@@ -382,8 +391,14 @@ type|playitem|time|pid|duration
 ## 五、已知限制
 
 ```
-· 3D 盘的 MVC 交织器不重建：可以往 SSIF 插入字幕/音轨，但不能改视频
-· 3D 的 MPLS 扩展数据（SSIF 相关）只原样保留，不重算；与旧的手工两次 --apply2 流程一致
+· 3D 盘的 MVC 交织器不重建：可以往 SSIF 注入字幕/音轨，但不能改视频
+· 3D 路径的 SSIF 重新交织依赖"原盘是两路源流按 6144 字节块交替"的结构：块边界由"视图相关 PID 的切换点 +
+  32 条记录（6144 字节）对齐"推断；若原盘交织单位不是 6144 字节、或出现"整块只有系统包"的极端结构，
+  报告会给出告警（块长非 32 倍数 / 交替被打断），此时建议只注入 2D 路径
+· 注入后 base 块预算按包数比例缩放（相对原盘块边界最多平移约 0.1%，块上限 / 交替 / 6144 对齐都保持）；
+  未注入时重新交织与原盘 SSIF 逐字节相同
+· 注入后新 SSIF 的最后一个 extent 允许是部分交织单位（base m2ts 包数不一定是 32 的倍数），不影响解复用
+· 3D 的 MPLS 扩展数据（SSIF 相关）只原样保留，不重算
 · 章节标记（--marks-set）只重写 PlayListMark 段，不检查 / 重建菜单（IG）或 MovieObject 里对章节序号的引用
 · 肉酱盘多入口：每个入口播放列表需要各自切分一次（--mplsall 只处理"纯引用已注入 clip"的列表）
 · DTS-HD MA 注入已验证无损，但只支持带核心帧的 MA 流
@@ -423,7 +438,9 @@ src/Engine/
   IsoRunner.cs      ISO 封装（调 ImgBurn）
   CompareReport.cs  成品对比
   DiscDiagnosis.cs  盘结构诊断
-  DualPathBuilder.cs 3D 双路注入（m2ts + SSIF 同组 PID，一键更新 MPLS/CLPI）
+  DualPathBuilder.cs 3D 双路注入（2D 注入 m2ts + 3D 重新交织 SSIF，一键更新 MPLS/CLPI）
+  SsifRebuilder.cs  SSIF 重新交织（PID 角色 PMT 解析 + 视频切点定块 + 按原 6144 字节块表重装块；dep 原样保留）
+  SsifCheck.cs      SSIF 结构校验（base 视图逐包 + ATS 时间轴 + 交织块 + dependent 视图对拍）
   PlaylistTimeline.cs 肉酱盘时间轴映射
   PlaylistInjection.cs 肉酱盘字幕拆分
   LanguageDetect.cs 语言识别

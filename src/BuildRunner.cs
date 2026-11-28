@@ -19,7 +19,7 @@ public static class BuildRunner
         public List<BDTool.Engine.TrackSpec> Tracks = new();
         public int PiIndex;
 
-        /// <summary>3D 双路注入：m2ts 与 SSIF 用同一组新 PID 同时注入（仅 3D 盘可用）。</summary>
+        /// <summary>3D 双路注入：2D 路径注入 m2ts，3D 路径用"新 m2ts + 原 dependent 视图"重新交织 SSIF（仅 3D 盘可用）。</summary>
         public bool Dual3D;
 
         public Action<string>? Log;
@@ -93,7 +93,7 @@ public static class BuildRunner
             }
             catch { }
 
-            // 1.5 3D 双路注入：m2ts 与 SSIF 用同一组新 PID 同时注入（跳过 --apply2 的单路管线）
+            // 1.5 3D 双路注入：2D 注入 m2ts、3D 重新交织 SSIF（跳过 --apply2 的单路管线）
             if (o.Dual3D)
             {
                 L("== 3D 双路注入模式 ==");

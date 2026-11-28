@@ -13,7 +13,7 @@ public partial class App : Application
     /// <summary>已实现的命令名（用于区分“未知命令”和“参数不足”，与 --help 列表一致）。</summary>
     private static readonly HashSet<string> KnownCommands = new(StringComparer.Ordinal)
     {
-        "--dump", "--diag", "--verify", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--mkac3", "--mkac3silent", "--sup", "--sup-shift", "--pidscan", "--refs",
+        "--dump", "--diag", "--verify", "--ssifcheck", "--ssifrebuild", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--mkac3", "--mkac3silent", "--sup", "--sup-shift", "--pidscan", "--refs",
         "--apply2", "--iso", "--guibuild", "--plan", "--split", "--injectclips", "--finish", "--mplsall",
         "--inject3d", "--selftest", "--marks", "--marks-set",
         "--check-update", "--update", "--apply-update",
@@ -105,6 +105,8 @@ public partial class App : Application
             L.T("help.cmdVerify"),
             L.T("help.cmdCompare"),
             L.T("help.cmdEpScan"),
+            L.T("help.cmdSsifCheck"),
+            L.T("help.cmdSsifRebuild"),
             L.T("help.cmdDtsInfo"),
             L.T("help.cmdThdInfo"),
             L.T("help.cmdMkAc3"),
@@ -627,6 +629,11 @@ public partial class App : Application
         }
 
         // EP_map 扫描对拍： BDTool.exe --epscan <m2ts> <clpi> <报告>
+        // 对拍口径（P9.3 精度复检）：
+        //   · 包号（SPN）：逐条按 SPN 配对，统计完全一致的条数——这是"重建 EP_map 是否精确"的硬判据；
+        //   · PTS：EP_map 的 PTS 按规范只有 512 tick 精度（coarse 14 位 + fine 11 位，低 9 位被截断），
+        //     所以"精确相等"本来就只有少数条目，正确判据是差值落在 [0,511] tick；
+        //   · 条目数：EP_map 只登记作者选择的入口点，不保证覆盖全部 IDR，条目数差异单独报告。
         if (e.Args.Length >= 4 && e.Args[0] == "--epscan")
         {
             var sb = new StringBuilder();
@@ -634,62 +641,91 @@ public partial class App : Application
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
                 var idrs = EpScan.Scan(e.Args[1], 0x1011);
-                sb.AppendLine($"扫描完成，用时 {sw.Elapsed.TotalSeconds:F1}s");
-                sb.AppendLine($"找到 IDR 帧: {idrs.Count}");
+                double scanSec = sw.Elapsed.TotalSeconds;
+                var clpi = EpScan.ReadClpiEntries(e.Args[2]);
+
+                sb.AppendLine("== EP_map 扫描对拍 ==");
+                sb.AppendLine($"m2ts : {e.Args[1]}");
+                sb.AppendLine($"clpi : {e.Args[2]}");
+                sb.AppendLine($"扫描 : IDR {idrs.Count:N0} 条，耗时 {scanSec:F1}s");
                 if (idrs.Count > 0)
                 {
-                    sb.AppendLine($"首个 IDR: PTS={idrs[0].Pts} ({idrs[0].Pts / 90000.0:F3}s) SPN={idrs[0].Spn}");
-                    sb.AppendLine($"末个 IDR: PTS={idrs[^1].Pts} ({idrs[^1].Pts / 90000.0:F3}s) SPN={idrs[^1].Spn}");
+                    sb.AppendLine($"首条 : PTS={idrs[0].Pts}（{idrs[0].Pts / 90000.0:F3}s）SPN={idrs[0].Spn}");
+                    sb.AppendLine($"末条 : PTS={idrs[^1].Pts}（{idrs[^1].Pts / 90000.0:F3}s）SPN={idrs[^1].Spn}");
+                }
+                sb.AppendLine($"CLPI : EP_map 细条目 {clpi.Count:N0} 条");
+
+                // ---- 按 SPN 配对 ----
+                var bySpn = new Dictionary<long, long>(idrs.Count);
+                foreach (var x in idrs) bySpn[x.Spn] = x.Pts;
+                var epSpnSet = new HashSet<long>(clpi.Count);
+                foreach (var (_, sp) in clpi) epSpnSet.Add(sp);
+
+                int spnSame = 0, spnLost = 0;
+                var deltaList = new List<long>(clpi.Count);
+                int exactPts = 0, inWindow = 0, belowZero = 0;
+                var lostSample = new List<string>();
+                foreach (var (p, sp) in clpi)
+                {
+                    if (!bySpn.TryGetValue(sp, out var ourPts)) { spnLost++; if (lostSample.Count < 5) lostSample.Add($"PTS={p} SPN={sp}"); continue; }
+                    spnSame++;
+                    long d = ourPts - p;
+                    deltaList.Add(d);
+                    if (d == 0) exactPts++;
+                    if (d < 0) belowZero++;
+                    if (d >= 0 && d <= 511) inWindow++;
+                }
+                var extras = idrs.Where(x => !epSpnSet.Contains(x.Spn)).ToList();
+
+                sb.AppendLine($"包号 : 一致 {spnSame:N0} / {clpi.Count:N0}" + (spnSame == clpi.Count ? " ✓（逐包扫描与 EP_map 的 SPN 完全一致）" : $"（不一致 {spnLost:N0} 条）"));
+                if (lostSample.Count > 0) sb.AppendLine("       找不到同 SPN 的条目：" + string.Join("；", lostSample));
+                if (deltaList.Count > 0)
+                {
+                    sb.AppendLine($"PTS  : 差值 [0,511] tick 的 {inWindow:N0} / {deltaList.Count:N0}"
+                                + (inWindow == deltaList.Count ? " ✓（EP_map 固有 512 tick 截断，不是偏差）" : "（有超出量化窗口的条目，需检查）"));
+                    sb.AppendLine($"       精确相等 {exactPts:N0} 条；差<0 的 {belowZero:N0} 条；差值 min={deltaList.Min()} max={deltaList.Max()}");
+                }
+                sb.AppendLine($"条目 : 扫描 {idrs.Count:N0} 条 vs EP_map {clpi.Count:N0} 条（差 {idrs.Count - clpi.Count:+#,0;-#,0;0}）"
+                            + (extras.Count > 0 ? $"——扫描到但 EP_map 未登记的 IDR {extras.Count:N0} 条" : ""));
+                if (extras.Count > 0)
+                {
+                    sb.AppendLine("       说明：EP_map 是作者选择的入口点集合，允许少于 IDR 总数；重建时按原 EP_map 的条目集合重算 SPN。");
+                    sb.AppendLine("       未登记 IDR 前 10 条：" + string.Join("、", extras.Take(10).Select(x => $"{x.Pts}({x.Pts / 90000.0:F3}s)/SPN={x.Spn}")));
                 }
 
-                var clpiPts = EpScan.ReadClpiEntries(e.Args[2]).Select(x => x.Pts).ToList();
-                var clpiEntries = EpScan.ReadClpiEntries(e.Args[2]);
-                sb.AppendLine($"CLPI 里的 EP_map 细条目: {clpiPts.Count}");
-
-                var spnMap = idrs.ToDictionary(x => x.Pts >> 9, x => x.Spn);
-                int spnHit = 0;
-                foreach (var (p, sp) in clpiEntries)
-                    if (spnMap.TryGetValue(p >> 9, out var want) && want == sp) spnHit++;
-                sb.AppendLine($"包号与扫描结果一致: {spnHit} / {clpiEntries.Count}");
+                // ---- 抽样 10 条：(我们的 PTS, SPN) vs (CLPI 的 PTS, SPN) ----
+                if (clpi.Count > 0)
                 {
-                    var idxBySpn = new Dictionary<long, int>();
-                    for (int i = 0; i < idrs.Count; i++) idxBySpn[idrs[i].Spn] = i;
-                    var dist = new Dictionary<int, int>();
-                    for (int i = 0; i < clpiEntries.Count; i++)
+                    sb.AppendLine("");
+                    sb.AppendLine("抽样对照（按 EP_map 条目抽样；同 SPN 的扫描条目作为对照）：");
+                    sb.AppendLine("  #    我们的 PTS      我们的 SPN      CLPI PTS        CLPI SPN   PTS 差");
+                    var picked = new List<int>();
+                    foreach (var idx in new[] { 0, 1, 2, clpi.Count / 8, clpi.Count / 4, 3 * clpi.Count / 8,
+                                                clpi.Count / 2, 5 * clpi.Count / 8, 3 * clpi.Count / 4, clpi.Count - 1 })
+                        if (idx >= 0 && idx < clpi.Count && !picked.Contains(idx)) picked.Add(idx);
+                    foreach (var idx in picked)
                     {
-                        if (idxBySpn.TryGetValue(clpiEntries[i].Spn, out var j))
-                        {
-                            int d = j - i;
-                            dist[d] = dist.TryGetValue(d, out var n) ? n + 1 : 1;
-                        }
-                        else
-                        {
-                            dist[int.MinValue] = dist.TryGetValue(int.MinValue, out var n2) ? n2 + 1 : 1;
-                        }
+                        var (p, sp) = clpi[idx];
+                        string ourPts = bySpn.TryGetValue(sp, out var v) ? v.ToString() : "（缺）";
+                        string d = bySpn.TryGetValue(sp, out var v2) ? (v2 - p).ToString() : "-";
+                        sb.AppendLine($"  {idx,-5} {ourPts,-16} {sp,-15} {p,-15} {sp,-9} {d}");
                     }
-                    sb.AppendLine("包号索引偏差分布(偏差:条数): " + string.Join(", ", dist.OrderBy(x => x.Key).Take(8).Select(x => $"{x.Key}:{x.Value}")));
-                }
-                if (clpiPts.Count > 0)
-                {
-                    sb.AppendLine($"首条 PTS={clpiPts[0]}  末条 PTS={clpiPts[^1]}");
                 }
 
-                // 对拍：CLPI 的每个 PTS 是否都能在 IDR 列表里精确找到
-                var set = idrs.Select(x => x.Pts).ToHashSet();
-                int hit = clpiPts.Count(p => set.Contains(p));
-                sb.AppendLine($"精确命中: {hit} / {clpiPts.Count}");
+                // ---- 结论 ----
+                sb.AppendLine("");
+                bool spnAll = spnSame == clpi.Count && clpi.Count > 0;
+                bool ptsQuant = deltaList.Count > 0 && inWindow == deltaList.Count;
+                sb.AppendLine(spnAll && ptsQuant
+                    ? "结论：EP_map 可精确重建（SPN 全部一致；PTS 差异仅为规范规定的 512 tick 量化精度）。"
+                    : "结论：存在需要检查的条目（见上），若为重建后的 CLPI，请确认对拍的是同一份 m2ts。");
+
                 try
                 {
                     File.WriteAllLines(e.Args[3] + ".idr.txt", idrs.Select(x => x.Pts.ToString()));
-                    File.WriteAllLines(e.Args[3] + ".clpi.txt", clpiPts.Select(x => x.ToString()));
+                    File.WriteAllLines(e.Args[3] + ".clpi.txt", clpi.Select(x => x.Pts.ToString()));
                 }
                 catch { }
-                if (clpiPts.Count > 0)
-                {
-                    var missing = clpiPts.Where(p => !set.Contains(p)).Take(5).ToList();
-                    if (missing.Count > 0)
-                        sb.AppendLine("未命中的前几个 PTS: " + string.Join(", ", missing.Select(p => $"{p}({p / 90000.0:F3}s)")));
-                }
             }
             catch (Exception ex)
             {
@@ -1194,6 +1230,91 @@ public partial class App : Application
             Shutdown(0);
             return;
         }
+        // SSIF 3D 叠层结构校验： BDTool.exe --ssifcheck <ssif> <同名 base m2ts> <报告> [原SSIF]
+        // base 路径（主视频 / 主音轨 / 字幕）逐包对拍 188 字节 TS 包与 ATS；再检查 base/dependent 交织块交替与上限。
+        // 可选第 4 个参数：给原盘 SSIF，则额外把 dependent 视图逐包（含 ATS）对拍一遍（验收重新交织的关键判据）。
+        if (e.Args.Length >= 4 && e.Args[0] == "--ssifcheck")
+        {
+            int exit = 0;
+            string text;
+            try
+            {
+                var r = SsifCheck.Run(e.Args[1], e.Args[2], 0x1011, 0x1012,
+                                      e.Args.Length >= 5 ? e.Args[4] : null);
+                text = r.Report;
+                if (!r.Ok) exit = 2;
+            }
+            catch (Exception ex)
+            {
+                text = "ERROR: " + ex;
+                exit = 2;
+            }
+            WriteReport(e.Args[3], text.EndsWith('\n') ? text : text + Environment.NewLine);
+            try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+            Console.Write(text);
+            Shutdown(exit);
+            return;
+        }
+
+        // SSIF 重新交织： BDTool.exe --ssifrebuild <新base m2ts> <原SSIF> <输出SSIF> <报告> [参考SSIF]
+        // 用"新 base m2ts + 原 SSIF 的 dependent 视图"按原块结构重新生成 SSIF（--inject3d 的 3D 路径就是它）。
+        // 第 5 个参数给参考 SSIF 时额外做逐字节比对（未注入的原盘重新交织应与原 SSIF 完全相同，用于回归验收）。
+        if (e.Args.Length >= 5 && e.Args[0] == "--ssifrebuild")
+        {
+            var sbS = new StringBuilder();
+            int exit = 0;
+            try
+            {
+                sbS.AppendLine("== SSIF 重新交织 ==");
+                sbS.AppendLine($"新 base m2ts : {e.Args[1]}");
+                sbS.AppendLine($"原 SSIF      : {e.Args[2]}");
+                sbS.AppendLine($"输出 SSIF    : {e.Args[3]}");
+                sbS.AppendLine();
+                var swR = System.Diagnostics.Stopwatch.StartNew();
+                var res = SsifRebuilder.Rebuild(e.Args[1], e.Args[2], e.Args[3],
+                                                s => { sbS.AppendLine(s); RunLog.Append(s); });
+                swR.Stop();
+                sbS.AppendLine();
+                sbS.AppendLine($"- 原 SSIF 记录数：{res.SourcePackets:N0}");
+                sbS.AppendLine($"- 输出记录数    ：{res.Packets:N0} = base {res.BasePackets:N0} + dep {res.DepPackets:N0}");
+                sbS.AppendLine($"- 交织块        ：base {res.BaseBlocks:N0} / dep {res.DepBlocks:N0}");
+                sbS.AppendLine($"- 块最大包数    ：base {res.BaseBlockMaxPackets:N0}（原盘 {res.OrigBaseBlockMaxPackets:N0}）"
+                              + $" / dep {res.DepBlockMaxPackets:N0}（原盘 {res.OrigDepBlockMaxPackets:N0}）");
+                if (res.Warnings.Count > 0)
+                {
+                    sbS.AppendLine("- 告警：");
+                    foreach (var w in res.Warnings) sbS.AppendLine("  ⚠ " + w);
+                }
+
+                // 可选：与参考 SSIF 逐字节比对（原盘回归：必须完全相同）
+                if (e.Args.Length >= 6)
+                {
+                    sbS.AppendLine();
+                    sbS.AppendLine("== 与参考 SSIF 逐字节比对 ==");
+                    var (same, hashA, hashB, firstDiff) = SsifCheck.CompareFiles(e.Args[3], e.Args[5]);
+                    sbS.AppendLine($"输出 SHA256 : {hashA}");
+                    sbS.AppendLine($"参考 SHA256 : {hashB}");
+                    sbS.AppendLine(same
+                        ? "- 比对结果   ：✓ 逐字节相同（重新交织可完整复现原 SSIF）"
+                        : $"- 比对结果   ：✗ 不同（首个差异 offset {firstDiff:N0}）");
+                    if (!same) exit = 3;
+                }
+                sbS.AppendLine();
+                sbS.AppendLine(exit == 0 ? "== 总结：重新交织完成 ==" : "== 总结：重新交织完成，但与参考 SSIF 不一致 ==");
+            }
+            catch (Exception ex)
+            {
+                sbS.AppendLine("ERROR: " + ex);
+                exit = 2;
+            }
+            var textS = sbS.ToString();
+            try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+            Console.Write(textS);
+            WriteReport(e.Args[4], textS);
+            Shutdown(exit);
+            return;
+        }
+
         // 盘完整性检查： BDTool.exe --verify <BDMV> <报告>
         if (e.Args.Length >= 3 && e.Args[0] == "--verify")
         {

@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 
 namespace BDTool.Engine;
 
@@ -145,7 +145,11 @@ public static class ClpiRebuild
                 int finePts = (int)((p - ((long)coarsePts << 19)) >> 9);
                 if (finePts < 0 || finePts > 0x7FF) finePts = 0;
 
-                if (cur == null || spn - cur.Base > 0x1FFFF)
+                // 分组条件：SPN 相对 17 位 fine 字段溢出 → 换 group；
+                // 另外 coarse 表里的 PTS 只有 14 位（bit32..20），一个 group 内 PTS 跨度必须 < 2^20 tick，
+                // 否则 11 位 PTS_EP_fine 会回绕、重建出的 PTS 会被截断（低码率 / 长 GOP 素材会踩到）。
+                if (cur == null || spn - cur.Base > 0x1FFFF
+                    || p >= ((long)cur.CoarsePts << 19) + (1L << 20))
                 {
                     cur = new Group
                     {

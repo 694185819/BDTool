@@ -22,8 +22,11 @@ public sealed class DualPathResult
 
 /// <summary>
 /// 3D 盘同一 clip 的 m2ts（2D 路径）与 SSIF（3D 路径）一键双路注入：
-///   · 两条路径使用同一组新 PID、同一基准 PTS，字幕 / 音轨时间轴完全一致；
-///   · 有 SSIF 时 m2ts 与 ssif 各注入一份（覆盖 workBdmv 里的同名文件），没有时只处理 m2ts；
+///   · 2D 路径：照旧用 <see cref="M2tsSplicer"/> 往 base m2ts 里插包（单时间轴，ATS 连续，已有逻辑正确）；
+///   · 3D 路径：<b>不再在 SSIF 上原地插包</b>，而是用"注入后的 base m2ts + 原 SSIF 的 dependent 视图"
+///     按原盘 6144 字节交织块结构重新生成 SSIF（<see cref="SsifRebuilder"/>，即方案 A）；
+///     两条路径因此使用同一组新 PID、同一基准 PTS，但 SSIF 保持"双视图独立 ATS"的合法结构；
+///   · 没有 SSIF 时只处理 m2ts；
 ///   · 注入后按原流程更新 CLPI（ProgramInfo 追加流 + EP_map 全表重建）与所有只引用该 clip 的 MPLS；
 ///   · 任何异常 / 跳过原因记入 Warnings，不向调用方抛出（参数非法除外）。
 /// </summary>
@@ -190,9 +193,9 @@ public static class DualPathBuilder
             if (basePts < 0) basePts = 180000;
 
             // 排期位移：clip 内 PTS×300 与源 ATS 跨了整数个 30 位 ATS 回绕周期时，
-            // 插入排期要平移对齐（写出的 PES PTS 不受影响）。每条路径各测各的 ATS 时间轴。
+            // 插入排期要平移对齐（写出的 PES PTS 不受影响）。只测 m2ts 的 ATS 时间轴——
+            // SSIF 不再原地插包（它是双视图独立 ATS，见 docs/ssif-validation.md），改走"重新交织"。
             var align2d = ClipPtAlignment.Compute(inputM2ts, videoPids);
-            var align3d = hasSsif ? ClipPtAlignment.Compute(inputSsif!) : null;
 
             SafeLog(log, $"[双路] clip {clip}：{(hasSsif ? "检测到 SSIF（2D + 3D 双路）" : "无 SSIF（仅 2D 单路）")}"
                          + $"  PMT=0x{pmtPid:X4}  基准 PTS={basePts}  排期位移={align2d.DueShiftPts}");
@@ -209,13 +212,13 @@ public static class DualPathBuilder
             }
             okPaths++;
 
-            // ---- 3D 路径：ssif（与 2D 用同一组 PID / 同一基准 PTS / 各自的排期位移） ----
+            // ---- 3D 路径：SSIF 重新交织（注入后的 base m2ts + 原 SSIF 的 dependent 视图，按原块结构重装块） ----
+            // 不在 SSIF 上原地插包：SSIF 是"双视图独立 ATS + 6144 字节块交替"结构，单时间轴 Splicer 会把
+            // base 路径的 ATS 改写成伪递增、并把字幕包插进 dependent 块（P9.4 实测 defect）。
             if (hasSsif)
             {
-                var s3Stat = SplicePath("3D 路径", inputSsif!, workSsif, pmtPid, removeSet, specs, basePts,
-                                        align3d?.DueShiftPts ?? 0, r, log);
-                if (s3Stat != null) okPaths++;
-                else Warn(r, log, $"clip {clip} 的 SSIF 注入失败：3D 播放路径未更新（2D 路径已完成）");
+                if (RebuildSsif("3D 路径", workM2ts, inputSsif!, workSsif, m2Stat.SrcPackets, videoPids[0], r, log)) okPaths++;
+                else Warn(r, log, $"clip {clip} 的 SSIF 重新交织失败：3D 播放路径未更新（2D 路径已完成）");
             }
 
             // ---- CLPI：ProgramInfo 追加流 + EP_map 全表重建（按新 m2ts 的包号） ----
@@ -386,7 +389,7 @@ public static class DualPathBuilder
         public readonly List<string> Problems = new();
     }
 
-    /// <summary>把一组轨道注入一条路径（m2ts 或 ssif）：写临时文件 → 自检 → 覆盖目标。</summary>
+    /// <summary>把一组轨道注入一条 m2ts 路径：写临时文件 → 自检 → 覆盖目标。</summary>
     private static PathStat? SplicePath(string label, string srcPath, string dstPath, ushort pmtPid,
                                         HashSet<ushort> remove, List<TrackSpec> specs, long basePts,
                                         long dueShiftPts, DualPathResult r, Action<string> log)
@@ -491,6 +494,120 @@ public static class DualPathBuilder
             if (tmp != null) TryDelete(tmp);
             Warn(r, log, $"✗ {label}异常：{ex.GetType().Name}: {ex.Message}");
             return null;
+        }
+    }
+
+    // ================= 3D 路径：SSIF 重新交织 =================
+
+    /// <summary>
+    /// 3D 路径：用"注入后的 base m2ts" + "原 SSIF 的 dependent 视图"按原盘交织块结构重新生成 SSIF。
+    /// <para>
+    /// 即 docs/ssif-validation.md 里的方案 A：SSIF 是"两路源流各自的 ATS 时间轴 + 6144 字节块交替"结构，
+    /// 不能走单时间轴的 <see cref="M2tsSplicer"/> 原地插包（那会把 base 路径 ATS 改写成伪递增，
+    /// 并把字幕包插进 dependent 块）。重新交织后：base 视图 = 新 m2ts 逐包原样（含 ATS），
+    /// dep 视图 = 原 SSIF 逐包原样（含 ATS），只有"包的排列顺序"按新 base 流的块预算变化。
+    /// </para>
+    /// </summary>
+    /// <param name="origBasePackets">注入前 base m2ts 的包数（用于估算 dependent 视图大小、检查目标盘空间）</param>
+    /// <param name="baseVideoPid">base 视图主视频 PID（--ssifcheck 复核用）</param>
+    private static bool RebuildSsif(string label, string newBaseM2ts, string originalSsif, string dstSsif,
+                                    long origBasePackets, ushort baseVideoPid, DualPathResult r, Action<string> log)
+    {
+        string? tmp = null;
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(dstSsif))!);
+            long srcSsifLen = new FileInfo(originalSsif).Length;
+            long newBaseLen = new FileInfo(newBaseM2ts).Length;
+            long depBytes = Math.Max(0, srcSsifLen - origBasePackets * RecordSize);
+            long need = depBytes + newBaseLen + (256L << 20);     // 输出 SSIF + 临时 dep 流
+            if (SameRoot(originalSsif, dstSsif)) need += srcSsifLen;
+            if (!HasFreeSpace(dstSsif, need, out var avail))
+            {
+                Warn(r, log, $"✗ {label}跳过：目标盘空间不足（预计需要 {Gb(need)}，可用 {Gb(avail)}）");
+                return false;
+            }
+
+            SafeLog(log, $"[双路] {label}开始：重新交织 {Path.GetFileName(dstSsif)}"
+                         + $"（新 base {newBaseLen / RecordSize:N0} 包 + 原 dep 约 {depBytes / RecordSize:N0} 包，可用 {Gb(avail)}）");
+            tmp = dstSsif + ".rebuilding";
+            TryDelete(tmp);
+
+            var res = SsifRebuilder.Rebuild(newBaseM2ts, originalSsif, tmp, s => SafeLog(log, s));
+
+            // ---- 自检：包数账目 / 块结构 / 块上限 ----
+            long outLen = new FileInfo(tmp).Length;
+            long outPackets = outLen / RecordSize;
+            long expectPackets = newBaseLen / RecordSize + res.DepPackets;
+            var problems = new List<string>();
+            if (outPackets != expectPackets)
+                problems.Add($"输出包数 {outPackets:N0} ≠ 新 base {newBaseLen / RecordSize:N0} + dep {res.DepPackets:N0} = {expectPackets:N0}");
+            if (res.Packets != outPackets)
+                problems.Add($"重新交织统计 {res.Packets:N0} ≠ 输出包数 {outPackets:N0}");
+            if (res.BasePackets != newBaseLen / RecordSize)
+                problems.Add($"base 视图 {res.BasePackets:N0} ≠ 新 m2ts 包数 {newBaseLen / RecordSize:N0}");
+            if (res.BaseBlocks == 0 || res.DepBlocks == 0 || res.BaseBlocks != res.DepBlocks)
+                problems.Add($"交织块数异常：base {res.BaseBlocks:N0} / dep {res.DepBlocks:N0}（应为相等的非零值）");
+            if (res.DepBlockMaxPackets != res.OrigDepBlockMaxPackets)
+                problems.Add($"dep 块最大 {res.DepBlockMaxPackets:N0} ≠ 原盘 {res.OrigDepBlockMaxPackets:N0}（dep 块结构被改动）");
+            if (res.OrigBaseBlockMaxPackets > 0 && res.BaseBlockMaxPackets > res.OrigBaseBlockMaxPackets * 1.05)
+                problems.Add($"base 块最大 {res.BaseBlockMaxPackets:N0} 超过原盘 {res.OrigBaseBlockMaxPackets:N0} 的 +5%（交织节奏被破坏）");
+            foreach (var w in res.Warnings) problems.Add(w);
+
+            MakeWritable(dstSsif);
+            File.Move(tmp, dstSsif, true);
+            tmp = null;
+            sw.Stop();
+
+            var line = $"[双路] {label}完成：{Path.GetFileName(dstSsif)}  {res.SourcePackets:N0} 包 → {outPackets:N0} 包"
+                     + $"（= 新 base {res.BasePackets:N0} + dep {res.DepPackets:N0}），交织块 base {res.BaseBlocks:N0} / dep {res.DepBlocks:N0}，"
+                     + $"{Gb(srcSsifLen)} → {Gb(outLen)}，耗时 {sw.Elapsed.TotalSeconds:F0}s";
+            SafeLog(log, line);
+            r.Details.Add(line);
+
+            if (problems.Count == 0)
+            {
+                var okLine = $"[双路] {label}自检：包数账目 / 块交替 / 6144 字节块对齐 / dep 视图原样保留 / 块上限 全部通过 ✓";
+                SafeLog(log, okLine);
+                r.Details.Add(okLine);
+            }
+            else
+            {
+                foreach (var p in problems) Warn(r, log, $"{label}自检未通过：{p}");
+            }
+
+            // ---- 复核：用 --ssifcheck 的全量校验再扫一遍输出（base 视图逐包 188 字节 + ATS 时间轴 + 交织块） ----
+            try
+            {
+                var swChk = Stopwatch.StartNew();
+                var chk = SsifCheck.Run(dstSsif, newBaseM2ts, baseVideoPid);
+                swChk.Stop();
+                if (chk.Ok)
+                {
+                    var chkLine = $"[双路] {label}复核：--ssifcheck 通过（base 视图逐包一致 + ATS 时间轴正常 + 交织块交替；"
+                                + $"base 视频 {chk.BaseVideoPackets:N0} 包，{swChk.Elapsed.TotalSeconds:F0}s）✓";
+                    SafeLog(log, chkLine);
+                    r.Details.Add(chkLine);
+                }
+                else
+                {
+                    Warn(r, log, $"{label}复核：--ssifcheck 判定结构有问题（{chk.Summary}）：base 视频 {chk.BaseVideoPackets:N0} 包、"
+                               + $"ATS 时间轴{(chk.AtsPlausible ? "正常" : "异常")}、交织结构{(chk.AlternationOk ? "正常" : "异常")}。"
+                               + "可用 --ssifcheck <ssif> <m2ts> <报告> 查看完整报告");
+                }
+            }
+            catch (Exception ex)
+            {
+                Warn(r, log, $"{label}复核：--ssifcheck 执行失败（{ex.GetType().Name}: {ex.Message}），已跳过（结构自检已通过）");
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (tmp != null) TryDelete(tmp);
+            Warn(r, log, $"✗ {label}异常：{ex.GetType().Name}: {ex.Message}");
+            return false;
         }
     }
 

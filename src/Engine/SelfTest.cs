@@ -26,6 +26,8 @@ namespace BDTool.Engine;
 ///      sha256 digest、更新 zip 载荷校验、旧文件保留规则 / --apply-update 参数解析（纯逻辑，不联网）
 ///   L. 静音 AC-3 合成（SilentAc3）—— 帧数 / 帧长按码率、CRC1/CRC2 按 A/52 多项式自洽、
 ///      时长向上取整（纯合成数据，不依赖 ffmpeg）
+///   M. SSIF 重新交织（SsifRebuilder）—— 两路独立 ATS + 6144 字节块交替的结构分析、dep 视图提取、
+///      原盘回归逐字节复现、注入后 base 视图 = 新 m2ts / dep 视图 = 原 SSIF / 块结构保持、--ssifcheck 的 dep 比对
 ///
 /// 输出约定：每项一行 "✓ 名称" 或 "✗ 名称 — 原因"；素材缺失的检查记 "⚠ 跳过 名称 — 原因"；
 /// 末尾汇总 "通过 X / 失败 Y"。临时文件全部放在 %TEMP%\bdtool_selftest\ 下，结束时删除。
@@ -74,6 +76,7 @@ public static class SelfTest
             var dragon = ResolveBdmv(DragonNestBdmvExact, "龙之谷", "Dragon Nest");
 
             RunEpScan(c, tempDir);
+            RunEpMapRebuild(c, tempDir);
             RunMpls(c, tempDir, kiki);
             RunClpi(c, tempDir, kiki);
             RunGuard(c, tempDir);
@@ -85,6 +88,7 @@ public static class SelfTest
             RunPgsRules(c, tempDir);
             RunUpdate(c, tempDir);
             RunSilentAc3(c, tempDir);
+            RunSsifRebuild(c, tempDir);
         }
         catch (Exception ex)
         {
@@ -247,6 +251,196 @@ public static class SelfTest
             Must(entries[0].Pts == ptsHevc, $"PTS 期望 {ptsHevc}，实际 {entries[0].Pts}");
             Must(entries[0].Spn == 0, $"SPN 期望 0（PES 头所在包），实际 {entries[0].Spn}");
         });
+    }
+
+    // ================================================================ M. EP_map 重建精度
+
+    /// <summary>
+    /// 用合成 CLPI + 合成 m2ts 回归 EP_map 重建的三条硬结论（P9.3 精度复检）：
+    ///   · 条目数必须与 CLPI 一致——EP_map 是作者选择的入口点集合，不是 IDR 全集；
+    ///   · 重建后的 SPN 必须等于逐包扫描的 SPN——原盘 EP_map 的包号偏差会被纠正，插入/删除包后自动跟随；
+    ///   · PTS 必须是 floor(原 PTS / 512) × 512——EP_map 规范只有 512 tick（5.69ms）精度，
+    ///     "精确 PTS 命中率"天然很低，不是缺陷。
+    /// </summary>
+    private static void RunEpMapRebuild(Checklist c, string tempDir)
+    {
+        c.Line("");
+        c.Line("【M】EP_map 重建精度（条目集合取原盘 / SPN 取逐包扫描 / PTS 按 512 tick 量化）");
+
+        // 合成 5 个 IDR：每个 AU 一个 TS 包 → 扫描 SPN 恰好是 0..4；PTS 用 23.976fps 的 3754 步进（不是 512 的倍数）
+        var pts = new long[5];
+        for (int k = 0; k < 5; k++) pts[k] = 1048560 + k * 3754L;
+        var packets = new List<(ushort, bool, byte[])>();
+        for (int k = 0; k < 5; k++)
+        {
+            var es = Concat(H264Aud(), H264Sps(), H264Idr());
+            packets.Add((VideoPid, true, Concat(PesHeader(pts[k], es.Length), es)));
+        }
+        var m2ts = Path.Combine(tempDir, "M_ep.m2ts");
+        File.WriteAllBytes(m2ts, BuildM2ts(packets));
+        var scan = EpScan.Scan(m2ts, VideoPid);
+        Must(scan.Count == 5, $"合成流应扫出 5 个 IDR，实际 {scan.Count}");
+
+        c.Item("M1 EP_map 条目数小于 IDR 数：重建条目数与原 CLPI 一致（不按 IDR 全集扩表），SPN 按 PTS 对齐扫描值", () =>
+        {
+            var clpiOld = Path.Combine(tempDir, "M_old4.clpi");
+            WriteSyntheticClpi(clpiOld, Enumerable.Range(0, 4)
+                .Select(k => (Pts: Floor512(pts[k]), Spn: (long)(k + 7)))   // 原盘条目的包号故意偏 +7
+                .ToList());
+            var clpiNew = Path.Combine(tempDir, "M_new4.clpi");
+            var msg = ClpiRebuild.Rebuild(clpiOld, clpiNew, new Dictionary<ushort, List<EpScan.Entry>> { [VideoPid] = scan }, 5);
+
+            var re = EpScan.ReadClpiEntries(clpiNew);
+            Must(re.Count == 4, $"重建后条目数 {re.Count}，期望 4（= 原 CLPI 条目数，而不是 IDR 数 5）");
+            for (int i = 0; i < 4; i++)
+            {
+                Must(re[i].Pts == Floor512(pts[i]),
+                     $"条目 {i} PTS={re[i].Pts}，期望 {Floor512(pts[i])}（floor 到 512 tick）");
+                Must(re[i].Spn == i,
+                     $"条目 {i} SPN={re[i].Spn}，期望 {i}（按 PTS 匹配扫描值，原 CLPI 的 +7 偏差应被纠正）");
+            }
+            Must(msg.Contains("缺失 0"), $"重建消息异常：{msg}");
+            AssertRebuiltClpiLayout(clpiNew, expectedFine: 4, expectedPackets: 5);
+        });
+
+        c.Item("M2 条目数相同但 SPN 全部偏 +7：重建后 SPN 全部等于扫描值，PTS 仍为 512 tick 量化", () =>
+        {
+            var clpiOld = Path.Combine(tempDir, "M_old5.clpi");
+            WriteSyntheticClpi(clpiOld, Enumerable.Range(0, 5)
+                .Select(k => (Pts: Floor512(pts[k]), Spn: (long)(k + 7)))
+                .ToList());
+            var clpiNew = Path.Combine(tempDir, "M_new5.clpi");
+            ClpiRebuild.Rebuild(clpiOld, clpiNew, new Dictionary<ushort, List<EpScan.Entry>> { [VideoPid] = scan }, 5);
+
+            var re = EpScan.ReadClpiEntries(clpiNew);
+            Must(re.Count == 5, $"重建后条目数 {re.Count}，期望 5");
+            for (int i = 0; i < 5; i++)
+            {
+                Must(re[i].Spn == i, $"条目 {i} SPN={re[i].Spn}，期望 {i}（扫描值）");
+                Must(re[i].Pts == Floor512(pts[i]), $"条目 {i} PTS={re[i].Pts}，期望 {Floor512(pts[i])}");
+            }
+            AssertRebuiltClpiLayout(clpiNew, expectedFine: 5, expectedPackets: 5);
+        });
+    }
+
+    /// <summary>floor 到 EP_map 的 512 tick 量化步长。</summary>
+    private static long Floor512(long pts) => pts & ~511L;
+
+    private static uint Be32At(byte[] b, int o) => ((uint)b[o] << 24) | ((uint)b[o + 1] << 16) | ((uint)b[o + 2] << 8) | b[o + 3];
+
+    private static int BitsAt(byte[] b, long bitPos, int n)
+    {
+        int v = 0;
+        for (int i = 0; i < n; i++)
+        {
+            long p = bitPos + i;
+            v = (v << 1) | ((b[p >> 3] >> (7 - (int)(p & 7))) & 1);
+        }
+        return v;
+    }
+
+    /// <summary>校验重建后的 CLPI 结构自洽：魔数、CPI 长度、条目数、fine_start == 4+8*numCoarse、num_source_packets。</summary>
+    private static void AssertRebuiltClpiLayout(string clpiPath, int expectedFine, long expectedPackets)
+    {
+        var b = File.ReadAllBytes(clpiPath);
+        Must(b.Length >= 60, $"重建 CLPI 只有 {b.Length} 字节");
+        Must(b.AsSpan(0, 8).SequenceEqual("HDMV0200"u8), "重建后 CLPI 魔数被破坏");
+        int cpi = (int)Be32At(b, 16);
+        Must(cpi > 0 && cpi + 8 <= b.Length, $"重建后 CPI 地址非法：{cpi}");
+        int cpiLen = (int)Be32At(b, cpi);
+        Must(cpi + 4 + cpiLen == b.Length, $"CPI 长度字段 {cpiLen} 与文件长度 {b.Length} 不自洽");
+        Must(b[cpi + 7] == 1, $"number_of_stream_PID_entries={b[cpi + 7]}，期望 1");
+        long entry = (cpi + 8) * 8L;
+        int numCoarse = BitsAt(b, entry + 30, 16);
+        int numFine = BitsAt(b, entry + 46, 18);
+        Must(numFine == expectedFine, $"number_of_fine_entries={numFine}，期望 {expectedFine}");
+        uint rel = Be32At(b, cpi + 8 + 8);
+        int streamBase = cpi + 6 + (int)rel;
+        uint fineStart = Be32At(b, streamBase);
+        Must(fineStart == 4 + 8 * numCoarse,
+             $"fine_start={fineStart} ≠ 4 + 8×numCoarse({numCoarse}) = {4 + 8 * numCoarse}");
+        Must(Be32At(b, 56) == (uint)expectedPackets,
+             $"num_source_packets={Be32At(b, 56)}，期望 {expectedPackets}");
+    }
+
+    /// <summary>合成一份只含 EP_map 的最小 CLPI（给 ClpiRebuild 当输入用；字段布局与零售盘实测一致）。</summary>
+    private static void WriteSyntheticClpi(string path, IReadOnlyList<(long Pts, long Spn)> entries)
+    {
+        int n = entries.Count;
+        var stream = new SelfTestBitWriter();
+        stream.Write(4 + 8 * n, 32);                       // fine_start_address：4 + 8×numCoarse
+        for (int i = 0; i < n; i++)                        // coarse 表：一条 fine 一条 coarse（ref 递增）
+        {
+            stream.Write(i, 18);                           // ref_to_EP_fine_id
+            stream.Write(CoarsePts(entries[i].Pts), 14);   // PTS_EP_coarse
+            stream.Write(0, 32);                           // SPN_EP_coarse
+        }
+        for (int i = 0; i < n; i++)                        // fine 表
+        {
+            stream.Write(0, 1);                            // is_angle_change_point
+            stream.Write(1, 3);                            // I_end_position_offset
+            stream.Write(FinePts(entries[i].Pts), 11);     // PTS_EP_fine
+            stream.Write((int)(entries[i].Spn & 0x1FFFF), 17);   // SPN_EP_fine
+        }
+        var streamBlock = stream.ToArray();
+
+        var cpi = new List<byte>();
+        cpi.AddRange(new byte[4]);                         // length 占位
+        cpi.Add(0x00); cpi.Add(0x01);                      // EP_map 的 reserved_for_word_align（零售盘实测 0x0001）
+        cpi.Add(0x00);                                     // CPI_type
+        cpi.Add(0x01);                                     // number_of_stream_PID_entries = 1
+        var entryWriter = new SelfTestBitWriter();
+        entryWriter.Write(VideoPid, 16);
+        entryWriter.Write(0, 10);
+        entryWriter.Write(1, 4);                           // EP_stream_type = 1
+        entryWriter.Write(n, 16);                          // number_of_coarse_entries
+        entryWriter.Write(n, 18);                          // number_of_fine_entries
+        entryWriter.Write(14, 32);                         // EP_map_for_one_stream_PID_start_address
+        cpi.AddRange(entryWriter.ToArray());
+        cpi.AddRange(streamBlock);
+        int cpiLen = cpi.Count - 4;
+        cpi[0] = (byte)(cpiLen >> 24); cpi[1] = (byte)(cpiLen >> 16); cpi[2] = (byte)(cpiLen >> 8); cpi[3] = (byte)cpiLen;
+
+        const int cpiPos = 64;
+        var b = new byte[cpiPos + cpi.Count];
+        b[0] = (byte)'H'; b[1] = (byte)'D'; b[2] = (byte)'M'; b[3] = (byte)'V';
+        b[4] = (byte)'0'; b[5] = (byte)'2'; b[6] = (byte)'0'; b[7] = (byte)'0';
+        WriteBe32(b, 12, 60);                              // ProgramInfo 地址（本测试不解析，给个合法偏移）
+        WriteBe32(b, 16, (uint)cpiPos);                    // CPI 地址
+        WriteBe32(b, 20, (uint)(cpiPos + cpi.Count));      // PlayListMark 地址
+        WriteBe32(b, 24, 0);                               // Extension 地址
+        WriteBe32(b, 56, (uint)n);                         // num_source_packets 占位
+        cpi.CopyTo(b, cpiPos);
+        File.WriteAllBytes(path, b);
+    }
+
+    private static void WriteBe32(byte[] b, int o, uint v)
+    {
+        b[o] = (byte)(v >> 24); b[o + 1] = (byte)(v >> 16); b[o + 2] = (byte)(v >> 8); b[o + 3] = (byte)v;
+    }
+
+    /// <summary>PTS_EP_coarse：PTS 的 bit32..20（规范里其最低位（PTS bit19）由 fine 补齐，因此写 0）。</summary>
+    private static int CoarsePts(long pts) => (int)((pts >> 19) & 0x3FFE);
+
+    /// <summary>PTS_EP_fine：PTS 的 bit19..9（11 位），重建时 ×512。</summary>
+    private static int FinePts(long pts) => (int)((pts >> 9) & 0x7FF);
+
+    private sealed class SelfTestBitWriter
+    {
+        private readonly List<byte> _buf = new();
+        private int _bit;
+
+        public void Write(int value, int n)
+        {
+            for (int i = n - 1; i >= 0; i--)
+            {
+                if (_bit % 8 == 0) _buf.Add(0);
+                if (((value >> i) & 1) != 0) _buf[^1] |= (byte)(1 << (7 - _bit % 8));
+                _bit++;
+            }
+        }
+
+        public byte[] ToArray() => _buf.ToArray();
     }
 
     // ================================================================ B. MPLS STN
@@ -2478,6 +2672,297 @@ public static class SelfTest
             Must(r33.Frames == 2, $"33 ms → {r33.Frames} 帧 ≠ 2");
             Must(Math.Abs(r33.DurationSeconds - 0.064) < 1e-9, $"33 ms 实际时长 {r33.DurationSeconds:F3}s ≠ 0.064s");
         });
+    }
+
+    // ================================================================ M. SSIF 重新交织
+
+    /// <summary>合成 SSIF 素材：base m2ts（PAT/PMT + 视频/音频/字幕/系统包）、dependent 流、交织后的 SSIF、注入后的新 base m2ts。</summary>
+    private sealed class SsifSamples
+    {
+        public byte[] BaseM2ts = Array.Empty<byte>();
+        public byte[] Dep = Array.Empty<byte>();
+        public byte[] Ssif = Array.Empty<byte>();
+        public byte[] NewBaseM2ts = Array.Empty<byte>();
+        public List<(bool Dep, long Len)> Blocks = new();
+        public long NewBasePackets;
+        public long DepPackets;
+    }
+
+    /// <summary>
+    /// M. SSIF 重新交织（--inject3d 的 3D 路径 / --ssifrebuild）：
+    /// 合成一份"两路独立 ATS + 6144 字节块交替"的 SSIF（base 视图 = 2D m2ts，dependent 视图 = 0x1012 流），验证
+    ///   M1 结构分析：块表（base/dep 块数、块长都是 32 条记录整数倍）、两视图包数、dep 提取逐字节 = 原 dependent 流；
+    ///   M2 原盘回归：用同一个 base m2ts 重新交织 → 输出与原 SSIF <b>逐字节相同</b>（这是提取 / 装块逻辑正确的最强证明）；
+    ///   M3 注入后：base 视图逐字节 = 注入后的新 m2ts（ATS 原样、不被 +1 钳位）、dep 视图逐字节 = 原 SSIF、
+    ///      块结构 / 6144 字节对齐 / 块上限保持，新增字幕包只进 base 块；
+    ///   M4 --ssifcheck 的 dependent 比对：新 SSIF 与原 SSIF 逐包（含 ATS）一致、base 视图与 m2ts 一致 → 结论合法；
+    ///   M5 非 3D 文件（把 m2ts 当 SSIF）必须报错，不能静默产出。
+    /// 全部为纯合成数据（约 2,700 条记录），不依赖真实盘 / 不落大文件。
+    /// </summary>
+    private static void RunSsifRebuild(Checklist c, string tempDir)
+    {
+        c.Line("");
+        c.Line("【M】SSIF 重新交织（两路独立 ATS + 6144 字节块交替；注入字幕只进 base 块）");
+
+        var samples = BuildSsifSamples();
+        string basePath = Path.Combine(tempDir, "M_base.m2ts");
+        string depPath = Path.Combine(tempDir, "M_dep.bin");
+        string ssifPath = Path.Combine(tempDir, "M_orig.ssif");
+        string newBasePath = Path.Combine(tempDir, "M_newbase.m2ts");
+        File.WriteAllBytes(basePath, samples.BaseM2ts);
+        File.WriteAllBytes(depPath, samples.Dep);
+        File.WriteAllBytes(ssifPath, samples.Ssif);
+        File.WriteAllBytes(newBasePath, samples.NewBaseM2ts);
+
+        c.Item("M1 SSIF 结构分析：块表 / 两视图包数 / dep 提取逐字节", () =>
+        {
+            string outDep = Path.Combine(tempDir, "M_dep_analyzed.bin");
+            var layout = SsifRebuilder.Analyze(ssifPath, outDep);
+            Must(layout.BaseBlocks == 4 && layout.DepBlocks == 4,
+                $"块数 base {layout.BaseBlocks} / dep {layout.DepBlocks} ≠ 4 / 4");
+            Must(layout.AlternationOk, "base / dep 块没有严格交替");
+            Must(layout.Mod32Violations == 0, $"{layout.Mod32Violations} 个块长度不是 6144 字节（32 条记录）的整数倍");
+            Must(layout.BasePackets == samples.BaseM2ts.Length / RecordSize,
+                $"base 视图包数 {layout.BasePackets} ≠ m2ts 包数 {samples.BaseM2ts.Length / RecordSize}");
+            Must(layout.DepPackets == samples.DepPackets, $"dep 视图包数 {layout.DepPackets} ≠ 原 dependent 流 {samples.DepPackets}");
+            Must(layout.TotalPackets == samples.Ssif.Length / RecordSize,
+                $"总包数 {layout.TotalPackets} ≠ SSIF 记录数 {samples.Ssif.Length / RecordSize}");
+            Must(BytesEqual(File.ReadAllBytes(outDep), samples.Dep),
+                "提取出的 dependent 视图与原 dependent 流不是逐字节相同");
+            Must(layout.Warnings.Count == 0, "结构分析出现告警：" + string.Join("；", layout.Warnings));
+        });
+
+        c.Item("M2 原盘回归：原 base m2ts + 原 SSIF 重新交织 → 与原 SSIF 逐字节相同", () =>
+        {
+            string outSsif = Path.Combine(tempDir, "M_rebuilt.ssif");
+            var res = SsifRebuilder.Rebuild(basePath, ssifPath, outSsif);
+            Must(res.Packets == samples.Ssif.Length / RecordSize,
+                $"输出包数 {res.Packets} ≠ 原 SSIF {samples.Ssif.Length / RecordSize}");
+            Must(res.BaseBlocks == 4 && res.DepBlocks == 4, $"块数 base {res.BaseBlocks} / dep {res.DepBlocks} ≠ 4 / 4");
+            Must(res.Warnings.Count == 0, "重新交织出现告警：" + string.Join("；", res.Warnings));
+            Must(BytesEqual(File.ReadAllBytes(outSsif), samples.Ssif),
+                "重新交织结果与原 SSIF 不是逐字节相同（提取 / 装块逻辑有问题）");
+        });
+
+        c.Item("M3 注入后重新交织：base 视图 = 新 m2ts、dep 视图 = 原 SSIF、块结构保持", () =>
+        {
+            string outSsif = Path.Combine(tempDir, "M_injected.ssif");
+            var res = SsifRebuilder.Rebuild(newBasePath, ssifPath, outSsif);
+            long newBaseCount = samples.NewBaseM2ts.Length / RecordSize;
+            Must(res.BasePackets == newBaseCount, $"base 视图 {res.BasePackets:N0} ≠ 新 m2ts 包数 {newBaseCount:N0}");
+            Must(res.DepPackets == samples.DepPackets, $"dep 视图 {res.DepPackets:N0} ≠ 原 dep {samples.DepPackets:N0}");
+            Must(res.Packets == newBaseCount + samples.DepPackets, $"总包数 {res.Packets:N0} ≠ base+dep {newBaseCount + samples.DepPackets:N0}");
+            Must(res.BaseBlocks == 4 && res.DepBlocks == 4, $"块数 base {res.BaseBlocks} / dep {res.DepBlocks} ≠ 4 / 4");
+            Must(res.DepBlockMaxPackets == res.OrigDepBlockMaxPackets,
+                $"dep 块最大 {res.DepBlockMaxPackets} ≠ 原盘 {res.OrigDepBlockMaxPackets}（dep 块结构被改动）");
+            Must(res.BaseBlockMaxPackets <= res.OrigBaseBlockMaxPackets + 64,
+                $"base 块最大 {res.BaseBlockMaxPackets} 比原盘 {res.OrigBaseBlockMaxPackets} 增长过多");
+            Must(res.Warnings.Count == 0, "注入后重新交织出现告警：" + string.Join("；", res.Warnings));
+
+            // 逐块核对：base 块 = 新 m2ts 的连续切片（含 ATS），dep 块 = 原 SSIF 的 dep 包原样
+            var layout = SsifRebuilder.Analyze(outSsif, null);
+            Must(layout.Blocks.Count == samples.Blocks.Count, $"输出块数 {layout.Blocks.Count} ≠ {samples.Blocks.Count}");
+            var outBytes = File.ReadAllBytes(outSsif);
+            var newBaseBytes = samples.NewBaseM2ts;
+            long so = 0, bo = 0, depPos = 0;
+            var origDep = samples.Dep;
+            for (int i = 0; i < layout.Blocks.Count; i++)
+            {
+                var blk = layout.Blocks[i];
+                long bytes = blk.Len * RecordSize;
+                if (blk.Dep)
+                {
+                    Must(so + bytes <= outBytes.Length, $"第 {i + 1} 块越界");
+                    Must(BytesEqual(Slice(outBytes, (int)so, (int)(so + bytes)), Slice(origDep, (int)depPos, (int)(depPos + bytes))),
+                        $"第 {i + 1} 个 dep 块与原 dependent 流不一致");
+                    depPos += bytes;
+                }
+                else
+                {
+                    Must(bo + bytes <= newBaseBytes.Length, $"第 {i + 1} 个 base 块超出新 m2ts 长度");
+                    Must(BytesEqual(Slice(outBytes, (int)so, (int)(so + bytes)), Slice(newBaseBytes, (int)bo, (int)(bo + bytes))),
+                        $"第 {i + 1} 个 base 块与新 m2ts 不一致（base 视图被改写）");
+                    bo += bytes;
+                }
+                so += bytes;
+            }
+            Must(bo == newBaseBytes.Length, $"base 视图只覆盖了新 m2ts 的 {bo} / {newBaseBytes.Length} 字节");
+            Must(depPos == origDep.Length, $"dep 视图只覆盖了原 dep 的 {depPos} / {origDep.Length} 字节");
+
+            // ATS 不被 +1 钳位：base 视图每条记录的 ATS 与新 m2ts 完全相同（上面的字节比对已覆盖），再独立断言
+            // "没有间隔 = 1 tick 的伪递增"：0x1011 的 ATS 间隔必须保持源流的 300 tick 量级。
+            long prevAts = -1;
+            int tiny = 0, sampled = 0;
+            for (int o = 0; o + RecordSize <= outBytes.Length; o += RecordSize)
+            {
+                int pid = ((outBytes[o + 5] & 0x1F) << 8) | outBytes[o + 6];
+                if (pid != VideoPid) continue;
+                long ats = ((long)(outBytes[o] & 0x3F) << 24) | ((long)outBytes[o + 1] << 16) | ((long)outBytes[o + 2] << 8) | outBytes[o + 3];
+                if (prevAts >= 0)
+                {
+                    long d = (ats - prevAts) & 0x3FFFFFFFL;
+                    sampled++;
+                    if (d <= 16) tiny++;
+                }
+                prevAts = ats;
+            }
+            Must(sampled > 0, "输出里没有 base 视频包");
+            Must(tiny == 0, $"{tiny}/{sampled} 个 base 视频包的 ATS 间隔 ≤ 16 tick（出现伪递增）");
+        });
+
+        c.Item("M4 --ssifcheck（带原 SSIF）：base 视图一致 + dependent 视图逐包一致 → 合法", () =>
+        {
+            string outSsif = Path.Combine(tempDir, "M_injected.ssif");
+            var r = SsifCheck.Run(outSsif, newBasePath, VideoPid, 0x1012, ssifPath);
+            Must(r.Ok, "ssifcheck 判定不合法：" + Flatten(r.Report.Split('\n').LastOrDefault(l => l.Contains("判定")) ?? ""));
+            Must(r.DepChecked && r.DepSame, "dependent 视图与原 SSIF 不一致");
+            Must(r.DepBlocksSame, "dependent 块结构与原 SSIF 不一致");
+            Must(r.BaseVideoPackets == CountPid(samples.NewBaseM2ts, VideoPid),
+                $"base 视频包对拍数 {r.BaseVideoPackets} ≠ 新 m2ts 的 0x{VideoPid:X4} 包数 {CountPid(samples.NewBaseM2ts, VideoPid)}");
+        });
+
+        c.Item("M5 非 3D 文件（把 m2ts 当 SSIF）必须报错，不能静默产出", () =>
+        {
+            string outSsif = Path.Combine(tempDir, "M_bad.ssif");
+            bool threw = false;
+            try { SsifRebuilder.Rebuild(newBasePath, basePath, outSsif); }
+            catch (InvalidDataException) { threw = true; }
+            Must(threw, "把 2D m2ts 当 SSIF 传入时没有报 InvalidDataException");
+            Must(!File.Exists(outSsif), "失败后仍留下了输出文件");
+        });
+    }
+
+    /// <summary>合成本次 SSIF 用例的全部素材（base m2ts / dependent 流 / 交织 SSIF / 注入后的新 base m2ts）。</summary>
+    private static SsifSamples BuildSsifSamples()
+    {
+        const int BaseTotal = 2176;      // 4 个 base 块 640+576+512+448
+        const int DepTotal = 480;        // 4 个 dep 块 128+96+160+96
+        var samples = new SsifSamples
+        {
+            Blocks = new List<(bool, long)>
+            {
+                (true, 128), (false, 640), (true, 96), (false, 576),
+                (true, 160), (false, 512), (true, 96), (false, 448),
+            },
+            DepPackets = DepTotal,
+        };
+
+        // base 视图：PAT + PMT（视频 0x1011 / 音频 0x1100 / 字幕后 0x1200）+ 周期性的 PCR / 音频 / 字幕包
+        var basePkts = new List<(ushort Pid, bool Pusi, byte[] Payload)>
+        {
+            (0x0000, true, SynthPat(0x0100)),
+            (0x0100, true, SynthPmtSection(0x1001, new[]
+            {
+                (VideoPid, (byte)0x1B), ((ushort)0x1100, (byte)0x86), ((ushort)0x1200, (byte)0x90),
+            })),
+        };
+        for (int i = 0; basePkts.Count < BaseTotal; i++)
+        {
+            if (i % 120 == 0) basePkts.Add((0x1001, false, Repeat(0x55, 176)));       // PCR 包（视图无关）
+            else if (i % 25 == 0) basePkts.Add((0x1100, true, Repeat(0xAA, TsPayloadMax)));
+            else if (i % 60 == 0) basePkts.Add((0x1200, true, Repeat(0xBB, TsPayloadMax)));
+            else basePkts.Add((VideoPid, true, Repeat((byte)(i & 0x7F), TsPayloadMax)));
+        }
+
+        // dependent 视图：PAT + dependent PMT（只有 1 条 stream_type=0x20 的 0x1012）+ 视频 / PCR / 空包
+        var depPkts = new List<(ushort Pid, bool Pusi, byte[] Payload)>
+        {
+            (0x0000, true, SynthPat(0x0100)),
+            (0x0100, true, SynthPmtSection(0x1001, new[] { ((ushort)0x1012, (byte)0x20) })),
+        };
+        for (int i = 0; depPkts.Count < DepTotal; i++)
+        {
+            if (i % 40 == 0) depPkts.Add((0x1001, false, Repeat(0x66, 176)));
+            else if (i % 97 == 0) depPkts.Add((0x1FFF, false, Repeat(0xFF, TsPayloadMax)));
+            else depPkts.Add((0x1012, true, Repeat((byte)(0x80 | (i & 0x3F)), TsPayloadMax)));
+        }
+        Must(basePkts.Count == BaseTotal && depPkts.Count == DepTotal, "合成素材包数不对");
+
+        // 两路各自独立 ATS 时间轴（步长不同、起点不同），最后交织成 SSIF
+        var baseRecs = EncodeRecords(basePkts, 289_141_800, 300);
+        var depRecs = EncodeRecords(depPkts, 289_141_800, 450);
+        samples.BaseM2ts = baseRecs;
+        samples.Dep = depRecs;
+        var ssif = new byte[(BaseTotal + DepTotal) * RecordSize];
+        long so = 0, bo = 0, dp = 0;
+        foreach (var (isDep, len) in samples.Blocks)
+        {
+            var src = isDep ? depRecs : baseRecs;
+            long offset = isDep ? dp : bo;
+            Buffer.BlockCopy(src, (int)offset, ssif, (int)so, (int)(len * RecordSize));
+            so += len * RecordSize;
+            if (isDep) dp += len * RecordSize; else bo += len * RecordSize;
+        }
+        Must(so == ssif.Length, "交织长度不对");
+        samples.Ssif = ssif;
+
+        // 注入后的新 base m2ts：PMT 增加新字幕 PID 0x1206（模拟 M2tsSplicer 改写 PMT），
+        // 并在 3 个位置插入 0x1206 包（模拟字幕注入）；ATS 重新按 base 时间轴编码。
+        var newPmt = SynthPmtSection(0x1001, new[]
+        {
+            (VideoPid, (byte)0x1B), ((ushort)0x1100, (byte)0x86), ((ushort)0x1200, (byte)0x90), ((ushort)0x1206, (byte)0x90),
+        });
+        var newBasePkts = new List<(ushort Pid, bool Pusi, byte[] Payload)>();
+        var injectAt = new HashSet<int> { 200, 900, 1600 };
+        for (int i = 0; i < basePkts.Count; i++)
+        {
+            var p = basePkts[i];
+            newBasePkts.Add(p.Pid == 0x0100 ? (p.Pid, p.Pusi, newPmt) : p);
+            if (injectAt.Contains(i))
+                for (int k = 0; k < 8; k++)
+                    newBasePkts.Add((0x1206, true, Repeat((byte)(0x30 + k), TsPayloadMax)));
+        }
+        samples.NewBasePackets = newBasePkts.Count;
+        samples.NewBaseM2ts = EncodeRecords(newBasePkts, 289_141_800, 300);
+        return samples;
+    }
+
+    /// <summary>合成 PAT 段（pointer_field 0x00 + program 1 → PMT PID；CRC 占 0，解析不校验）。</summary>
+    private static byte[] SynthPat(ushort pmtPid)
+    {
+        var pat = new List<byte>
+        {
+            0x00, 0x00, 0xB0, 0x0D, 0x00, 0x01, 0xC1, 0x00, 0x00, 0x00, 0x01,
+            (byte)(0xE0 | ((pmtPid >> 8) & 0x1F)), (byte)(pmtPid & 0xFF),
+        };
+        pat.AddRange(new byte[4]);                     // CRC 占位
+        return pat.ToArray();
+    }
+
+    /// <summary>把 (PID, PUSI, 负载) 序列编码成 192 字节记录：ATS 从 startAts 起每条记录 + step（模拟一条独立 ATS 时间轴）。</summary>
+    private static byte[] EncodeRecords(IReadOnlyList<(ushort Pid, bool Pusi, byte[] Payload)> packets,
+                                        long startAts, long step)
+    {
+        var bytes = new byte[packets.Count * RecordSize];
+        long ats = startAts & 0x3FFFFFFFL;
+        for (int i = 0; i < packets.Count; i++)
+        {
+            var (pid, pusi, payload) = packets[i];
+            if (payload.Length > TsPayloadMax)
+                throw new InvalidDataException($"合成 TS 负载 {payload.Length} 字节，超过 184");
+            int o = i * RecordSize;
+            ats = (ats + step) & 0x3FFFFFFFL;
+            bytes[o] = (byte)(ats >> 24);
+            bytes[o + 1] = (byte)(ats >> 16);
+            bytes[o + 2] = (byte)(ats >> 8);
+            bytes[o + 3] = (byte)ats;
+            bytes[o + 4] = 0x47;
+            bytes[o + 5] = (byte)((pusi ? 0x40 : 0x00) | ((pid >> 8) & 0x1F));
+            bytes[o + 6] = (byte)(pid & 0xFF);
+            bytes[o + 7] = (byte)(0x10 | (i & 0x0F));   // afc=1（仅负载），CC 递增
+            for (int k = 0; k < TsPayloadMax; k++)
+                bytes[o + 8 + k] = k < payload.Length ? payload[k] : (byte)0xFF;
+        }
+        return bytes;
+    }
+
+    /// <summary>统计 192 字节记录流里某个 PID 的包数（自检断言用）。</summary>
+    private static long CountPid(byte[] records, ushort pid)
+    {
+        long n = 0;
+        for (int o = 0; o + RecordSize <= records.Length; o += RecordSize)
+            if ((((records[o + 5] & 0x1F) << 8) | records[o + 6]) == pid) n++;
+        return n;
     }
 
     // ---- AC-3 CRC 验算小工具（自检里独立实现一份，不复用 SilentAc3 的私有实现） ----

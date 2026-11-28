@@ -33,12 +33,14 @@ discs (SSIF/MVC), plus version checks and online self-update.
 |---|---|
 | `--help` | Categorized command reference; exit code 0 |
 | `--version` | Program version, build time, runtime |
-| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / SUP timeline shift / PGS boundary rules / online-update pure logic / silent AC-3 synthesis (version compare, API+Atom parsing, failure classification, cache, zip+sha256; synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
+| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / SUP timeline shift / PGS boundary rules / online-update pure logic / silent AC-3 synthesis / SSIF re-interleave (version compare, API+Atom parsing, failure classification, cache, zip+sha256; synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
 | `--dump <job file>` | Scan the disc structure and list every playlist with its streams (job file: two lines — BDMV path, report path) |
 | `--diag <BDMV> <report>` | Disc-type diagnosis: single-segment / seamless-branching / 3D, with playlist details and clip-reuse statistics |
 | `--verify <BDMV> <report>` | Integrity check: actual packet count per clip vs. the count declared in CLPI; detects truncation or replacement |
 | `--compare <source BDMV> <output BDMV> <report>` | Compare a build against the source: file differences, added/removed streams, attribute changes |
-| `--epscan <m2ts> <clpi> <report>` | EP_map scan cross-check (H.264 / HEVC) |
+| `--epscan <m2ts> <clpi> <report>` | EP_map scan cross-check (H.264 / HEVC): per-entry SPN comparison, PTS judged against the 512-tick quantization window, entry-set differences (EP_map only lists entry points) and a 10-row sample table; see `docs/epmap-accuracy.md` |
+| `--ssifcheck <ssif> <base m2ts> <report> [original SSIF]` | SSIF 3D interleave structure check: packet-level base-path comparison (188 bytes) plus ATS-timeline verdict, and checks that base/dependent extents alternate and stay within block limits; when the original SSIF is given, the dependent view is additionally compared packet by packet (192 bytes, ATS included). See `docs/ssif-validation.md` and `docs/ssif-reinterleave.md` |
+| `--ssifrebuild <new base m2ts> <original SSIF> <output SSIF> <report> [reference SSIF]` | SSIF re-interleave: rebuild the 3D interleave from the injected base m2ts plus the original dependent view, reusing the original 6144-byte block layout (this is the `--inject3d` 3D path). With a reference SSIF it byte-compares the result (re-interleaving an unmodified disc reproduces the original SSIF exactly) |
 | `--dtsinfo <file> <report>` | DTS / DTS-HD parsing self-check (frame count, channels, sample rate, duration) |
 | `--thdinfo <file> <report>` | TrueHD / MLP parsing self-check (frames, sample rate, channels, duration) |
 | `--mkac3 <input THD> <output AC3> <bitrate kbps> <report>` | Create the AC-3 companion track for a TrueHD stream (ffmpeg decode + encode); the report lists source/output duration, frames, channels, bitrate and size. If only a compatibility placeholder is needed, use `--mkac3silent` — **no ffmpeg required** |
@@ -48,7 +50,7 @@ discs (SSIF/MVC), plus version checks and online self-update.
 | `--pidscan <m2ts> <report>` | PID packet-count statistics |
 | `--refs <BDMV> <report>` | Reference check: clip ↔ playlist ↔ movie object dependencies |
 | `--apply2 <job file>` | **Core**: single-segment injection (subtitle / audio / track removal + CLPI/MPLS rebuild) |
-| `--inject3d <job file> <report>` | **3D one-shot dual path**: inject the same set of new PIDs into both m2ts and SSIF, and update the 2D/3D playlists and CLPI |
+| `--inject3d <job file> <report>` | **3D one-shot dual path**: the 2D path injects into the m2ts as before; the 3D path no longer splices into the SSIF in place — it **re-interleaves** the SSIF from the injected base m2ts plus the original dependent view using the original 6144-byte block layout (base view matches the m2ts packet for packet, dependent view is preserved as-is), then updates the 2D/3D playlists and CLPI |
 | `--iso <job file>` | ISO packaging (UDF 2.50 + automatic CERTIFICATE padding) |
 | `--guibuild <job file>` | Batch build using the GUI workflow |
 
@@ -154,14 +156,28 @@ BDTool.exe --iso    iso.txt
 What the one-shot dual path does:
 
 - It decides from the file system whether the clip has a
-  `STREAM\SSIF\<clip>.ssif`: if yes, the track is injected into both m2ts and
-  ssif; if not, only into the m2ts.
+  `STREAM\SSIF\<clip>.ssif`: if yes, both the 2D and the 3D path run; if not,
+  only the m2ts is injected.
+- **2D path**: injects into the base m2ts with the splicer as before (single ATS
+  timeline).
+- **3D path**: no longer splices into the SSIF in place (an SSIF is "two views,
+  each with its own ATS timeline, alternating 6144-byte blocks"; in-place splicing
+  rewrites the base-view ATS into a fake +1 sequence and puts subtitle packets
+  into dependent blocks — see `docs/ssif-validation.md`). Instead it re-interleaves
+  the SSIF from **the injected base m2ts + the original dependent view**, reusing
+  the original block layout: base packets keep the new m2ts's bytes and ATS,
+  dependent packets keep the original SSIF's bytes and ATS, nothing is re-timed;
+  new subtitle packets can only land in base blocks (`docs/ssif-reinterleave.md`).
 - Both paths use **the same new PID and the same base PTS**, so subtitle and
-  audio timelines stay aligned.
-- The source disc's m2ts / ssif / mpls / clpi are only read; output is written
-  into `DST_BDMV`. After injection the CLPI EP_map is rebuilt, and the track is
-  appended to every playlist that references only this clip (one for the 3D
-  SubPath playlist and one for the 2D playlist).
+  audio timelines stay aligned. Output is written into `DST_BDMV`. After injection
+  the CLPI EP_map is rebuilt, and the track is appended to every playlist that
+  references only this clip (one for the 3D SubPath playlist and one for the 2D
+  playlist).
+- After writing the 3D path, the full `--ssifcheck` logic runs automatically on the
+  output (packet-level base view + ATS timeline + interleave block alternation) and
+  the conclusion goes into the report; run
+  `--ssifcheck <ssif> <m2ts> <report> <original SSIF>` manually when you also want
+  the dependent view compared packet by packet.
 - A line-by-line log (`[双路] 2D 路径完成 …` / `[双路] 3D 路径完成 …`) and the
   self-check conclusion are written into the report.
 
@@ -170,13 +186,16 @@ The GUI offers the same capability: after opening a BDMV, the status bar shows
 toolbar shows a `3D 双路注入` checkbox; with it checked, `开始构建` ("start
 build") performs the dual-path injection.
 
-> The older manual two-pass `--apply2` flow still works: for the 3D path point
-> `SRC_M2TS` at the `.ssif` and `SRC_MPLS` at the playlist carrying the SubPath,
-> then run `--apply2` a second time for the 2D m2ts.
+> The older manual two-pass `--apply2` flow is no longer recommended: an SSIF is
+> not a single-timeline stream, and applying `--apply2` directly to a `.ssif`
+> breaks the 3D interleave. To drive the 3D path explicitly, use
+> `--ssifrebuild` (inject the m2ts first, then re-interleave from the new m2ts
+> plus the original SSIF).
 
-Measured result: SSIF and m2ts are structurally identical (4-byte ATS + 188-byte
-TS packet, 192 bytes per record), so inserting subtitle packets does not break
-the base/dependent view pairing.
+Measured result: for an unmodified disc, re-interleaving from the original m2ts
+plus the original SSIF reproduces the original SSIF **byte for byte**
+(28,529,915,904 bytes, identical SHA256) — the extract / repack logic faithfully
+rebuilds the "two source streams interleaved in 6144-byte blocks" structure.
 
 ### 2.4 TrueHD + AC-3 companion track (AUDPAIR)
 
@@ -456,7 +475,7 @@ type|playitem|time|pid|duration
 | Audio injection | AC-3 / E-AC-3 / DTS / DTS-HD MA (the `.dtshd` container header is stripped automatically) / TrueHD (`.thd` `.truehd` `.mlp`) / TrueHD + AC-3 companion pair (`AUDPAIR`, two substreams on one PID) |
 | Subtitle injection | SUP (PGS) |
 | Subtitle conversion | via `sub2sup/` (requires `PYTHONPATH=src`) |
-| 3D | SSIF (MVC) can be injected; `--inject3d` handles m2ts + SSIF in one shot with the same new PID set |
+| 3D | SSIF (MVC) can be injected: the 2D path injects the m2ts, the 3D path re-interleaves the SSIF from the new m2ts plus the original dependent view (same new PID set; base view matches the m2ts packet for packet, dependent view preserved as-is) |
 
 Language codes must be 3-letter ISO 639-2 (`zho` / `jpn` / `eng`); anything else
 falls back to `und` when written.
@@ -467,9 +486,21 @@ falls back to `und` when written.
 
 ```
 · The MVC interleaver for 3D discs is not rebuilt: subtitle/audio tracks can be
-  inserted into SSIF, but the video cannot be changed
-· 3D MPLS extension data (SSIF-related) is preserved as-is, not recalculated —
-  same behaviour as the legacy manual two-pass --apply2 flow
+  injected into SSIF, but the video cannot be changed
+· SSIF re-interleaving relies on the disc structure "two source streams
+  interleaved in 6144-byte blocks": block boundaries are inferred from
+  view-specific PID switch points aligned to 32 records (6144 bytes). If a disc
+  uses a different interleave unit, or has an extreme structure where a whole
+  block carries only system packets, the report raises warnings (block length not
+  a multiple of 32 / alternation broken) — in that case inject the 2D path only
+· After injection the base block budgets are scaled proportionally to the packet
+  count (block boundaries shift by at most ~0.1% versus the original; block
+  limits / alternation / 6144-byte alignment are preserved). Re-interleaving an
+  unmodified disc is byte-identical to the original SSIF
+· The final extent of a re-interleaved SSIF may be a partial interleave unit (the
+  injected base m2ts packet count is not necessarily a multiple of 32); this does
+  not affect demuxing
+· 3D MPLS extension data (SSIF-related) is preserved as-is, not recalculated
 · Playlist marks (--marks-set) only rewrite the PlayListMark section; references to
   chapter numbers inside menus (IG) or MovieObject are not checked or rebuilt
 · Multi-entry seamless-branching discs: each entry playlist has to be split
@@ -521,7 +552,9 @@ src/Engine/
   IsoRunner.cs      ISO packaging (drives ImgBurn)
   CompareReport.cs  build-vs-source comparison
   DiscDiagnosis.cs  disc structure diagnosis
-  DualPathBuilder.cs 3D dual-path injection (m2ts + SSIF, same PID set, one-shot MPLS/CLPI update)
+  DualPathBuilder.cs 3D dual-path injection (2D inject into m2ts + 3D SSIF re-interleave, one-shot MPLS/CLPI update)
+SsifRebuilder.cs  SSIF re-interleave (PID roles from PMT + block boundaries at view-specific switches + repack using the original 6144-byte block table; dependent view preserved as-is)
+SsifCheck.cs      SSIF structure check (packet-level base view + ATS timeline + interleave blocks + dependent-view comparison)
   PlaylistTimeline.cs seamless-branching timeline mapping
   PlaylistInjection.cs seamless-branching subtitle splitting
   LanguageDetect.cs language detection
