@@ -13,7 +13,7 @@ public partial class App : Application
     /// <summary>已实现的命令名（用于区分“未知命令”和“参数不足”，与 --help 列表一致）。</summary>
     private static readonly HashSet<string> KnownCommands = new(StringComparer.Ordinal)
     {
-        "--dump", "--diag", "--verify", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--mkac3", "--sup", "--sup-shift", "--pidscan", "--refs",
+        "--dump", "--diag", "--verify", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--mkac3", "--mkac3silent", "--sup", "--sup-shift", "--pidscan", "--refs",
         "--apply2", "--iso", "--guibuild", "--plan", "--split", "--injectclips", "--finish", "--mplsall",
         "--inject3d", "--selftest", "--marks", "--marks-set",
         "--check-update", "--update", "--apply-update",
@@ -108,6 +108,7 @@ public partial class App : Application
             L.T("help.cmdDtsInfo"),
             L.T("help.cmdThdInfo"),
             L.T("help.cmdMkAc3"),
+            L.T("help.cmdMkAc3Silent"),
             L.T("help.cmdSup"),
             L.T("help.cmdSupShift"),
             L.T("help.cmdPidScan"),
@@ -482,6 +483,21 @@ public partial class App : Application
             var supPath = lines.Length > 0 ? lines[0] : "";
             var dst = lines.Length > 1 ? lines[1] : "sup.txt";
             var sup = SupFile.Load(supPath);
+            // 结构化 PGS 统计（容错解析：调色板 / ODS 分片 / 显示集）；只读，不改变 --sup 原有字段。
+            var pgs = PgsReader.Read(supPath);
+            int pgsOdsSets = pgs.DisplaySets.Count(s => s.HasOds);
+            int pgsPaletteOnly = pgs.DisplaySets.Count(s => s.IsPaletteUpdateOnly);
+            int pgsEpoch = pgs.DisplaySets.Count(s => s.IsEpochStart);
+            int pgsOdsFragments = pgs.DisplaySets.Sum(s => s.Segments.Count(x => x.Type == PgsReader.TypeOds));
+            int pgsMultiFragmentObjects = pgs.DisplaySets.Sum(s => s.Objects.Count(o => o.FragmentCount > 1));
+            int pgsLowAlphaEntries = pgs.DisplaySets
+                .Where(s => s.Palette != null)
+                .SelectMany(s => s.Palette!.Entries)
+                .Count(e => e.IsBlack && !e.IsTransparent);
+            var pgsWarnings = new StringBuilder();
+            foreach (var w in pgs.Warnings.Take(20)) pgsWarnings.Append($"PGSWARN: {w}\r\n");
+            if (pgs.Warnings.Count > 20) pgsWarnings.Append($"PGSWARN: …其余 {pgs.Warnings.Count - 20} 条警告未列出\r\n");
+
             var text =
                 $"FILE   : {sup.Path}\r\n" +
                 $"VALID  : {sup.Valid}\r\n" +
@@ -489,7 +505,10 @@ public partial class App : Application
                 $"FPS    : {sup.FrameRateText}\r\n" +
                 $"DUR    : {sup.DurationSeconds:F3} s\r\n" +
                 $"SEGS   : {sup.SegmentCount}\r\n" +
+                $"PGS    : 显示集 {pgs.DisplaySets.Count:N0} / 有 ODS {pgsOdsSets:N0} / 纯调色板更新 {pgsPaletteOnly:N0} / 警告 {pgs.Warnings.Count:N0}\r\n" +
+                $"PGS+   : EpochStart {pgsEpoch:N0} / ODS 分片 {pgsOdsFragments:N0} / 多片对象 {pgsMultiFragmentObjects:N0} / 低alpha黑化项 {pgsLowAlphaEntries:N0}\r\n" +
                 $"LANG   : {LanguageDetect.Detect(supPath)}\r\n" +
+                pgsWarnings +
                 string.Join("", sup.Warnings.Select(w => $"WARN   : {w}\r\n"));
             WriteReport(dst, text);
             Shutdown(0);
@@ -1243,6 +1262,58 @@ public partial class App : Application
             }
             try { Console.OutputEncoding = Encoding.UTF8; } catch { }
             WriteReport(e.Args[4], text.EndsWith('\n') ? text : text + Environment.NewLine);
+            Shutdown(exit);
+            return;
+        }
+
+        // 静音 AC-3 伴轨（不依赖 ffmpeg）： BDTool.exe --mkac3silent <输出AC3> <时长毫秒> <码率kbps> <声道数> <报告>
+        // 直接合成“合法的静音 AC-3 帧”并按 32 ms/帧重复：给 TrueHD 轨做兼容占位（AUDPAIR 的 Path2），
+        // 不需要解码 / 编码，因此不依赖 ffmpeg。报告给出帧数、帧长、时长、CRC 自检与 Ac3File 回读结果。
+        if (e.Args.Length >= 6 && e.Args[0] == "--mkac3silent")
+        {
+            int exit = 0;
+            string text;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                if (!long.TryParse(e.Args[2].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var durationMs))
+                    throw new InvalidDataException($"时长参数不是整数毫秒：{e.Args[2]}");
+                if (!int.TryParse(e.Args[3].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var kbps))
+                    throw new InvalidDataException($"码率参数不是整数 kbps：{e.Args[3]}");
+                if (!int.TryParse(e.Args[4].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var chn))
+                    throw new InvalidDataException($"声道数参数不是整数：{e.Args[4]}");
+
+                var r = SilentAc3.Create(e.Args[1], durationMs, kbps, chn);
+                sw.Stop();
+                long bytes = new FileInfo(e.Args[1]).Length;
+                int frmsizecod = SilentAc3.Frmsizecod48(kbps);
+                double durationErrorMs = r.Frames * (double)SilentAc3.FrameDurationMs - durationMs;
+                var sbS = new StringBuilder();
+                sbS.AppendLine("== 静音 AC-3 伴轨（不依赖 ffmpeg）==");
+                sbS.AppendLine($"输出    : {e.Args[1]}");
+                sbS.AppendLine($"目标    : {durationMs} ms / {kbps} kbps / {chn} ch / 48000 Hz");
+                sbS.AppendLine($"帧结构  : {r.FrameBytes} 字节/帧（frmsizecod={frmsizecod}，A/52 Table 5.18），1536 样本 = 32 ms");
+                sbS.AppendLine($"帧数    : {r.Frames:N0}（ceil({durationMs} / 32)；理论 {durationMs / 32.0:F3} 帧）");
+                sbS.AppendLine($"时长    : {SilentAc3.Hms(r.DurationSeconds)}（{r.Frames:N0} × 32 ms = {r.DurationSeconds:F3}s，"
+                               + $"误差 {durationErrorMs:F0} ms < 1 帧 32 ms）");
+                sbS.AppendLine($"文件    : {bytes / 1024.0 / 1024.0:F2} MB（{bytes:N0} 字节）");
+                sbS.AppendLine("CRC     : CRC1 / CRC2 已按 poly 0x8005（x^16+x^15+x^2+1）逐帧复算，帧整体余数 = 0 ✓");
+                sbS.AppendLine($"自检    : Ac3File 回读 {r.Frames:N0} 帧 / 48000 Hz / {r.Channels} ch / {r.BitrateKbps} kbps ✓");
+                sbS.AppendLine("用途    : 仅供兼容占位的静音伴轨（PCM 全零，不是从 TrueHD 转码的内容）");
+                sbS.AppendLine($"耗时    : {sw.Elapsed.TotalSeconds:F2}s");
+                sbS.AppendLine("== 成功 ==");
+                text = sbS.ToString();
+            }
+            catch (Exception ex)
+            {
+                sw.Stop();
+                text = "ERROR: " + ex.Message;
+                Console.WriteLine(text);
+                exit = 2;
+            }
+            try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+            if (exit == 0) Console.Write(text);
+            WriteReport(e.Args[5], text.EndsWith('\n') ? text : text + Environment.NewLine);
             Shutdown(exit);
             return;
         }

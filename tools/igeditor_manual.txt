@@ -1,0 +1,2107 @@
+--- page 1 ---
+IContents
+I
+© 2009-2010 DVDLogic Software
+Table of Contents
+Part I Introduction 3
+................................................................................................................................... 31 Overview 
+................................................................................................................................... 42 Features 
+Part II Using Interactive Menu Editor 6
+................................................................................................................................... 61 User Interface 
+................................................................................................................................... 92 ToolBars functions 
+.......................................................................................................................................................... 10Common Toolbar 
+.......................................................................................................................................................... 11Project Explorer Tree Toolbar 
+.......................................................................................................................................................... 12Page Designer Toolbar 
+.......................................................................................................................................................... 13Source Code Panel Toolbar 
+.......................................................................................................................................................... 14Objects and Palettes Editor Toolbar 
+................................................................................................................................... 163 Main Menu 
+.......................................................................................................................................................... 16File 
+.......................................................................................................................................................... 17Edit 
+.......................................................................................................................................................... 18Tree 
+.......................................................................................................................................................... 19Page 
+.......................................................................................................................................................... 20Source 
+.......................................................................................................................................................... 21Tools 
+................................................................................................................................... 224 Options 
+.......................................................................................................................................................... 22Display 
+.......................................................................................................................................................... 23Palette calculation 
+.......................................................................................................................................................... 25Import 
+................................................................................................................................... 265 Compilation and Export 
+................................................................................................................................... 276 Navigation commands writing 
+................................................................................................................................... 307 Navigation commands list 
+Part III Interactive Menu Components 36
+................................................................................................................................... 361 Display Set 
+................................................................................................................................... 392 Page 
+.......................................................................................................................................................... 41InEffects/OutEffects 
+.......................................................................................................................................................... 44User Operations (UOP) 
+.......................................................................................................................................................... 47Button overlap group (BOG) 
+.......................................................................................................................................................... 48Button 
+Part IV Player Registers 52
+................................................................................................................................... 521 General Purpose Registers (GPRs) 
+................................................................................................................................... 532 Player Status Registers (PSRs) 
+Part V How to Create new IES: 64
+................................................................................................................................... 641 1. Create new empty IES 
+................................................................................................................................... 672 2. Add new button 
+--- page 2 ---
+IG EditorII
+© 2009-2010 DVDLogic Software
+................................................................................................................................... 763 3. Add second button 
+................................................................................................................................... 804 4. Change button image 
+................................................................................................................................... 875 5. Add and change navigation commands 
+Part VI License 90
+Part VII Order online 92
+Part VIII Support and service 93
+Index 0
+--- page 3 ---
+Introduction 3
+© 2009-2010 DVDLogic Software
+1 Introduction
+1.1 Overview
+Overview
+DVDLogic IGEditor contains all necessary means for creating and editing interactive menus of
+Blu-ray discs. Work with IGEditor is handy, visually easy to use and quick. IGEditor allows you to
+create interactive menus with basic functionality to complex compliant menus all by adhering to the
+BD BD specification. IGEditor contains special functions for any graphic image adaptation, palette
+recalculation, navigation commands writing, opening and editing existing menus. Menu’s created by
+IGEditor can be immediately be opened and muxed in Sonic Scenarist BD.
+--- page 4 ---
+IG Editor4
+© 2009-2010 DVDLogic Software
+1.2 Features
+Features
+Import previously compiled and demuxed IES stream file (*.ies) - IGEditor can import or
+export any exsiting IES file, regardless of where it was created or even how it was demuxed. After
+the import, you can change and/or add any menu elements, including buttons, effects, commands
+or the whole page.
+Import and export Sonic Scenarist Designer file (*.designer) - Using the IGEditor, you do not
+need to restrict yourself to opening IES files you can also can use an already existing template of
+menu from Scenarist Designer.
+Using *.PNG, *.BMP or *.JPG images for buttons - The creation of buttons for your menu, you
+can use several image formats. Any image will be re-coded and converted into internal format
+used in interactive menu.
+Export IES into Sonic Scenarist BD project file - If you created a difficult menu or used unique
+features in your  navigation commands programming; in some cases Scenarist cannot load such
+menus manually. For these cases IGEditor has function to create Sonic Scenarist project file with
+automatically inserted menu.
+Checking correctness of the IES file - the program allows you to check correctness of IES files
+to conform to BD specification. Also user can fix anything manually in case of error.
+Editor of audio in the buttons for sound.bdmv file - pressing on interactive menu button for
+sound, allows you to manage sounds effects for buttons, opens the special editor of "sound.bdmv"
+file. The Sound Editor does not affect the already existent structure, thus user can anytime add
+new sounds.
+Import and export buttons images - IGEditor allows to save interactive menu buttons images
+into file. And you can also change image on any menu button by using "import image" function.
+This is useful, for example, if needed to change graphic image on menu button.
+Palette calculation for new images - after adding new menu button image the program can
+recalculate palette using algorithm of color optimization. This algorithm will select colors that are
+closest to the original image colors.
+Visualization of Buttons in Menu Page for every state - user can see how menu will look for
+all three button states (normal, active, selected).
+Navigation commands editor with syntax highlight - while programming of buttons behaviour
+using navigation commands, editor will highlight special commands name and parameters with
+different colors. This allows you to reduce the possibility to make error during navigation
+commands writing.
+Background image insertion for better Page visualization - this functions helps for better
+setting of buttons positions in design time. This also helps you to see how your design will look in
+the finished interactive menu.
+Step by step Interactive Menu construction very close to BD specification - IGEditor
+--- page 5 ---
+Introduction 5
+© 2009-2010 DVDLogic Software
+constructs menu in part that are strictly defined in the Blu-ray Disc specification. That is why, the
+program can use any user that is familiar with BD specification. From another hand this helps to
+avoid the errors and incompatibility while menu construction.
+--- page 6 ---
+IG Editor6
+© 2009-2010 DVDLogic Software
+2 Using Interactive Menu Editor
+2.1 User Interface
+User Interface
+IGEditor's User Interface is divided on several separated elements that allows the user to quickly and
+comfortably enter all data during Interactive Menu construction.
+
+--- page 7 ---
+Using Interactive Menu Editor 7
+© 2009-2010 DVDLogic Software
+1. Project Explorer Tree - this panel shows all Interactive Menu elements in view that is very close
+to BD specification. Selection of separate element in the Tree will show element's properties in
+PropertIGEditor.
+2. PropertIGEditor - list of properties, fields and values. You can set appropriate field value
+manually or via drop down variants (if applied). To see the properties list select appropriate element
+in Project Explorer Tree or in Page Designer.
+3. Page Designer - panel located in the center of Main window. This Panel can show all buttons for
+all possible states in Interactive Menu. You can also move buttons with mouse here. Page Designer
+can show how finished Interactive Menu will look.
+4. Source Panel - handy interface element that allows to enter, edit and compile navigation
+commands. Commands syntax are highlighted, so user can see if command and parameters are
+correct.
+5. Source code Log - Log shows messages from navigation commands compiler.
+6. Button's states panel - you can see all images for all 3 button's states (normal, active and
+selected) here.
+7. State Image - shows currently selected image from Button's States panel.
+8. IGEditor Log - main log of IGEditor. Will show all important messages.
+--- page 8 ---
+IG Editor8
+© 2009-2010 DVDLogic Software
+9. Compilation Log - log show Interactive Menu compilation messages.
+10. Objects and Palettes - list of all Palettes and Objects. The List is well structured and all
+Objects are shown according to appropriate Palette.
+--- page 9 ---
+Using Interactive Menu Editor 9
+© 2009-2010 DVDLogic Software
+2.2 ToolBars functions
+ToolBars functions
+The toolbars provide buttons to access some of the frequently used commands of a menu. To
+activate the command, you can click its toolbar button. If the command is unavailable, its button
+appears greyed out.
+Note: Place the mouse cursor over a toolbar button to see the tooltip describing its use.
+--- page 10 ---
+IG Editor10
+© 2009-2010 DVDLogic Software
+2.2.1 Common Toolbar
+Common Toolbar
+New Project Creates a new IGEditor project.
+Open Project Show the Open File dialog to open exist IGEditor project.
+Save Project Saves the edited content as IGEditor project.
+Import Ies File Show the Open File dialog to open exist ies file.
+Export Ies File Saves the edited content as ies file.
+Undo The Undo operation reverts edited content to its state before the
+last edited change has been made. Multiple levels of Undo are
+available.
+Redo The Redo operation reverts the edited content to its state before
+the last Undo has been performed. Redo can only be performed
+after an undo (or after a series of undos).
+Check Checks edited content for errors.
+Options… Show the Options Dialog.
+--- page 11 ---
+Using Interactive Menu Editor 11
+© 2009-2010 DVDLogic Software
+2.2.2 Project Explorer Tree Toolbar
+Project Explorer Tree Toolbar
+Expand all Expands all the tree nodes.
+Collapse all Collapses all the tree nodes.
+Copy Copyes current node content to clipboard.
+Paste Pastes current clipboard content as tree subnode.
+Delete Deletes current tree node.
+Add DisplaySet Adds new display set as tree subnode.
+Add Page Adds new page as tree subnode.
+Add BOG Adds new button overlapped group as tree subnode.
+Add Button Adds new button as tree subnode.
+Add Window Adds new effect window as tree subnode.
+Add Effect Adds new effect as tree subnode.
+Add CompositionObject Adds new composition object as tree subnode.
+--- page 12 ---
+IG Editor12
+© 2009-2010 DVDLogic Software
+2.2.3 Page Designer Toolbar
+Page Disgner Toolbar
+Lock Locks all the buttons of the page editor for moving the mouse or
+keyboard.
+Show background image Shows background image if it has been set up as the property of
+“Background Image” or the current "Display Set" .
+Normal Displays all buttons as first image of normal sequence of the
+objects.
+Active Displays all buttons as first image of active sequence of the
+objects.
+Selected Displays all buttons as first image of selected sequence of the
+objects.
+Show arrows Displays the arrows.
+Show left arrows Displays the left arrow (if Show arrows has been checked)
+Show upper arrows Displays the upward arrow (if Show arrows has been checked)
+Show right arrows Displays the right arrow (if Show arrows has been checked)
+Show lowers arrows Displays the downward arrow (if Show arrows has been
+checked)
+Show objects panel Displays the objects panel, that lists all objects attached to the
+button.
+Show code panel Displays the code panel, that is the source code, attached to the
+button.
+--- page 13 ---
+Using Interactive Menu Editor 13
+© 2009-2010 DVDLogic Software
+2.2.4 Source Code Panel Toolbar
+Source Code Panel Toolbar
+Compile Compiles the code in the editor and, if it’s done successful then
+attach it's to the button.
+Compare Code Compares  edited code with attached one to the button
+--- page 14 ---
+IG Editor14
+© 2009-2010 DVDLogic Software
+2.2.5 Objects and Palettes Editor Toolbar
+Objects and Palettes Editor Toolbar
+Show all combinations Shows all combinations of objects and palettes if it has been
+checked. Otherwise, displays only those combinations that are
+somewhere involved.
+Show Original Displays 32-bit images, attached to the objects if it has been
+checked.
+Otherwise, displays objects of the current palette.
+Sort Palettes by ID Palettes are displayed in the order in which they have been
+located of the original source. This order doesn’t always coincide
+with the order of growth of Id. Command Sort Palettes by ID
+rearranges palettes in ascending order of PaletteID property value
+according current display set.
+Sort Objects by ID Objects are displayed in the order in which they have been
+located of the original source. This order does not always coincide
+with the order of growth of Id. Sort Objects by ID command
+rearranges objects in ascending order of ObjectID property value
+according current display set.
+Recalculate Palettes ID Renumbers PaletteID property values for getting appropriate
+values differ by one. The value will be changed in all places using 
+these palettes.
+Recalculate Objects ID Renumbers ObjectID property values for getting appropriate values
+differ by one. The value will be changed in all places using these
+objects.
+Add Palette Adds new palette. By default, the palette is grayscale. Late you
+can change this palette with command Recalculate Palette.
+Add Object Adds new empty object with dimension 8x8 (minimal allowed
+dimension to object). Late you can change this object with
+command Import object.
+Remove Palette Deletes current palette. If the palette somewhere in use, brings up
+a message box with resubmitted for removal.
+Remove Object Deletes current object. If the object somewhere in use, brings up
+a message box with resubmitted for removal.
+Insert Palette Inserts new grayscale palette before currently selected palette. If
+PaletteId is less than the current no busy one, assigns this Id to
+PaletteId of this new palette. Otherwise, assigns the current Id of
+the new palette and renumbers the rest of the palettes for avoiding
+collisions.
+--- page 15 ---
+Using Interactive Menu Editor 15
+© 2009-2010 DVDLogic Software
+Insert Object Inserts new empty object before the currently selected object. If
+ObjectId is less than the current no busy one, assigns this Id to
+ObjectId of this new object. Otherwise, assigns the current Id of
+the new object and renumbers the rest of the objects for avoiding
+collisions. This command firstly need for inserting new frames in
+existent animation sequences.
+Recalculate Palette Recalculates palette related to the currently selected column
+based on 32-bit pictures, assigned to the objects involved
+anywhere in conjunction with this palette. Also converts these
+objects. If the same object is used in conjunction with this and
+any other palette, then there is a collision: after changing object in
+conjunction with this palette, he is distorted in conjunction with
+other palettes. Therefore, when you encounter this situation a
+dialog is shown (if it is not disabled in the options) to select the
+one of two options - to share at the same time used objects
+without changing the rest of the palette (number of objects
+increase and, consequently, increase the size of file), or
+recalculate the associated palettes too.
+Import object Opens the picture file and pastes it instead of the current object,
+tentatively bringing to the current palette. It also retains the
+original 32-bit image that you can see if the button Show Original
+has been checked. If this object is the same as used in
+conjunction with other palettes, it is shown a dialog (if it is not
+disabled in the options) to select the one option - to divide the
+current object, thereby its copy will be used only in conjunction
+with palette of related to this column, and original object - of all
+other palettes, and it will be substituted a picture for him, or to
+change the picture for all combinations of the current object and
+palettes.
+Export object Saves the image bundle of the current object and palette of the
+png-file. Thus if Show Original is checked, 32-bit image,
+attachments to current objects, will be saved. 
+--- page 16 ---
+IG Editor16
+© 2009-2010 DVDLogic Software
+2.3 Main Menu
+2.3.1 File
+File
+New Project - creates new IGEditor project. Project will be empty. Project file will be saved in XML
+format. 
+Open Project - show the Open File dialog to open existed IGEditor project.
+Save Project - saves the edited content as IGEditor project.
+Save Project As... - saves the edited content as IGEditor project with new name.
+Import Ies File - show the Open File dialog to open existed Ies file.
+Export Ies File - saves the edited content as Ies file.
+Import Sonic Scenarist Designer - open Scenarist Designer files (*.designer) in IGEditor.
+Export Sonic Scenarist Designer - save IGEditor's content as Scenarist Designer (*.designer) file.
+Export Sonic Scenarist Project - create Sonic Scenarist project file with automatically inserted
+menu.
+Exit - close the program.
+--- page 17 ---
+Using Interactive Menu Editor 17
+© 2009-2010 DVDLogic Software
+2.3.2 Edit
+Edit
+Undo - The Undo operation reverts edited content to its state before the last edited change has been
+made. Multiple levels of Undo are available.
+Redo - The Redo operation reverts the edited content to its state before the last Undo has been
+performed. Redo can only be performed after an undo (or after a series of undos).
+Clear undo-redo stack - erase sequence of done operations for Redo and Undo functions.
+--- page 18 ---
+IG Editor18
+© 2009-2010 DVDLogic Software
+2.3.3 Tree
+Tree
+Expand all - expand all elements in Project Explorer Tree
+Collapse all - close all elements in Project Explorer Tree
+Add DisplySet - add new DisplaySet element to project.
+--- page 19 ---
+Using Interactive Menu Editor 19
+© 2009-2010 DVDLogic Software
+2.3.4 Page
+Page
+Lock - locks all the buttons of the page editor for moving the mouse or keyboard.
+Show background image - shows background image if it has been set up as the property of
+“Background Image” or the current "Display Set" .
+Normal - displays all buttons as first image of normal sequence of the objects.
+Selected - displays all buttons as first image of selected sequence of the objects.
+Active - displays all buttons as first image of active sequence of the objects.
+Show arrows - displays the arrows.
+Show left arrows - displays the left arrow (if Show arrows has been checked)
+Show upper arrows - displays the upward arrow (if Show arrows has been checked)
+Show right arrows - displays the right  arrow (if Show arrows has been checked)
+Show lower arrows - displays the downward arrow (if Show arrows has been checked)
+Show objects panel - displays the objects panel, that lists all objects attached to the button.
+Show code panel - displays the code panel, that is the source code, attached to the button.
+--- page 20 ---
+IG Editor20
+© 2009-2010 DVDLogic Software
+2.3.5 Source
+Source
+Compile - compiles the code in the editor and, if it’s done successful then attach its to the button.
+Compare code - compares edited code with attached one to the button.
+--- page 21 ---
+Using Interactive Menu Editor 21
+© 2009-2010 DVDLogic Software
+2.3.6 Tools
+Tools
+Check - checks edited content for errors.
+Sound Editor - run special tool for creation and editing menu buttons sound file "sound.bdmv".
+Options... - show the Options Dialog.
+--- page 22 ---
+IG Editor22
+© 2009-2010 DVDLogic Software
+2.4 Options
+2.4.1 Display
+Display
+Fill background - fill background in Page Designer with specified color. Useful when you want to
+make more contrast  background for separate buttons for better visualization.
+Draw button while moving - redraw full button every time when you move button over Page
+Designer. This can take some time and PC resources and also can make button moving slow. We
+advice disable this options for better speed.
+High quality of drawing - show every pixel for menu buttons in design time for Page Designer
+panel. May make working in Page Designer slow.
+Show safety areas - show or hide special red and greed frames in Page Designer for better buttons
+location. 
+Tabs alignment: Workspace - select where "Page Designer" and "Palettes and Objects" tab
+buttons must be located.
+Tab alignment: Code - select where tabs buttons in Source Panel must be located.
+--- page 23 ---
+Using Interactive Menu Editor 23
+© 2009-2010 DVDLogic Software
+2.4.2 Palette calculation
+Palette calculation
+The tab contains settings for working with palettes.
+When the object is combined with multiple palettes
+While importing object (the loading of new image for object from file) we can receive the situation
+when current object is used in combination not only with current palette, but also with another
+palettes. When IGEditor will recalculate such object to matrix of the indexes for current palette, then
+old indexes will be removed and combinations of current object with the other palettes will be
+distorted. There 2 ways for processing for such case:
+Divide the shared object default
+New object will be created. Everywhere with all combinations of the current object and palette will be
+replaced old object ID to just created object ID. Also will be indexes recalculation for this new
+object. Old object will remained without any changes and without any distortions. But total number
+of objects in the project will be increased, and accordingly will be increased the size of destination
+file.
+Change the image for all used palettes default
+Ignore the possible image distortion for combination this objects and the other palettes. Indexes
+recalculation will be processed only for current palette. This mode is useful when all connected
+palettes are identical.
+--- page 24 ---
+IG Editor24
+© 2009-2010 DVDLogic Software
+Also these two possible variant will give value to dialog that will be shown in case of collision while
+importing image into object. However when will be checked "Don't show dialog" box, dialog will be
+not displayed, but automatically will be applied variant from one of two above settings.
+ When the palette is applied to objects that are used in other
+palettes
+While palette recalculating we can receive the situation, when object connected with current palette
+are used with combinations with another palettes. After palette recalculated, will be recalculation of
+matrix of indexes of all objects connected with current palette. After such recalculation images in
+the other palettes can be distorted.  There 2 ways for processing for such case:
+ 
+Divide the shared object default
+Creates new object according to objects number connected with another palettes.  Everywhere with
+all combinations of the current object and recalculated palette will be replaced old object ID to just
+created object ID. Images will be copied to just created objects accordingly. Given palette and
+connected objects will be recalculated. Total number of objects in the project will be increased, and
+accordingly will be increased the size of destination file.
+Calculate the associated palette as a whole with the current default
+Find all the palettes connected with currently recalculated through chain of objects, that are used in
+combination with several palettes. Recalculate all these palettes. As result, we will receive identical
+palettes that are connected with given palette. In that case objects that are used in all these
+recalculated palettes will looks like in combination with given palette.
+Also these two possible variant will give value to dialog that will be shown in case of collision while
+palette recalculating. However when will be checked "Don't show dialog" box, dialog will be not
+displayed, but automatically will be applied variant from one of two above settings.
+Calculation quality.
+There are 3 variants for palette recalculation:
+Low — bed quality, high speed.
+Medium — medium quality and calculation speed.
+High — maximal quality and slow calculation speed.
+--- page 25 ---
+Using Interactive Menu Editor 25
+© 2009-2010 DVDLogic Software
+2.4.3 Import
+Import
+The tab contains settings that responsible for objects visualization after importing from different
+formats. 
+Ies
+Import from IES file.
+Lock buttons
+Lock all buttons, that prevent from arbitrary moving. You can disable this mode manually later. 
+Lock effects composition objects
+Lock all composition objects in effect, that prevent from arbitrary moving. You can disable this mode
+manually later. 
+Scenarist Designer
+Import from Scenarist Designer file (*.designer)
+Lock buttons
+Lock all buttons, that prevent from arbitrary moving. You can disable this mode manually later.
+--- page 26 ---
+IG Editor26
+© 2009-2010 DVDLogic Software
+2.5 Compilation and Export
+Compilation and Export
+After interactive menu creation, using main menu "File", user can ability to save current work in
+several ways:
+1. As IGEditor project file. That can be later opened in IGEditor.
+2. To export the menu into full valuable IES file, that later can be used in BD Authoring software, for
+example, Sonic Scenarist.
+3. To export the menu into XML file in Sonic Scenarist Designer format. It also creates all necessary
+images for every button. 
+4. Create Sonic Scenarist BD project file with inserted current menu. This is useful if user hase
+created difficult menu and used some unique features of navigation commands programming. In this
+case the manu can not be loaded into Scenarist manually.
+--- page 27 ---
+Using Interactive Menu Editor 27
+© 2009-2010 DVDLogic Software
+2.6 Navigation commands writing
+Navigation commands writing
+--- page 28 ---
+IG Editor28
+© 2009-2010 DVDLogic Software
+In right part of main window is located panel for navigation commands writing. Syntax is highlighted
+--- page 29 ---
+Using Interactive Menu Editor 29
+© 2009-2010 DVDLogic Software
+that helps to see errors while writing. Correctness checking is process in the same time with writing
+and errors are shown in log on the panel. Navigation commands will be assigned to button only if
+they pass the compilation successfully.
+Common rules for navigation commands writing:
+Parameters are set with 3 ways:
+- using symbols "[" and "]" for general purpose registers, for example [10]
+- using symbols "{" and "}" for system registers, for example {30}
+- constants are set without any symbols, for example 20
+If command has 2 parameters, then first is destination and second is source parameter
+All parameters in command are set through space, for example Move [10] 12
+Full navigation commands list here ...
+--- page 30 ---
+IG Editor30
+© 2009-2010 DVDLogic Software
+2.7 Navigation commands list
+Navigation commands list
+Command Meaning
+Branch Command Group
+Nop Empty command, used for example, for align
+No Operand.
+GoTo Jumps to another Command Line
+Operand Description Allowable types
+Immediate
+value
+GPR PSR
+command_id Оrder number (from zero) for
+the next comman.
++ + +
+Examples:
+GoTo End — go to the command following the label “End:”.
+GoTo [12] — go to the command whose number is in register GPR_12.
+GoTo 10 — go to the 10th command (Not recommended for use. Use the
+option labeled).
+Break Break and exit from current commands list
+No Operand.
+JumpObject Jump to specified Movie Object
+Operand Description Allowable types
+Immediate
+value
+GPR PSR
+mobj_id Defines the mobj_id value for
+the Movie Object.
++ + +
+Examples:
+JumpObject 1 — jump to the Movie Object with id 1.
+JumpObject [5] — jump to the Movie Object whose number is in register
+GPR_5.
+JumpTitle Jump to specified Title
+Operand Description Allowable types
+Immediate
+value
+GPR PSR
+--- page 31 ---
+Using Interactive Menu Editor 31
+© 2009-2010 DVDLogic Software
+title_number Defines the title_number + + +
+Examples:
+JumpTitle 1 — jump to the Title with id 1.
+JumpTitle [5] — jump to the Title whose number is in register GPR_5.
+CallObject Stop current playback and jump to specified Movie Object
+Operand Description Allowable types
+Immediateval
+ue
+GPR PSR
+mobj_id Defines the mobj_id value for
+the Movie Object.
++ + +
+Examples:
+CallObject 1 — jump to the Movie Object with id 1.
+CallObject [5] — jump to the Movie Object whose number is in register
+GPR_5.
+CallTitle Stop current playback and jump to specified Title
+Operand Description Allowable types
+Immediateval
+ue
+GPR PSR
+title_number Defines the title_number + + +
+Examples:
+CallTitle 1 — jump to the Title with id 1.
+CallTitle [5] — jump to the Title whose number is in register GPR_5.
+Resume Restore previously stoped playback
+No Operand.
+TerminatePL Exit from playback of current PlayList
+No Operand.
+LinkPI Go to specified PlayItem
+Operand Description Allowable types
+Immediateval
+ue
+GPR PSR
+PlayItem_id Defines the PlayItem id. + + +
+Examples:
+LinkPI 1 — change playback position to the PlayItem with id 1.
+LinkPI [5] — change playback position to the PlayItem whose number is in
+register GPR_5.
+--- page 32 ---
+IG Editor32
+© 2009-2010 DVDLogic Software
+LinkMK Go to specified PlayListMark
+Operand Description Allowable types
+Immediateval
+ue
+GPR PSR
+PL_mark_id Defines the PlayList Mark.id. + + +
+Examples:
+LinkMK 1 — change playback position to the PlayList Mark with id 1.
+LinkMK [5] — change playback position to the PlayList Mark whose
+number is in register GPR_5.
+Compare Command Group
+BC or If & Binary Compare
+Examples:
+BC [5] 7
+If [5] & 7
+EQ or If == Equals
+Examples:
+EQ [5] 7
+If [5] == 7
+NE or If != Not Equals
+Examples:
+NE [5] 7
+If [5] != 7
+GE or If >= Greater Than or Equal to
+Examples:
+GE [5] 7
+If [5] >= 7
+GT or If > Greater Than
+Examples:
+GT [5] 7
+If [5] > 7
+LE or If <= Less Than or Equals to
+Examples:
+LE [5] 7
+If [5] <= 7
+LT or If < Less Than
+Examples:
+LT [5] 7
+If [5] < 7
+--- page 33 ---
+Using Interactive Menu Editor 33
+© 2009-2010 DVDLogic Software
+Set Command Group
+Move Set value to GPR
+Examples:
+Move [5] 7 — move 7 in to register GPR_5.
+Swap Change values between two GPRs
+Examples:
+Swap [5] [7] — swap data in registers GPR_5 and GPR_7.
+Add Add value to GPR
+Examples:
+Add [5] 7 — move 7 + GPR_5 in to register GPR_5.
+Sub Subtract value from GPR
+Examples:
+Sub [5] 7 — move GPR_5 -  7 in to register GPR_5.
+Mul Multiply value to GPR
+Examples:
+Mul [5] 7 — move GPR_5 × 7 in to register GPR_5.
+Div Divide value to GPR
+Examples:
+Div [5] 7 — move GPR_5 / 7 in to register GPR_5.
+Mod Modulus value to GPR
+Examples:
+Mod [5] 7 — move GPR_5 % 7 in to register GPR_5.
+Rnd Store Random number in GPR
+Examples:
+Rnd [5] 7 — move random value from 1 to 7 in to register GPR_5.
+And Binary AND to GPR
+Examples:
+And [5] 7 — move GPR_5 & 7 in to register GPR_5.
+Or Binary OR to GPR
+Examples:
+Or [5] 7 — move GPR_5 | 7 in to register GPR_5.
+Xor Binary XOR to GPR
+Examples:
+Xor [5] 7 — move GPR_5 ^ 7 in to register GPR_5.
+BitSet Set bit in GPR
+--- page 34 ---
+IG Editor34
+© 2009-2010 DVDLogic Software
+Examples:
+BitSet [5] 7 — set 7th bit in GPR_5 in to 1.
+BitClear Set bit to "0" in GPR
+Examples:
+BitSet [5] 7 — set 7th bit in GPR_5 in to 0.
+ShiftLeft Zeros are shifted into low order bit in GPR
+Examples:
+ShiftLeft [5] 7 — shift left GPR_5 value by 7.
+ShiftRight Zeros are shifted into high order bit in GPR
+Examples:
+ShiftRight [5] 7 — shift right GPR_5 value by 7.
+SetStream Set Audio, PG, Text subtitle, Angle and IG streams
+Examples:
+SetStream ShowPG_textST:Off Audio:[4075] PG_textST:[4076]
+SetStream  ShowPG_textST:On Audio:[5] PG_textST:[6] IG:[7] Angle:[8]
+SetNVTimer Set Navigation Timer
+Examples:
+SetNVTimer 1 10 — jump to Movie Object with Id 1 after 10 seconds.
+SetButtonPage Set Button ID and/or Page ID
+Examples:
+SetButtonPage Button:[5] Page(Effect:On):[6]
+EnableButton Set Button to “normal” state
+Examples:
+EnableButton [5]
+DisableButton Set Button to “normal” state
+Examples:
+DisableButton [5]
+SetSecondaryStrea
+m
+Set Secondary Video, Secondary Audio and PiP PG /
+Text subtitle streams
+Examples:
+SetSecondaryStream ShowVideo:On PlayAudio:On ShowPiP_PG_textST:
+On VideoSize:0xf Video:1 Audio:2 PiP_PG_textST(Valid:On):3
+PopUpMenuOff Turn off pop up menu
+StillOn Hold playback
+--- page 35 ---
+Using Interactive Menu Editor 35
+© 2009-2010 DVDLogic Software
+StillOff Restart playback after Hold
+--- page 36 ---
+IG Editor36
+© 2009-2010 DVDLogic Software
+3 Interactive Menu Components
+3.1 Display Set
+Display Set
+Caption Text of tree node, corresponding to the current Display Set.
+Video
+Width This field describes the video width of the associated HDMV video stream.
+Possible Width values are: 1920, 1440, 1280, 720
+Height This field describes the video height of the associated HDMV video stream.
+Possible Height values are: 1080, 720, 480, 576.
+Possible WidthxHeight combinations are: 1920x1080, 1440x1080, 1280x720,
+720x480, 720x576.
+Frame Rate This is a integer used to define the frame_rate of the associated HDMV video
+stream value.
+Composition
+Number This field uniquely identifies the Display Update described by the Composition
+Segment in the HDMV graphics stream. When a Display Update changes, the 
+number is incremented (modulo 216). When a Display Update does not
+change in consecutive Composition Segments, the number field shall not be
+incremented. 
+--- page 37 ---
+Interactive Menu Components 37
+© 2009-2010 DVDLogic Software
+The Number field of the first Composition Segment within a HDMV graphics
+stream shall have the value ‘0’ and subsequent “Epoch Start” Compositions
+shall always have an incremented Number.
+The Number in a graphics stream may be reset back to ‘0’ in a PlayList when
+two graphics streams are connected by a seamless connection.
+State This field signals the type of Display Set that this Composition is
+contained in.
+Display Set Type Comments
+0 (Normal Case) The Display Set contains only the elements that are
+changed from the previous composition.
+1 (Acquisition Point) The Display Set contains all the elements needed to display
+the next composition.
+2 (Epoch Start) Indicates the start of a new Epoch. The Display Set contains
+all elements needed to display the next composition.
+3 (Epoch Continue) Indicates that an Epoch may be continued across into this
+graphics stream from a previous graphics stream when
+seamless connection conditions apply. The Display Set
+contains all elements needed to display the next
+composition.
+Interactive Data
+Stream Model This field indicates whether the Interactive Composition and associated data are
+multiplexed or non-multiplexed in the HDMV MPEG-2 transport stream.
+Possible Stream Model values are:
+- 0, Multiplexed;
+- 1, Non-Mulitplexed.
+User Interface
+Model
+This field indicates whether a “Pop-Up” or “Always-On” User Interface model
+is used for the Interactive Displays described in the Interactive Composition.
+User Interface Model:
+- 0, Always-On;
+- 1, Pop-Up.
+If the Stream Model field value is ‘0’, the User Interface Model field shall have a
+value of ‘0’.
+Composition
+Time Out Pts
+(If User Interface
+Model is 1 (Pop-
+Up))
+This field describes the end time, on the system time base of MPEG-2
+transport stream (measured in units of 90kHz), of the Interactive Display Period
+in an Epoch. At the end time, the Interactive Display is no longer active and
+consequently shall no longer be displayed, the Interactive Display will be
+removed with frame accuracy at the time defined by the Composition Time
+Out Pts field value. When this field is set to 0, the Interactive Display shall
+never “time-out”.
+--- page 38 ---
+IG Editor38
+© 2009-2010 DVDLogic Software
+Selection Time
+Out Pts (If User
+Interface Model
+is 1 (Pop-Up))
+This field describes, on the system time base of MPEG-2 transport stream
+(measured in units of 90kHz), the Button selection period termination time of
+the Interactive Display in an Epoch. At the time defined by the value of the 
+Selection Time Out Pts field. No Buttons shall be in the selected or activated
+state from the time defined by Selection Time Out Pts field through the
+remainder of the Interactive Display Period.
+User Time Out
+Duration
+This field describes, in units of 90 kHz, a period of time after which a Page shall
+“time-out” if no User Operations are received by the decoder. When this field is
+set to 0, the Page shall never “time-out”.
+Background
+Image
+The wallpaper, which will be used when displaying all child elements of Display
+Set in the Page designer. Note that the background image will be displayed
+only if Show background image button (
+ ) is checked. 
+Background Image in Page has priority over Background Image in Display Set.
+--- page 39 ---
+Interactive Menu Components 39
+© 2009-2010 DVDLogic Software
+3.2 Page
+Page
+Caption Text of tree node, corresponding to the current Page.
+ID The page ID field uniquely identifies the Page in the Epoch. Once a Page has been
+introduced in an Epoch, it is valid for the remainder of an Epoch.
+Values 0x00 through to 0xFE are valid page ID field values for page structures in
+Interactive Graphics streams.
+The value of each page ID field shall be unique amongst the set of page ID fields in
+an Interactive Composition Segment, i.e. a particular Page shall appear only once
+in an Interactive Graphics Segment.
+Version
+Number
+This field indicates the “version”, within an Epoch, of the Page for which this page
+structure carries data. All Pages are introduced at the beginning of an Epoch and
+shall have an initial page Version Number field value equal to ‘0’. Once a Page
+has been introduced in an Epoch, page structures carrying an update to the data
+of the Page shall have an incremented (modulo 28) value in the page Version
+Number field.
+--- page 40 ---
+IG Editor40
+© 2009-2010 DVDLogic Software
+Animation
+Frame Rate
+Code
+This field is used to provide the animation frame-rate to be applied when displaying
+button states which are animated. When the Animation Frame Rate Code is set
+to 0, only the first Object in an Object sequence described in a button state shall
+be displayed. Otherwise, animated button states shall be displayed with an
+animation_frame_rate derived as follows:
+animation_frame_rate = video frame rate / Animation Frame Rate Code
+Default
+Selected
+Button Id Ref
+This field provides the value of the button ID associated to the Button that is
+selected as default when the presentation of the Interactive Display begins. When
+this value is set to 65535 (0xFFFF), the page does not specify the Button to be
+automatically. If the Default Selected Button Id Ref field is not set to 65535
+(0xFFFF), the field shall be set to the value of a “Default Selected Button Id Ref”
+field contained in a button overlap group structure defined in this page.
+Default
+Activated
+Button Id Ref
+This field provides the value of the button ID associated to the Button, if any, which
+is automatically activated at the time defined by the Selection Time Out Pts field.
+When this value is set to 65534 (0xFFFE), the Button that is currently selected is
+activated at the time defined by the Selection Time Out Pts field. When this value
+is set to 65535 (0xFFFF), no Button is automatically activated. If the
+default_activated_button_id_ref field is not set to 65534 (0xFFFE) or 65535
+(0xFFFF), the field shall be set to a button ID of a button which is defined in this
+page.
+Palette Id Ref The Palette Id Ref field specifies the PaletteID associated with the Palette that
+shall be used for the Interactive Display described in this page.
+Background
+Image
+The wallpaper, which will be used when displaying all child elements of Page in the
+Page designer. Note that the background image will be displayed only if Show
+background image button (
+ ) is checked.
+Background Image in Page has priority over Background Image in Display Set.
+--- page 41 ---
+Interactive Menu Components 41
+© 2009-2010 DVDLogic Software
+3.2.1 InEffects/OutEffects
+InEffects/OutEffects
+InEffects
+The InEffects structure defines a sequence of Display Updates, which are presented immediately
+before the Page is displayed.
+OutEffects
+The OutEffects structure defines a sequence of Display Updates, which are presented immediately
+after the Page is removed from display.
+The SetButtonPage command can instruct the Graphics Controller to not present an OutEffects
+sequence with the Effect_off_flag.
+Window Properties
+--- page 42 ---
+IG Editor42
+© 2009-2010 DVDLogic Software
+Caption Text of tree node, corresponding to the current Window.
+ID The window ID uniquely identifies a Window on the Graphics Plane.
+Horizontal
+Position
+The field specifies the horizontal position of the top left pixel of this Window on the
+Graphics Plane. The specified horizontal position shall be within the range 0 to
+video_width –1.
+Vertical
+Position
+The field specifies the vertical position of the top left pixel of this Window on the
+Graphics Plane. The specified vertical position shall be within the range 0 to
+video_height –1.
+Width The field specifies the width of this Window on the Graphics Plane. The specified
+width shall be within the range 1 to video_width – window_horizontal_position.
+Height This field specifies the height of this Window on the Graphics Plane. The specified
+height shall be within the range 1 to video_height – window_vertical_position.
+Effect Properties
+Caption Text of tree node, corresponding to the current Effect.
+Effect
+Duration
+This field describes, in units of 90 kHz, the period of time for which the Display
+Update described in this effect shall be displayed.
+Palette Id Ref The Palette Id Ref field specifies the PaletteID associated with the Palette that
+shall be used for the Display Update described in this effect.
+CompositionObject Properties
+Caption Text of tree node, corresponding to the current CompositionObject.
+Object Id Ref The Object Id Ref field specifies the ObjectID associated with the Object that shall
+be used for this Composition Object as part of the Display Update.
+Window Id
+Ref
+The Window Id Ref field specifies the window ID associated with the window to
+which the CompositionObject is allocated.
+Forced On
+Flag
+The Forced On Flag has no meaning when a composition object is used in
+interactive composition.
+Object
+Horizontal
+Position
+This field specifies the horizontal position of the top left pixel of the
+CompositionObject pixels on the Graphics Plane. The specified horizontal position
+shall be within the range between window_horizontal_position and
+window_horizontal_position plus window_width, where window_width is defined in
+the Window associated with the CompositionObject.
+Object
+Vertical
+Position
+This field specifies the vertical position of the top left pixel of CompositionObject
+pixels on the Graphics Plane. The specified vertical position shall be within the
+range between window_vertical_position and window_vertical_position plus
+window_height, where window_height is defined in the Window associated with the
+CompositionObject.
+Object
+Cropped Flag
+This field indicates the validity and presence of a cropping_rectangle structure. If
+the cropping_rectangle structure is not present (and consequently no cropping will
+--- page 43 ---
+Interactive Menu Components 43
+© 2009-2010 DVDLogic Software
+be applied) then this field is set to False. If the cropping_rectangle structure is
+present (and consequently cropping shall be applied) this field is set to True.
+Cropping
+Horizontal
+Position
+This field specifies the horizontal position of the top left corner of the
+cropping_rectangle to be applied during rendering of the Object. The value of this
+field shall be in the range 0 to object_width – 1 (object_width is specified in the
+Object identified by the Object Id Ref field).
+The addressing of the Object in the two fields above is based on a coordinate
+system which has an origin at the top/left corner of the Object, with the positive x-
+axis pointing towards the right, the positive y-axis pointing down. One unit equals
+one "pixel" in the Object.
+Cropping
+Vertical
+Position
+This field specifies the vertical position of the top left corner of the
+cropping_rectangle to be applied during rendering of the Object. The value of this
+field shall be in the range 0 to object_height – 1 (object_height is specified in the
+Object identified by the Object Id Ref field).
+The addressing of the Object in the two fields above is based on a coordinate
+system which has an origin at the top/left corner of the Object, with the positive x-
+axis pointing towards the right, the positive y-axis pointing down. One unit equals
+one "pixel" in the Object.
+Cropping
+Width
+This field specifies the horizontal length of the cropping rectangle, expressed in
+terms of the number of pixels. The value within this field shall be within the range 1
+to object_width - object_cropping_horizontal_position.
+Cropping
+Height
+This field specifies the vertical length of the cropping rectangle, expressed in terms
+of the number of pixels. The value within this field shall be within the range 1 to
+object_height - object_cropping_vertical_position.
+Object Width Read only field, which is specified in the Object identified by the Object Id Ref field.
+Object Height Read only field, which is specified in the Object identified by the Object Id Ref field.
+CompositionObject pixels shall always be contained entirely within the associated Window i.e. no
+pixel data of the CompositionObject shall be outside the area specified by the Window.
+--- page 44 ---
+IG Editor44
+© 2009-2010 DVDLogic Software
+3.2.2 User Operations (UOP)
+User Operations (UOP)
+Value Meaning
+False The corresponding User Operation is permitted.
+True The corresponding User Operation is prohibited.
+Players prohibit the UO only, not prohibit the equivalent navigation command.
+Chapter
+Search
+This field indicates whether Chapter Search(UO) is forbidden or not.
+Time Search This field indicates whether Time Search(UO) is forbidden or not.
+The operation to start playback at the position identified by elapsed time in the
+main playback path of the current PlayList of a Movie Title.
+Skip to Next
+Point
+This field indicates whether Skip to Next Point(UO) is forbidden or not.
+The operation to move to next Entry-mark position in the current PlayList.
+--- page 45 ---
+Interactive Menu Components 45
+© 2009-2010 DVDLogic Software
+Skip Back to
+Previous
+Point
+This field indicates whether Skip Back to Previous Point(UO) is forbidden or not.
+The operation to move back to previous Entry-mark position in the current PlayList.
+Stop This field indicates whether Stop(UO) is forbidden or not.
+The Stop User Operation stops playback of the currently active Title.
+Pause On This field indicates whether Pause On(UO) is forbidden or not.
+Hold the presentation playback while keeping the last displayed picture on the
+screen. The Playback Control Engine enters the “Pause” state and the Interactive
+Graphics function is not active. (e.g. Interactive User Operations have no effect).
+Still Off This field indicates whether Still Off(UO) is forbidden or not.
+The operation to release still state and continue playback. This UO only has an
+effect when the Presentation Engine is in Still state. In all other states this UO has
+no effect.
+Forward Play This field indicates whether Forward Play(UO) is forbidden or not.
+The operation to change playback speed at specified “Speed” in forward direction. 
+Backward
+Play
+This field indicates whether Backward Play(UO) is forbidden or not.
+The operation to change playback speed at specified “Speed” in backward
+direction. 
+Resume This field indicates whether Resume(UO) is forbidden or not.
+The Resume User Operation resumes playback of a previously suspended Movie
+Object.
+Move Up
+Selected
+Button
+This field indicates whether Move Up Selected Button(UO) is forbidden or not.
+The operation to change selected state of a button from the current selected button
+to the upper one in accordance with neighboring information.
+Move Down
+Selected
+Button
+This field indicates whether Move Down Selected Button(UO) is forbidden or not.
+The operation to change selected state of a button from the current selected button
+to the lower one in accordance with neighboring information.
+Move Left
+Selected
+Button
+This field indicates whether Move Left Selected Button(UO) is forbidden or not.
+The operation to change selected state of a button from the current selected button
+to the left one in accordance with neighboring information.
+Move Right
+Selected
+Button
+This field indicates whether Move Right Selected Button(UO) is forbidden or not.
+The operation to change selected state of a button from the current selected button
+to the right one in accordance with neighboring information.
+Select Button This field indicates whether Select Button(UO) is forbidden or not.
+The operation to change selected state of a button from the current selected button
+to the button specified by “Button Number”. 
+Activate
+Button
+This field indicates whether Activate Button(UO) is forbidden or not.
+The operation to activate the selected button.
+Select Button
+And Activate
+This field indicates whether Select Button And Activate(UO) is forbidden or not.
+The operation forcedly to select and activate the button specified by “Button
+Number”. 
+Primary Audio
+Stream
+Number
+Change
+This field indicates whether Primary Audio Stream Number Change(UO) is
+forbidden or not.
+The operation to change presentation of an audio stream to the other audio stream
+specified by “primary_audio_stream_number”.
+--- page 46 ---
+IG Editor46
+© 2009-2010 DVDLogic Software
+Angle Number
+Change
+This field indicates whether Angel Number Change(UO) is forbidden or not.
+The operation to change presentation angle to the other angle specified by
+“angle_number”.
+Popup On This field indicates whether Popup On(UO) is forbidden or not.
+This User Operation turns on the Pop-Up menu on the screen.
+If the interactive Graphics stream uses the Always-On User Interface, this User
+Operation shall be ignored. Only when a pop-up menu doesn’t show on the screen
+this operation is valid.
+Popup Off This field indicates whether Popup Off(UO) is forbidden or not.
+This User Operation turns off the Pop-Up menu on the screen.
+If the interactive Graphics stream uses the Always-On User Interface, this User
+Operation shall be ignored. Only when a pop-up menu shows on the screen this
+operation is valid.
+PG TextST
+Enable
+Disable
+This field indicates whether PG TextST Enable Disable(UO) is forbidden or not.
+The operation to change the display of both PG TextST stream and PiP PG
+TextST stream from enable to disable, and vice versa.
+PG TextST
+Stream
+Number
+Change
+This field indicates whether PG TextST Stream Number Change
+ (UO) is forbidden or not.
+The operation to change presentation of a PG TextST stream to the other PG
+TextST stream specified by “PG_textST_stream_number”. User can use either the
+“PG TextST Stream Number Change” UO or the “PiP PG TextST Stream Number
+Change” UO at one time, can not use both at the same time.
+Secondary
+Video Enable
+Disable
+This field indicates whether Secondary Video Enable Disable(UO) is forbidden or
+not.
+The operation to change the presentation of Secondary video stream from enable
+to disable, and vice versa. 
+Secondary
+Video Stream
+Number
+Change
+This field indicates whether Secondary Video Stream Number Change(UO) is
+forbidden or not.
+The operation to change presentation of a Secondary video stream to the other
+Secondary video stream specified by “secondary_video_stream_number”.
+Secondary
+Audio Enable
+Disable
+This field indicates whether Secondary Audio Enable Disable(UO) is forbidden or
+not.
+The operation to change the presentation of Secondary audio stream from enable
+to disable, and vice versa.
+Secondary
+Audio Stream
+Number
+Change
+This field indicates whether Secondary Audio Stream Number Change(UO) is
+forbidden or not.
+The operation to change presentation of a Secondary audio stream to the other
+Secondary audio stream specified by “secondary_audio_stream_number”.
+PiP PG
+TextST
+Stream
+Number
+Change
+This field indicates whether PiP PG TextST Stream Number Change(UO) is
+forbidden or not.
+The operation to change presentation of a PG TextST stream to the other PG
+TextST stream specified by “PiP_PG_textST_stream_number”. User can use
+either the “PG TextST Stream Number Change” UO or the “PiP PG TextST Stream
+Number Change” UO at one time, can not use both at the same time.
+--- page 47 ---
+Interactive Menu Components 47
+© 2009-2010 DVDLogic Software
+3.2.3 Button overlap group (BOG)
+Button overlap group (BOG)
+The button overlap group (BOG) structure defines a group of button structures. At most one Button
+defined in a button overlap group shall be in a non-disabled state at any one time.
+Caption Text of tree node, corresponding to the current BOG.
+Default Valid
+Button Id Ref
+This field indicates the button ID value associated with the button that is shown as
+default when the presentation of the Interactive Display begins. When this value is
+set to 65535(0xFFFF), no button from this BOG shall be shown when the
+presentation of the Interactive Display begins. If the Default Valid Button Id Ref field
+is not set to 0xFFFF, the field shall be set to the button ID of a button which is
+defined in this BOG.
+--- page 48 ---
+IG Editor48
+© 2009-2010 DVDLogic Software
+3.2.4 Button
+Button 
+Caption Text of tree node, corresponding to the current Button.
+ID The ID field uniquely identifies the button in a page.
+Values 0x0000 through to 0x1FDF are valid ID field values for button structures in
+Interactive Graphics streams.
+The value of each ID field shall be unique amongst the set of button_id fields in a
+page i.e. a particular Button shall appear only once in an Interactive Display.
+Button
+Numeric
+Select Value
+This field represents the value associated with this button for numeric selection. If
+this field is set to 65535 (0xFFFF) then numeric selection is not available for this
+button.
+Otherwise the Select Button (Button Number) User Operation may be used to
+select this button with the value defined by the Button Numeric Select Value field.
+Values ‘0’ through ‘9999’ are valid Button Numeric Select Value field values for use
+in an Interactive Display.
+Button structures in the same BOG may or may not have the same Button
+Numeric Select Value. Button structures shall not share the same Button Numeric
+--- page 49 ---
+Interactive Menu Components 49
+© 2009-2010 DVDLogic Software
+Select Value with Button structures if they are in different BOG structures.
+Auto Action
+Flag
+This field indicates the operation mode of a Button.
+Value Definition
+False The Button does not automatically change to an activated
+state when it becomes selected.
+True The Button is automatically changed to the activated state,
+without displaying any selected Button images, when the
+Button becomes selected.
+Horizontal
+Position
+This field specifies the horizontal position of the top left pixel of this button in the
+Interactive Display. The specified horizontal position shall be in the range 0 to
+video_width–1.
+Vertical
+Position
+This field specifies the vertical position of the top left pixel of this button in the
+Interactive Display. The specified vertical position shall be within the range 0 to
+video_height–1.
+The area associated with a button structure may overlap with an area associated
+with another button only if both button structures are contained in the same BOG.
+Button areas shall always be contained entirely within the bounds defined by
+video_width and video_height.
+Upper Button
+Id Ref
+This field specifies the button ID of the Button to receive the selected state if
+the Move Up Selected Button User Operation function is executed when this
+button is in the selected state. If the Upper Button Id Ref field is set to the same
+value as the button ID field for this button, the Move Up Selected Button User
+Operation function will be ignored when this button is selected.
+The field shall be set to either the value of a button ID field of a button that is
+contained in a different BOG structure within the same page or the value of the
+button ID field of this button.
+Lower Button
+Id Ref
+This field specifies the button ID of the Button to receive the selected state if
+the Move Down Selected Button User Operation function is executed when this
+button is in the selected state. If the Lower Button Id Ref field is set to the same
+value as the button ID field for this button, the Move Down Selected Button User
+Operation function will be ignored when this button is selected.
+The field shall be set to either the value of a button ID field of a button that is
+contained in a different BOG structure within the same page or the value of the
+button ID field of this button.
+Left Button Id
+Ref
+This field specifies the button ID of the Button to receive the selected state if
+the Move Left Selected Button User Operation function is executed when this
+button is in the selected state. If the Left Button Id Ref field is set to the same
+value as the button ID field for this button, the Move Left Selected Button User
+Operation function will be ignored when this button is selected.
+The field shall be set to either the value of a button ID field of a button that is
+contained in a different BOG structure within the same page or the value of the
+button ID field of this button.
+Right Button
+Id Ref
+This field specifies the button ID of the Button to receive the selected state if
+the Move Right Selected Button User Operation function is executed when this
+button is in the selected state. If the Right Button Id Ref field is set to the same
+--- page 50 ---
+IG Editor50
+© 2009-2010 DVDLogic Software
+value as the button ID field for this button, the Move Right Selected Button User
+Operation function will be ignored when this button is selected.
+The field shall be set to either the value of a button ID field of a button that is
+contained in a different BOG structure within the same page or the value of the
+button ID field of this button.
+Normal Start
+Object Id Ref
+This field specifies the ObjectID of the first Object in a sequence, which
+shall be used to present this button in the normal state.
+Normal End
+Object Id Ref
+This field specifies the ObjectID of the last Object in a sequence, which
+shall be used to present this button in the normal state.
+Normal
+Repeat Flag
+This field specifies whether the animation sequence defined by the Normal Start
+Object Id Ref and Normal End Object Id Ref shall be continuously repeated. If the
+Normal Start Object Id Ref and Normal End Object Id Ref fields have the same
+value, the Normal Repeat Flag shall be set to a value of False.
+Value Definition
+False The animation sequence shall not be continuously repeated.
+True The animation sequence shall be continuously repeated.
+Selected
+State Sound
+Id Ref
+If Selected State Sound Id Ref field is not set to 255(0xFF), this field specifies a
+sound_id value of sound data in the sound.bdmv file which shall be presented when
+this button is changed to the selected state. The sound playback starts when the
+animation sequence defined by the Selected Start Object Id Ref and Selected End
+Object Id Ref is initiated.
+If the Selected State Sound Id Ref field is set to 255(0xFF), no sound data is
+associated with the selected state of this button.
+Selected
+Start Object
+Id Ref
+This field specifies the ObjectID of the first Object in a sequence, which
+shall be used to present this button in the selected state.
+Selected End
+Object Id Ref
+This field specifies the ObjectID of the last Object in a sequence, which
+shall be used to present this button in the selected state.
+Selected
+Repeat Flag
+This field specifies whether the animation sequence defined by the Selected Start
+Object Id Ref and Selected End Object Id Ref shall be continuously repeated. If the
+Selected Start Object Id Ref and Selected End Object Id Ref fields have the same
+value, the Selected Repeat Flag shall be set to a value of False.
+Value Definition
+False The animation sequence shall not be continuously repeated.
+True The animation sequence shall be continuously repeated.
+Activated
+State Sound
+Id Ref
+If Activated State Sound Id Ref field is not set to 255(0xFF), this field specifies a
+sound_id value of sound data in the sound.bdmv file which shall be presented when
+this button is changed to the activated state. The sound playback starts when the
+animation sequence defined by the Activated Start Object Id Ref and Activated End
+Object Id Ref is initiated.
+If the Activated State Sound Id Ref field is set to 255(0xFF), no sound data is
+--- page 51 ---
+Interactive Menu Components 51
+© 2009-2010 DVDLogic Software
+associated with the activated state of this button.
+Activated
+Start Object
+Id Ref
+This field specifies the ObjectID of the first Object in a sequence, which
+shall be used to present this button in the activated state.
+Activated End
+Object Id Ref
+This field specifies the ObjectID of the last Object in a sequence, which
+shall be used to present this button in the activated state.
+Width Read only field, which is specified in the Object identified by the Normal Start
+Object Id Ref field (if exist) or Activated Start Object Id Ref field (if exist) or .
+Selected Start Object Id Ref field (if exist) in that order.
+Height Read only field, which is specified in the Object identified by the Normal Start
+Object Id Ref field (if exist) or Activated Start Object Id Ref field (if exist) or .
+Selected Start Object Id Ref field (if exist) in that order.
+1. For normal, selected and activated state descriptions above, when Start Object Id Ref and End
+Object Id Ref are set to 65535(0xFFFF) no Object shall be presented.
+2. For normal, selected and activated state descriptions above, all Objects with an ObjectID
+between Start Object Id Ref and End Object Id Ref shall exist (except when (1) above applies).
+All referenced Objects for normal, selected and activated states shall have the same
+object_width and object_height.
+3. For normal, selected and activated state descriptions above, if Start Object Id Ref and End
+Object Id Ref have the same value, only one Object shall be presented for the corresponding
+Button state.
+4. For normal, selected and activated state descriptions above, if Start Object Id Ref differs from
+End Object Id Ref, the sequence of Objects so described should be presented with the
+animation frame-rate described by Page Animation Frame Rate Code. If Start Object Id Ref has
+a smaller field value than End Object Id Ref, then the sequence of Objects start from the
+ObjectID value indicated by Start Object Id Ref and include every ObjectID value up to (and
+including) the ObjectID value indicated by End Object Id Ref. If Start Object Id Ref has a larger
+field value than End Object Id Ref, then the sequence of Objects shall start from the ObjectID
+value indicated by Start Object Id Ref and include every ObjectID value down to (and including)
+the ObjectID value indicated by End Object Id Ref.
+--- page 52 ---
+IG Editor52
+© 2009-2010 DVDLogic Software
+4 Player Registers
+4.1 General Purpose Registers (GPRs)
+General Purpose Registers (GPRs) 
+A GPR stores a fixed length variable. The GPR stores the variable as a 32-bit unsigned integer. The
+BD-ROM Player has 4096 GPRs in total.
+GPRs are written in the program as a number value in square brackets. For example: [5] — GPR 5.
+--- page 53 ---
+Player Registers 53
+© 2009-2010 DVDLogic Software
+4.2 Player Status Registers (PSRs)
+Player Status Registers (PSRs) 
+A PSR stores a fixed length variable. The PSR stores the variable as a 32-bit unsigned integer. The
+BD-ROM Player has 128 PSRs including reserved ones in total.
+PSRs are written in the program in three equivalent forms:
+1. Number in the curly brackets: {5};
+2. Name in the curly brackets: {Chapter};
+3. Name with number in the round brackets in the curly brackets: {Chapter(5)}
+PSR
+number
+Name Meaning Type
+0 InteractiveGraphics Interactive Graphics Stream Number.
+Initial Value: 1
+0 : Reserved
+1 to 32 : Interactive Graphics stream
+number
+Others : reserved
+Playback
+Status
+1 PrimaryAudio Primary Audio Stream Number.
+Initial Value: 0xFF
+0 : Reserved
+1 to 32 : Primary audio stream number
+0xFF : Primary audio stream is not
+selected or no Primary audio stream
+Others : reserved
+Playback
+Status
+2 PGPiPPGTextST PG TextST Stream Number and
+PiP PG TextST Stream Number.
+Initial Value: 0x0FFF0FFF
+disp_s_flag:
+0 : Display of both “PG textST stream”
+and “PiP PG textST stream” is disable
+1 : Display of both “PG textST stream”
+and “PiP PG textST stream” is enable
+PiP_PG_textST_valid_flag:
+0 : The PG TextST stream number
+defined in PSR2 shall be used when a
+Secondary video stream is displayed in
+the current PlayItem presentation
+1 : The PiP PG TextST stream number
+Playback
+Status
+--- page 54 ---
+IG Editor54
+© 2009-2010 DVDLogic Software
+defined in PSR2 shall be used when a
+Secondary video stream is displayed in
+the current PlayItem presentation
+PG TextST stream number:
+0 : Reserved
+1 to 255 : PG TextST stream number
+0x0FFF : PG TextST stream number is
+not selected or no PG TextST stream
+Others : reserved
+PiP PG TextST stream number:
+0 : Reserved
+1 to 255 : PiP PG TextST stream number
+0x0FFF : PiP PG TextST stream number
+is not selected or no PiP PG TextST
+stream
+Others : reserved
+3 Angle Angle Number.
+Initial Value: 1
+0 : Reserved
+1 to 9 : Angle number 
+Others : reserved
+Playback
+Status
+4 Title Title Number.
+Initial Value: 0xFFFF
+0xFFFF: title_number value for
+FirstPlayback
+0 : title_number value for TopMenu
+1 to 999 : title_number values for Titles
+Others : reserved
+Playback
+Status
+5 Chapter Chapter Number.
+Initial Value: 0xFFFF
+0 : Reserved
+1 to 999 : chapter_number
+0xFFFF : Chapter number is invalid
+Others : reserved
+Playback
+Status
+6 PlayList PlayList id.
+Initial Value: 0
+0 to 1999 : PlayList_id
+Others : reserved
+Playback
+Status
+7 PlayItem PlayItem id. Playback
+Status
+--- page 55 ---
+Player Registers 55
+© 2009-2010 DVDLogic Software
+Initial Value: 0
+0 to 998 : PlayItem_id
+8 PresentationTime Presentation Time in 45kHz.
+Initial Value: 0
+The PSR8 represents presentation time in
+the playing interval from IN_time until
+OUT_time of the current PlayItem,
+measured in units of a 45 kHz clock.
+The PSR8 is reset to an IN_time value of
+the PlayItem() at the start of the PlayItem
+presentation.
+0 to 0xFFFFFFFF : Presentation Time
+Playback
+Status
+9 Timer Navigation Timer.
+Initial Value: 0
+The navigation timer is cancelled on
+transfer to a different Title (including
+TopMenu) from the Title which is currently
+under playback. When the Title / TopMenu
+playback is terminated, navigation timer is
+cancelled.
+0 to 300 : Remaining Timer Value (in
+second)
+Others : reserved
+Playback
+Status
+10 SelectedButton Button id in Selected State.
+Initial value: 0xFFFF
+0 to 0x1FDF: Selected Button id
+0xFFFF : Button id is invalid
+Others : reserved
+Playback
+Status
+11 MenuPage Page id.
+Initial Value: 0
+0 to 0xFE : Page id
+Others : reserved
+Playback
+Status
+12 SelectedStyle User Style Number.
+Initial value: 0xFF
+1 to 25 : user_style_number
+0xFF : User Style is not selected
+Others : reserved
+Playback
+Status
+--- page 56 ---
+IG Editor56
+© 2009-2010 DVDLogic Software
+13 Parental Parental Level. Represents the age for the
+parental control.
+0 to 255 : User’s age
+Others : reserved
+Player
+Setting
+14 SecondaryAudioVideo Secondary Audio Stream Number
+and
+Secondary Video Stream Number
+Initial Value: 0x0FFFF
+disp_v_flag:
+0 : Presentation of Secondary Video is
+disable
+1 : Presentation of Secondary Video is
+enable
+disp_a_flag:
+0 : Presentation of Secondary Audio is
+disable
+1 : Presentation of Secondary Audio is
+enable
+Secondary Video Size:
+0x0 : Presentation of Secondary video is
+scaled according to pip_scale[i] values in
+pip_metadata of the current PlayItem.
+0xF : Presentation of Secondary video is
+scaled to the size of full screen regardless
+of pip_scale[i] values in pip_metadata of
+the current PlayItem.
+Secondary video stream number:
+0 : Reserved
+1 to 32 : Secondary video stream number
+0xFE : Indicating that the current state is
+at the “Valid” state, but the Secondary
+video stream is not selected
+0xFF : Secondary video stream is not
+selected, or No Secondary video stream
+Others : reserved
+Secondary audio stream number:
+0 : Reserved
+1 to 32 : Secondary audio stream number
+0xFF : Secondary audio stream is not
+selected, or No Secondary audio stream
+Others : reserved
+Playback
+Status
+15 AudioCapability Player Capability for Audio Player
+Setting
+16 AudioLanguage Language Code for Audio Player
+--- page 57 ---
+Player Registers 57
+© 2009-2010 DVDLogic Software
+The PSR16 contains the Initial Language
+Code for the Audio stream. The language
+codes shall be according to ISO 639-2/T
+(Each code represents a names of
+language by three-character), and shall be
+coded according to ISO 646.
+0xFFFFFF : Not Specified
+Others : Language Code
+Setting
+17 PGTSLanguage Language Code for Presentation Graphics
+and Text subtitle
+The PSR17 contains the Initial Language
+Code for the Presentation Graphics
+stream and the Text
+subtitle stream. The language codes shall
+be according to ISO 639-2/T (Each code
+represents a names of language by three-
+character), and shall be coded according
+to ISO 646.
+0xFFFFFF : Not Specified
+Others : Language Code
+Player
+Setting
+18 MenuLanguage Language Code for Menu Description
+The PSR18 contains the Menu
+Description. The language codes shall be
+according to ISO 639-2/T (Each code
+represents a names of language by three-
+character), and shall be coded according
+to ISO 646.
+0xFFFFFF : Not Specified
+Others : Language Code
+Player
+Setting
+19 Country Country Code
+The PSR19 represents the Country code
+that is set in the BD-ROM Player. The
+country codes shall be according to ISO
+3166-1 (Each code represents a names of
+country by two-character), and shall be
+coded according to ISO 646.
+0xFFFF : Not Specified
+Others : Country Code
+Player
+Setting
+20 Region Region Code
+The PSR20 represents the Region code of
+the BD-ROM Player.
+Player
+Setting
+--- page 58 ---
+IG Editor58
+© 2009-2010 DVDLogic Software
+0000 0001b: Region A Player
+0000 0010b: Region B Player
+0000 0100b: Region C Player
+Others: reserved
+21~28 - reserved Player
+Setting
+29 VideoCapability Player Capability for Video Player
+Setting
+30 TextCapability Player Capability for Text Subtitle Player
+Setting
+31 PlayerProfileVersion Profile / Version number
+Profile5 indicator:
+0:BD-ROM Player which complies with BD-
+ROM Profile 1, Profile 2 or Profile 3
+1:BD-ROM Player which complies with BD-
+ROM Profile 5. When the Profile 5
+indicator value is set to 1, the Player
+Profile value shall be set to 0011b.
+Player Profile:
+0000b : BD-ROM Player which complies
+with BD-ROM Profile 1 without some
+functionality
+0001b : BD-ROM Player which complies
+with BD-ROM Profile 1 with all the
+functions
+0011b : BD-ROM Player which complies
+with BD-ROM Profile 2 or BD-ROM Profile
+5.
+1000b : BD-ROM Player which complies
+with BD-ROM Profile 3
+Others : Reserved
+Player Version:
+0000 0010 0100 0000b (0x0240): BD-
+ROM Player which complies with “System
+Description Blu-ray Disc Read-Only
+Format, Part 3: Audio Visual Basic
+Specifications Version 2.4”.
+Others : reserved
+Player
+Setting
+32~35 - reserved
+36 BackupTitle Back-up Register for PSR4 Playback
+Status
+37 BackupChapter Back-up Register for PSR5 Playback
+--- page 59 ---
+Player Registers 59
+© 2009-2010 DVDLogic Software
+Status
+38 BackupPlayList Back-up Register for PSR6 Playback
+Status
+39 BackupPlayItem Back-up Register for PSR7 Playback
+Status
+40 BackupPresentationTime Back-up Register for PSR8 Playback
+Status
+41 - reserved
+42 BackupSelectedButton Back-up Register for PSR10 Playback
+Status
+43 BackupMenuPage Back-up Register for PSR11 Playback
+Status
+44 BackupSelectedStyle Back-up Register for PSR12 Playback
+Status
+45~47 - reserved
+48 CharacteristicTextCapability
+(48)
+Player Capability for Characteristic Text
+Subtitle
+The PSR48~61 contain text subtitle
+capability of the BD-ROM Player for each
+language code defined in ISO 639-2/T
+(Each code represents a names of
+language by three-character).
+[PSR48]
+b31 b30 b29 b28 b27 b26 b25 b24
+abk ace ach ada aar afh afr afa
+b23 b22 b21 b20 b19 b18 b17 b16
+aka akk sqi ale alg tut amh apa
+b15 b14 b13 b12 b11 b10 b9 b8
+ara arc arp arn arw hye art asm
+b7 b6 b5 b4 b3 b2 b1 b0
+ath aus map ava ave aw a aym aze
+[PSR49]
+b31 b30 b29 b28 b27 b26 b25 b24
+ban bat bal bam bai bad bnt bas
+b23 b22 b21 b20 b19 b18 b17 b16
+bak eus btk bej bel bem ben ber
+b15 b14 b13 b12 b11 b10 b9 b8
+bho bih bik bin bis bra bre bug
+b7 b6 b5 b4 b3 b2 b1 b0
+Player
+Setting
+--- page 60 ---
+IG Editor60
+© 2009-2010 DVDLogic Software
+bul bua mya cad car cat cau ceb
+[PSR50]
+b31 b30 b29 b28 b27 b26 b25 b24
+cel cai chg cmc cha che chr chy
+b23 b22 b21 b20 b19 b18 b17 b16
+chb zho chn chp cho chu chk chv
+b15 b14 b13 b12 b11 b10 b9 b8
+cop cor cos cre mus crp cpe cpf
+b7 b6 b5 b4 b3 b2 b1 b0
+cpp hrv cus ces dak dan day del
+[PSR51]
+b31 b30 b29 b28 b27 b26 b25 b24
+din div doi dgr dra dua nld dum
+b23 b22 b21 b20 b19 b18 b17 b16
+dyu dzo efi egy eka alx eng enm
+b15 b14 b13 b12 b11 b10 b9 b8
+ang epo est ew e ew o fan fat fao
+b7 b6 b5 b4 b3 b2 b1 b0
+fij fin fiu fon fra frm fro fry
+[PSR52]
+b31 b30 b29 b28 b27 b26 b25 b24
+fur ful gaa gla glg lug gay gba
+b23 b22 b21 b20 b19 b18 b17 b16
+gez kat deu gmh goh gem gil gon
+b15 b14 b13 b12 b11 b10 b9 b8
+gor got grb grc ell grn guj gw i
+b7 b6 b5 b4 b3 b2 b1 b0
+hai hau haw heb her hil him hin
+[PSR53]
+b31 b30 b29 b28 b27 b26 b25 b24
+hmo hit hmn hun hup iba isl ibo
+b23 b22 b21 b20 b19 b18 b17 b16
+ijo ilo inc ine ind ina ile iku
+b15 b14 b13 b12 b11 b10 b9 b8
+ipk ira gle mga sga iro ita jpn
+--- page 61 ---
+Player Registers 61
+© 2009-2010 DVDLogic Software
+b7 b6 b5 b4 b3 b2 b1 b0
+jaw jrb jpr kab kac kal kam kan
+[PSR54]
+b31 b30 b29 b28 b27 b26 b25 b24
+kau kaa kar kas kaw kaz kha khm
+b23 b22 b21 b20 b19 b18 b17 b16
+khi kho kik kmb kin kir kom kon
+b15 b14 b13 b12 b11 b10 b9 b8
+kok kor kos kpe kro kua kum kur
+b7 b6 b5 b4 b3 b2 b1 b0
+kru kut lad lah lam lao lat lav
+[PSR55]
+b31 b30 b29 b28 b27 b26 b25 b24
+ltz lez lin lit loz lub lua lui
+b23 b22 b21 b20 b19 b18 b17 b16
+lun luo lus mkd mad mag mai mak
+b15 b14 b13 b12 b11 b10 b9 b8
+mlg msa mal mlt mdr man mni mno
+b7 b6 b5 b4 b3 b2 b1 b0
+glv mri mar chm mah mw r mas myn
+[PSR56]
+b31 b30 b29 b28 b27 b26 b25 b24
+men mic min mis moh mol mkh lol
+b23 b22 b21 b20 b19 b18 b17 b16
+mon mos mul mun nah nau nav nde
+b15 b14 b13 b12 b11 b10 b9 b8
+nbl ndo nep new nia nic ssa niu
+b7 b6 b5 b4 b3 b2 b1 b0
+non nai nor nub nym nya nyn nyo
+[PSR57]
+b31 b30 b29 b28 b27 b26 b25 b24
+nzi oci oji ori orm osa oss oto
+b23 b22 b21 b20 b19 b18 b17 b16
+pal pau pli pam pag pan pap paa
+b15 b14 b13 b12 b11 b10 b9 b8
+fas peo phi phn pon pol por pra
+--- page 62 ---
+IG Editor62
+© 2009-2010 DVDLogic Software
+b7 b6 b5 b4 b3 b2 b1 b0
+pro pus que roh raj rap rar roa
+[PSR58]
+b31 b30 b29 b28 b27 b26 b25 b24
+ron rom run rus sal sam smi smo
+b23 b22 b21 b20 b19 b18 b17 b16
+sad sag san sat srd sas sco sel
+b15 b14 b13 b12 b11 b10 b9 b8
+sem srp srr shn sna sid bla snd
+b7 b6 b5 b4 b3 b2 b1 b0
+sin sit sio den sla slk slv sog
+[PSR59]
+b31 b30 b29 b28 b27 b26 b25 b2
+4
+som son snk w en nso sot sai spa
+b23 b22 b21 b20 b19 b18 b17 b1
+6
+suk sux sun sus sw a ssw sw e syr
+b15 b14 b13 b12 b11 b10 b9 b8
+tgl tah tai tgk tmh tam tat tel
+b7 b6 b5 b4 b3 b2 b1 b0
+ter tet tha bod tig tir tem tiv
+[PSR60]
+b31 b30 b29 b28 b27 b26 b25 b24
+tli tpi tkl tog ton tsi tso tsn
+b23 b22 b21 b20 b19 b18 b17 b16
+tum tur ota tuk tvl tyv tw i uga
+b15 b14 b13 b12 b11 b10 b9 b8
+uig ukr umb und urd uzb vai ven
+b7 b6 b5 b4 b3 b2 b1 b0
+vie vol vot w ak w al w ar w as cym
+[PSR61]
+b31 b30 b29 b28 b27 b26 b25 b24
+w ol xho sah yao yap yid yor ypk
+b23 b22 b21 b20 b19 b18 b17 b16
+--- page 63 ---
+Player Registers 63
+© 2009-2010 DVDLogic Software
+znd zap zen zha zul zun
+b15 b14 b13 b12 b11 b10 b9 b8
+b7 b6 b5 b4 b3 b2 b1 b0
+(Language Code):
+0 : Text subtitle corresponding language
+code is incapable on the BD-ROM Player
+1 : Text subtitle corresponding language
+code is capable on the BD-ROM Player
+49 CharacteristicTextCapability
+(49)
+50 CharacteristicTextCapability
+(50)
+51 CharacteristicTextCapability
+(51)
+52 CharacteristicTextCapability
+(52)
+53 CharacteristicTextCapability
+(53)
+54 CharacteristicTextCapability
+(54)
+55 CharacteristicTextCapability
+(55)
+56 CharacteristicTextCapability
+(56)
+57 CharacteristicTextCapability
+(57)
+58 CharacteristicTextCapability
+(58)
+59 CharacteristicTextCapability
+(59)
+60 CharacteristicTextCapability
+(60)
+61 CharacteristicTextCapability
+(61)
+62~95 - reserved
+96~111 reserved for BD system use reserved for BD system use
+112~127 - reserved
+--- page 64 ---
+IG Editor64
+© 2009-2010 DVDLogic Software
+5 How to Create new IES:
+5.1 1. Create new empty IES
+1. Create new empty IES
+1. Create new Project through main menu "File"->"New Project"
+2. We can see the new project in tree then. Using popup menu or button on Toolbar we can add
+DisplaySet.
+
+--- page 65 ---
+How to Create new IES: 65
+© 2009-2010 DVDLogic Software
+3. We can see new DisplaySet in tree. Select it and through popup menu or Toolbar we can add at
+least one Page. You can also add several Pages.
+4. We can see the new Page in tree. Select it and through popup menu or Toolbar button we can
+add new Buttons Group "BOG". You can add "BOG" for every button.
+Description how to add new button is here...
+Description how to add new navigation commands is here...
+5. After Interactive Menu creation we need to create IES file. Use main menu "File"->"Export Ies
+File".
+--- page 66 ---
+IG Editor66
+© 2009-2010 DVDLogic Software
+
+--- page 67 ---
+How to Create new IES: 67
+© 2009-2010 DVDLogic Software
+5.2 2. Add new button
+2. Add new button to existing IES
+1. Select needed Page in Explorer Tree.
+2. Add new Button Group (BOG) through popup menu or toolbar button.
+--- page 68 ---
+IG Editor68
+© 2009-2010 DVDLogic Software
+3. We can see new button in Project Explorer Tree and in Page Designer.
+
+--- page 69 ---
+How to Create new IES: 69
+© 2009-2010 DVDLogic Software
+4. Adding button images. Go to "Objects and Palettes" Tab and click on "Add Palette" button in
+toolbar.
+5. We can see new palette. Now we need to click on "Add Object" button 3 times in toolbar. We
+need to add 3 objects because for 3 possible states: normal, activated and selected.
+--- page 70 ---
+IG Editor70
+© 2009-2010 DVDLogic Software
+6. Adding 3 images to 3 objects from files through popup menu "Import Object". 
+--- page 71 ---
+How to Create new IES: 71
+© 2009-2010 DVDLogic Software
+7. We can see our 3 images now. But we need to re-calculate palette to add new colors to our
+empty palette. Click on "Recalculate Palette" on toolbar.
+--- page 72 ---
+IG Editor72
+© 2009-2010 DVDLogic Software
+8. Go To Page Designer. And select our button in Project Explorer Tree. We can see empty button
+in Page Designer. Also we see values 65535 in Property Editor for current button in fields "Normal
+Start Object", "Normal End Object", the same value for Selected and Activated.
+--- page 73 ---
+How to Create new IES: 73
+© 2009-2010 DVDLogic Software
+9. Change fields "Normal", "Selected" and "Activated" for our just added Object IDs. If button image
+does not appeared then go to "Object and Palettes" tab and click once again on toolbar button
+"Recalculate Palette".  
+--- page 74 ---
+IG Editor74
+© 2009-2010 DVDLogic Software
+10. After we uncheck lock button on toolbar we can move our button to the center of Page Designer.
+Or you can specify any location manually in "Horizontal Position" and "Vertical Position" in Property
+Editor.
+--- page 75 ---
+How to Create new IES: 75
+© 2009-2010 DVDLogic Software
+We can go to "Source" Panel later and write any navigation commands for button behaviour after
+clicking.
+--- page 76 ---
+IG Editor76
+© 2009-2010 DVDLogic Software
+5.3 3. Add second button
+3. Add second button
+1. Select Page in Project Explorer tree and add new BOG using popup menu "Add BOG".
+2. You can see new Button in the just added BOG. Go to "Objects and Palettes" Tab and click on
+"Add Object" 3 times for 3 states - normal, activated and selected.
+--- page 77 ---
+How to Create new IES: 77
+© 2009-2010 DVDLogic Software
+3. Import images from file accordingly to these 3 new objects. Then go to Property Editor and
+change Object ID references and click on "Recalculate Palette". 
+--- page 78 ---
+IG Editor78
+© 2009-2010 DVDLogic Software
+4. Go to Page Designer tab. You can see your new button in the upper left corner. You can also
+move it by mouse to any new position.
+
+--- page 79 ---
+How to Create new IES: 79
+© 2009-2010 DVDLogic Software
+5. Now we need to set links between this two buttons. That mean when focus will go after user click
+Left/Right/Up/Down on remote control while playback the interactive menu. We will set all directions
+to second button from first and accordingly all links to first button from second. IGEditor show
+arrows for every direction from one button to another. You can disable the arrows clicking on special
+buttons on toolbar.
+
+--- page 80 ---
+IG Editor80
+© 2009-2010 DVDLogic Software
+5.4 4. Change button image
+4. Change button image
+Describe sequence of actions that need for changing button object. At first, select button of Page
+Editor. You’ll see objects related of selected button of Object Panel. And then choose object for
+replacement.
+ 
+After double clicking on selected object or pressing button Enter we move to tab «Objects &
+Palettes» automatically. Doing that, cell in the table according to choosing object and page’s palette
+from this button will be selected.
+Please, pay attention to selected which can be not from current button but also Composition object
+and other button. Elements related of selected object reflect in the top left corner of toolbar of tab
+«Objects & Palettes».
+The list of related elements doesn’t depend on object and palette. That’s why all cells of the one row
+table have the same list.
+Let’s say, we’d like edit existent object of external graph editor. Save it as 32 bits PNG file pressing
+--- page 81 ---
+How to Create new IES: 81
+© 2009-2010 DVDLogic Software
+button «Export object». After appearing dialogs for saving file select name and path for PNG file.
+Object is presented two-dimensional table with indicated cells as color palette’s index from 0 till 255.
+That is why object without any relation of the palette isn’t displayed picture. The same object with
+different palettes can be displayed different pictures. During saving PNG file for final picture use
+palette from column current cell.
+After changing PNG file of external graph editor we can download this file on our object’s place.
+Use button «Import object» for doing that.
+--- page 82 ---
+IG Editor82
+© 2009-2010 DVDLogic Software
+In dialogue opening file choose our edited PNG file. Opening image file will be automatically adapted
+according current palette as choosing every pixel of image maximal closer to color of the palette.
+
+--- page 83 ---
+How to Create new IES: 83
+© 2009-2010 DVDLogic Software
+Palette may unfit edited image as it could be distorted in adapting to palette.
+Turning on/off the button «Show original» we may compare original picture with adapted one
+according palette.
+. 
+--- page 84 ---
+IG Editor84
+© 2009-2010 DVDLogic Software
+The example bellow illustrates how adapted picture have been distorted because of green color
+absence in palette, though it is used in picture. If adapted quality isn’t right for us, we can
+recalculate palette with  button «Recalculate Palette». But it should be remembered, such action
+can take long.
+After recalculating palette we could see shade of green in it and our picture is much closer to
+original one. 
+--- page 85 ---
+How to Create new IES: 85
+© 2009-2010 DVDLogic Software
+
+--- page 86 ---
+IG Editor86
+© 2009-2010 DVDLogic Software
+
+--- page 87 ---
+How to Create new IES: 87
+© 2009-2010 DVDLogic Software
+5.5 5. Add and change navigation commands
+5. Add and change navigation commands
+1. Select needed button in tree or "Page Designer". Go to "Source Panel". We can see navigation
+commands for selected button if they are present.
+2. Write our command for execution after button clicked. If commands syntax are correct, we must
+see appropriate message in log. In another case, commands will not be assigned to current button.
+--- page 88 ---
+IG Editor88
+© 2009-2010 DVDLogic Software
+3. After commands entering is finished we need to click toolbar button "Compilation" in order to
+finally assign the commands to the current button. We must see log message "Compiled
+successfully".
+--- page 89 ---
+How to Create new IES: 89
+© 2009-2010 DVDLogic Software
+
+--- page 90 ---
+IG Editor90
+© 2009-2010 DVDLogic Software
+6 License
+The license - IGEditor v1.0
+Copyright (C) 2009-2010 DVDLogic Software. All rights reserved.      
+http://www.dvd-logic.com
+support@dvd-logic.com
+You should carefully read the following terms and conditions before using this software. Your use of
+this software indicates your acceptance of this license agreement and warranty.
+* DVDLogic Software exclusively owns all copyrights to IGEditor.
+* You can use the trial Demo version for evaluation purposes during a test period. To continue using
+IGEditor after test period is expired you must order the licensed version. Otherwise you must remove
+the program from your computer.
+* One LICENSED copy of this product may be used by one and only one of the following ways:
+  1) Personally by a single person, who uses the software on one or more computers
+  2) Installed on a single workstation used nonsimultaneously by multiple people
+* The sale of and/or distribution of licensed copies of this software is strictly forbidden. It is a
+violation of this agreement to loan, rent, lease, borrow, or transfer the use of licensed copies of
+DVDLogic software products.
+* The trial Demo version of IGEditor may be freely distributed, provided the distribution package is
+not modified. No person or company may charge a fee for the distribution of IGEditor without written
+permission from the copyright holder.
+* The evaluator/user/buyer/owner is not allowed to attempt to reverse engineer, disassemble or
+decompile IGEditor.
+* THIS SOFTWARE IS PROVIDED "AS IS" WITHOUT WARRANTY OF ANY KIND, EITHER
+EXPRESSED OR IMPLIED, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE. THE ENTIRE RISK AS TO
+THE QUALITY AND PERFORMANCE OF THE SOFTWARE IS WITH YOU. SHOULD THE
+SOFTWARE PROVE DEFECTIVE, YOU ASSUME THE COST OF ALL NECESSARY SERVICING,
+REPAIR OR CORRECTION.
+* DVDLogic Software IS NOT RESPONSIBLE FOR ANY DAMAGES HATSOEVER, INCLUDING
+LOSS OF INFORMATION, INTERRUPTION OF BUSINESS, PERSONAL INJURY AND/OR ANY
+DAMAGE OR CONSEQUENTIAL DAMAGE WITHOUT LIMITATION, INCURRED BEFORE, DURING
+OR AFTER THE USE OF OUR PRODUCTS.
+* IGEditor may not be used for authoring of unlicensed IG streams. Any attempts to use this
+software in an un-athorized way is not the responsibility of DVDLogic Software. 
+(1) Benefits for registered users
+Full version installation packet
+Free updates of all minor versions 
+Free technical support by e-mail
+New versions and updates notification by e-mail
+Upgrades for any new major version of this software with discount
+(2) Order single license
+--- page 91 ---
+License 91
+© 2009-2010 DVDLogic Software
+The licensed product may be used by one and only one of the following ways:
+    1) Personally by a single person, who uses the software on one or more computers
+    2) Installed on a single workstation used nonsimultaneously by multiple people
+(3) Order on-line via credit card
+This is the fastest and easiest way. Ordering is performed using secure servers (SSL), ensuring that
+your confidential information remains confidential.
+(4) Getting the latest information
+If you have additional questions please contact support@dvd-logic.com
+You can always get the latest ordering information at http://www.dvd-logic.com
+--- page 92 ---
+IG Editor92
+© 2009-2010 DVDLogic Software
+7 Order online
+Order online IGEditor Full version
+To order software you have to fill the form on the page of DVDLogic Software.
+Fill Order form
+--- page 93 ---
+Order online 93
+© 2009-2010 DVDLogic Software
+8 Support and service
+Support and service
+We provide unlimited information support for all registered users by e-mail for 12 month at
+least.
+Please use this links if you have any questions:
+http://www.dvd-logic.com
+support@dvd-logic.com
+--- page 94 ---
+IG Editor94
+© 2009-2010 DVDLogic Software

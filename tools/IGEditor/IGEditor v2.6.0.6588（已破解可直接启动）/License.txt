@@ -1,0 +1,51 @@
+The license - IGEditor version 2.6
+Copyright (C) 2009-2016, DVDLogic Software. All rights reserved.  
+ 
+http://www.dvd-logic.com     
+support@dvd-logic.com  
+ 
+ You should carefully read the following terms and conditions before using this software. Your use of this software indicates your acceptance of this license agreement and warranty.  
+
+* DVDLogic Software exclusively owns all copyrights to IGEditor.  
+* You can use the trial version for evaluation purposes during a test period. To continue using IGEditor after test period is expired you must order the licensed version. Otherwise you must remove the program from your computer.  
+* One LICENSED copy of this product may be used by one and only one of the following ways:  
+  1) Personally by a single person, who uses the software on one or more computers  
+  2) Installed on a single workstation used nonsimultaneously by multiple people  
+* The sale of and/or distribution of licensed copies of this software is strictly forbidden. It is a violation of this agreement to loan, rent, lease, borrow, or transfer the use of licensed copies of DVDLogic software products.  
+* The trial demo version of IGEditor may be freely distributed, provided the distribution package is not modified. No person or company may charge a fee for the distribution of IGEditor without written permission from the copyright holder.  
+* The evaluator/user/buyer/owner is not allowed to attempt to reverse engineer, disassemble or decompile IGEditor.  
+* THIS SOFTWARE IS PROVIDED "AS IS" WITHOUT WARRANTY OF ANY KIND, EITHER EXPRESSED OR IMPLIED, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE. THE ENTIRE RISK AS TO THE QUALITY AND PERFORMANCE OF THE SOFTWARE IS WITH YOU. SHOULD THE SOFTWARE PROVE DEFECTIVE, YOU ASSUME THE COST OF ALL NECESSARY SERVICING, REPAIR OR CORRECTION.  
+* DVDLogic Software IS NOT RESPONSIBLE FOR ANY DAMAGES HATSOEVER, INCLUDING LOSS OF INFORMATION, INTERRUPTION OF BUSINESS, PERSONAL INJURY AND/OR ANY DAMAGE OR CONSEQUENTIAL DAMAGE WITHOUT LIMITATION, INCURRED BEFORE, DURING OR AFTER THE USE OF OUR PRODUCTS.  
+* IGEditor may not be used for authoring of unlicensed Blu-ray disks. Any attempts to use this software in an un-athorized way is not the responsibility of DVDLogic Software.  
+ 
+ 
+(1) Benefits for registered users  
+ 
+  
+ ·   Full version installation packet  
+ ·   Free updates of all minor versions for 12 month at least  
+ ·   Free technical support by e-mail for the same time period  
+ ·   New versions and updates notification by e-mail  
+ ·   Upgrades for any new major version of this software with discount  
+ 
+  
+(2) Order single license  
+ 
+ 
+The licensed product may be used by one and only one of the following ways:  
+ 
+1) Personally by a single person, who uses the software on one or more computers  
+2) Installed on a single workstation used nonsimultaneously by multiple people  
+ 
+
+
+(3) Order on-line via credit card  
+ 
+This is the fastest and easiest way. Ordering is performed using secure servers (SSL), ensuring that your confidential information remains confidential.  
+ 
+  
+(4) Getting the latest information  
+ 
+  
+If you have additional questions please contact support@dvd-logic.com  
+You can always get the latest ordering information at http://www.dvd-logic.com  

@@ -767,8 +767,8 @@ public static class Strings
             "  --version  显示程序版本、编译时间与运行时信息后退出",
             "  --version  Show program version, build time and runtime info, then exit"),
         ["help.cmdSelfTest"] = (
-            "  --selftest <报告>  核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / SUP 时间轴偏移 / 在线更新纯逻辑（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2）",
-            "  --selftest <report>  Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / SUP timeline shift / online-update pure logic (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure)"),
+            "  --selftest <报告>  核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / SUP 时间轴偏移 / PGS 边界规则 / 在线更新纯逻辑 / 静音 AC-3 合成（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2）",
+            "  --selftest <report>  Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / SUP timeline shift / PGS boundary rules / online-update pure logic / silent AC-3 synthesis (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure)"),
         ["help.cmdDump"] = (
             "  --dump <作业文件>  扫描盘结构，列出所有播放列表与其流（作业文件两行：BDMV 路径、报告路径）",
             "  --dump <job file>  Scan the disc structure and list all playlists and their streams (job file: 2 lines — BDMV path, report path)"),
@@ -791,8 +791,11 @@ public static class Strings
             "  --thdinfo <文件> <报告>  TrueHD / MLP 解析自检（帧数、采样率、声道、时长；--dtsinfo 也会自动识别）",
             "  --thdinfo <file> <report>  TrueHD / MLP parse self-check (frames, sample rate, channels, duration; --dtsinfo auto-detects too)"),
         ["help.cmdMkAc3"] = (
-            "  --mkac3 <输入THD> <输出AC3> <码率kbps> <报告>  生成 TrueHD 的 AC-3 伴轨（调 ffmpeg 解码 + 编码；报告给出源/输出时长、声道、码率、大小）",
-            "  --mkac3 <input THD> <output AC3> <bitrate kbps> <report>  Create the AC-3 companion track for a TrueHD stream (calls ffmpeg to decode + encode; report lists source/output duration, channels, bitrate, size)"),
+            "  --mkac3 <输入THD> <输出AC3> <码率kbps> <报告>  生成 TrueHD 的 AC-3 伴轨（调 ffmpeg 解码 + 编码；报告给出源/输出时长、声道、码率、大小；若只需兼容占位，可用 --mkac3silent，不依赖 ffmpeg）",
+            "  --mkac3 <input THD> <output AC3> <bitrate kbps> <report>  Create the AC-3 companion track for a TrueHD stream (calls ffmpeg to decode + encode; report lists source/output duration, channels, bitrate, size). If only a compatibility placeholder is needed, use --mkac3silent instead — no ffmpeg required"),
+        ["help.cmdMkAc3Silent"] = (
+            "  --mkac3silent <输出AC3> <时长毫秒> <码率kbps> <声道数> <报告>  直接合成静音 AC-3 伴轨（不依赖 ffmpeg；帧头 CRC 正确、1/2/6 声道、码率 32~640，内容为纯静音，仅供兼容占位）",
+            "  --mkac3silent <output AC3> <duration ms> <bitrate kbps> <channels> <report>  Synthesize a silent AC-3 companion track directly (no ffmpeg; correct frame-header CRCs, 1/2/6 channels, 32–640 kbps, pure silence — for compatibility placeholder use only)"),
         ["help.cmdSup"] = (
             "  --sup <作业文件>  SUP 字幕文件信息（作业文件两行：SUP 路径、报告路径）",
             "  --sup <job file>  SUP subtitle file info (job file: 2 lines — SUP path, report path)"),

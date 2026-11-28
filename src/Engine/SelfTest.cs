@@ -20,9 +20,12 @@ namespace BDTool.Engine;
 ///   H. TrueHD + AC-3 伴轨（AUDPAIR）—— 同一 PID 两条子流（0x72 / 0x76）按 PTS 交错、
 ///      PES 头 / PTS 步进（75 / 2880）与 PMT 单条 0x83 + 11 字节 ES_info
 ///   I. SupShift —— SUP 时间轴整体偏移：显示集切组（PCS…END）、整组丢弃、段字节守恒、0 偏移逐字节一致
+///   K. PGS 边界规则 —— 调色板 0xFF 透明 / T<14 黑化、ODS 分片拼接、纯调色板更新、淡入淡出合并、len 自检
 ///   J. 在线更新 —— 版本号解析/比较、GitHub releases/latest JSON 与资产选择、releases.atom 解析与
 ///      资产名推导、失败分类（限流 / 网络不可达 / 不存在）、结果缓存有效期与正文编码、
 ///      sha256 digest、更新 zip 载荷校验、旧文件保留规则 / --apply-update 参数解析（纯逻辑，不联网）
+///   L. 静音 AC-3 合成（SilentAc3）—— 帧数 / 帧长按码率、CRC1/CRC2 按 A/52 多项式自洽、
+///      时长向上取整（纯合成数据，不依赖 ffmpeg）
 ///
 /// 输出约定：每项一行 "✓ 名称" 或 "✗ 名称 — 原因"；素材缺失的检查记 "⚠ 跳过 名称 — 原因"；
 /// 末尾汇总 "通过 X / 失败 Y"。临时文件全部放在 %TEMP%\bdtool_selftest\ 下，结束时删除。
@@ -79,7 +82,9 @@ public static class SelfTest
             RunTrueHd(c, tempDir);
             RunAudioPair(c, tempDir);
             RunSupShift(c, tempDir);
+            RunPgsRules(c, tempDir);
             RunUpdate(c, tempDir);
+            RunSilentAc3(c, tempDir);
         }
         catch (Exception ex)
         {
@@ -1362,6 +1367,261 @@ public static class SelfTest
         return list;
     }
 
+    // ================================================================ K. PGS 边界规则（调色板 / ODS 分片 / 淡入淡出 / len 自检）
+
+    /// <summary>
+    /// 合成 SUP 验证 PGS 边界规则（移植自 SubtitleEdit libse/BluRaySup 的成熟规则）：
+    /// K1 0xFF 恒透明；K2 T&lt;14 黑化；K3 两个 ODS 分片按 seq 拼成一个对象；
+    /// K4 只有 PCS+PDS 的调色板更新组不报错且标记 PaletteUpdateOnly；
+    /// K5 同 object 连续 3 个纯调色板 PCS 合并后剩 1 个（保留最后一帧）；
+    /// K6 len 字段越界时截断解析并记 warning（不抛异常）；
+    /// K7 EpochStart 清空调色板（不继承上一个 epoch 的残留）；
+    /// K8 缺 last_in_seq 的 ODS 对象被丢弃且不崩溃。
+    /// </summary>
+    private static void RunPgsRules(Checklist c, string tempDir)
+    {
+        c.Line("");
+        c.Line("【K】PGS 边界规则：调色板 0xFF 透明 / T<14 黑化、ODS 分片拼接、纯调色板更新、淡入淡出合并、len 自检（合成数据）");
+
+        // 共用的最小显示集构件：PCS(11B 头，可带 1 个 object) / PDS / ODS
+        static byte[] Pcs(int paletteId, bool paletteUpdate, int objectId = -1,
+            PgsCompositionState state = PgsCompositionState.Normal)
+        {
+            var d = new byte[11 + (objectId >= 0 ? 8 : 0)];
+            d[0] = 0x07; d[1] = 0x80;   // video_width  = 1920
+            d[2] = 0x04; d[3] = 0x38;   // video_height = 1080
+            d[4] = 0x10;                // frame_rate  = 23.976
+            d[5] = 0x00; d[6] = 0x01;   // composition_number
+            d[7] = (byte)state;
+            d[8] = (byte)(paletteUpdate ? 0x80 : 0x00);
+            d[9] = (byte)paletteId;
+            d[10] = (byte)(objectId >= 0 ? 1 : 0);
+            if (objectId >= 0)
+            {
+                d[11] = (byte)(objectId >> 8);
+                d[12] = (byte)objectId;
+            }
+            return d;
+        }
+
+        static byte[] Pds(int paletteId, int version, params (byte Index, byte Y, byte Cr, byte Cb, byte T)[] entries)
+        {
+            var d = new byte[2 + entries.Length * 5];
+            d[0] = (byte)paletteId;
+            d[1] = (byte)version;
+            for (int i = 0; i < entries.Length; i++)
+            {
+                int o = 2 + i * 5;
+                d[o] = entries[i].Index;
+                d[o + 1] = entries[i].Y;
+                d[o + 2] = entries[i].Cr;
+                d[o + 3] = entries[i].Cb;
+                d[o + 4] = entries[i].T;
+            }
+            return d;
+        }
+
+        static byte[] OdsFirst(int objectId, int version, int width, int height, byte[] data, bool last = false)
+        {
+            var d = new byte[11 + data.Length];
+            d[0] = (byte)(objectId >> 8); d[1] = (byte)objectId;
+            d[2] = (byte)version;
+            d[3] = (byte)(0x80 | (last ? 0x40 : 0x00));
+            int declared = data.Length;          // 只记录；合成用例不依赖该字段判定完整性
+            d[4] = (byte)(declared >> 16); d[5] = (byte)(declared >> 8); d[6] = (byte)declared;
+            d[7] = (byte)(width >> 8); d[8] = (byte)width;
+            d[9] = (byte)(height >> 8); d[10] = (byte)height;
+            Buffer.BlockCopy(data, 0, d, 11, data.Length);
+            return d;
+        }
+
+        static byte[] OdsCont(int objectId, int version, int seq, byte[] data, bool last)
+        {
+            var d = new byte[4 + data.Length];
+            d[0] = (byte)(objectId >> 8); d[1] = (byte)objectId;
+            d[2] = (byte)version;
+            d[3] = (byte)((last ? 0x40 : 0x00) | (seq & 0x3F));
+            Buffer.BlockCopy(data, 0, d, 4, data.Length);
+            return d;
+        }
+
+        static byte[] Sup(params (long Pts, byte Type, byte[] Data)[] records)
+        {
+            var all = new List<byte>();
+            foreach (var (pts, type, data) in records)
+            {
+                int size = data.Length;
+                void Be32(long v)
+                {
+                    all.Add((byte)(v >> 24)); all.Add((byte)(v >> 16));
+                    all.Add((byte)(v >> 8)); all.Add((byte)v);
+                }
+                all.Add(0x50); all.Add(0x47);
+                Be32(pts); Be32(pts); all.Add(type);
+                all.Add((byte)(size >> 8)); all.Add((byte)size);
+                all.AddRange(data);
+            }
+            return all.ToArray();
+        }
+
+        var noData = Array.Empty<byte>();
+        // 调色板：0xFF 项文件里 T=255（按规则必须仍透明）；索引 1 的 T=10（黑化）；索引 2 正常色。
+        var palettePcs = Pcs(0, paletteUpdate: false);
+        var palettePds = Pds(0, 0,
+            (0xFF, 250, 128, 128, 255),
+            (1, 250, 40, 40, 10),
+            (2, 100, 200, 50, 200));
+        var paletteSup = Sup((90000, 0x16, palettePcs), (90000, 0x14, palettePds), (90000, 0x80, noData));
+
+        c.Item("K1 调色板索引 0xFF 恒为全透明（文件里 T=255 也一样）", () =>
+        {
+            var sets = PgsReader.ReadDisplaySets(paletteSup, out var warns);
+            Must(sets.Count == 1, $"显示集数 {sets.Count} ≠ 1");
+            var palette = sets[0].Palette;
+            Must(palette != null, "显示集没有解析出调色板");
+            var e = palette!.GetEntry(0xFF);
+            Must(e.IsTransparent, "0xFF 项没有判为透明");
+            Must(e.T == 0, $"0xFF 项有效 alpha = {e.T}，应为 0");
+            Must(e.Rgb == 0x000000, $"0xFF 项 RGB = 0x{e.Rgb:X6}，应为 0x000000");
+            Must(warns.Count == 0, "纯调色板显示集不应产生警告：" + string.Join("；", warns));
+
+            // 文件路径入口（ReadDisplaySets(string, out)）与内存入口一致
+            var path = Path.Combine(tempDir, "K_palette.sup");
+            File.WriteAllBytes(path, paletteSup);
+            var sets2 = PgsReader.ReadDisplaySets(path, out var warns2);
+            Must(sets2.Count == 1, $"文件入口显示集数 {sets2.Count} ≠ 1");
+            Must(sets2[0].Palette!.GetEntry(0xFF).IsTransparent, "文件入口的 0xFF 项没有判为透明");
+            Must(warns2.Count == 0, "文件入口不应产生警告：" + string.Join("；", warns2));
+        });
+
+        c.Item("K2 调色板 T<14 的索引按全黑处理（T=10 → RGB 0x000000）", () =>
+        {
+            var sets = PgsReader.ReadDisplaySets(paletteSup, out _);
+            var palette = sets[0].Palette;
+            Must(palette != null, "显示集没有解析出调色板");
+            var black = palette!.GetEntry(1);
+            Must(black.IsBlack, "T=10 项没有判为黑化");
+            Must(!black.IsTransparent, "T=10 项不应判为全透明");
+            Must(black.T == 10, $"T=10 项有效 alpha = {black.T}，应为 10");
+            Must(black.Rgb == 0x000000, $"T=10 项 RGB = 0x{black.Rgb:X6}，应为 0x000000");
+            var normal = palette.GetEntry(2);
+            Must(!normal.IsBlack && !normal.IsTransparent, "T=200 的正常色被误判为黑化/透明");
+            Must(normal.Rgb != 0, "T=200 的正常色 RGB 不应为 0");
+        });
+
+        c.Item("K3 两个 ODS 分片（seq 0/1）按 object_id+seq 拼成一个对象", () =>
+        {
+            var sup = Sup(
+                (90000, 0x16, Pcs(0, paletteUpdate: false, objectId: 0)),
+                (90000, 0x15, OdsFirst(0, 0, 4, 2, new byte[] { 1, 2, 3, 4, 5 })),
+                (90000, 0x15, OdsCont(0, 0, 1, new byte[] { 6, 7 }, last: true)),
+                (90000, 0x80, noData));
+            var sets = PgsReader.ReadDisplaySets(sup, out var warns);
+            Must(sets.Count == 1, $"显示集数 {sets.Count} ≠ 1");
+            var set = sets[0];
+            Must(set.PcsSegmentIndex == 0, $"PcsSegmentIndex = {set.PcsSegmentIndex}，应为 0");
+            Must(set.HasOds, "显示集没有标记 HasOds");
+            Must(!set.IsPaletteUpdateOnly, "带 ODS 的显示集不应标记为纯调色板更新");
+            Must(set.Objects.Count == 1, $"拼接出的对象数 {set.Objects.Count} ≠ 1");
+            var obj = set.Objects[0];
+            Must(obj.ObjectId == 0, $"对象 id {obj.ObjectId} ≠ 0");
+            Must(obj.FragmentCount == 2, $"对象分片数 {obj.FragmentCount} ≠ 2");
+            Must(obj.IsComplete, "对象未标记为完整");
+            Must(obj.ImageData.Length == 7, $"对象数据长度 {obj.ImageData.Length} ≠ 7（5+2）");
+            Must(BytesEqual(obj.ImageData, new byte[] { 1, 2, 3, 4, 5, 6, 7 }), "对象数据不是两片按 seq 顺序拼接");
+            Must(warns.Count == 0, "完整分片对象不应产生警告：" + string.Join("；", warns));
+        });
+
+        c.Item("K4 只有 PCS+PDS（无 ODS）的调色板更新组：不报错并标记 PaletteUpdateOnly", () =>
+        {
+            var sup = Sup(
+                (90000, 0x16, Pcs(0, paletteUpdate: true, objectId: 0)),
+                (90000, 0x14, Pds(0, 1, (1, 100, 200, 50, 128))),
+                (90000, 0x80, noData));
+            var sets = PgsReader.ReadDisplaySets(sup, out var warns);
+            Must(sets.Count == 1, $"显示集数 {sets.Count} ≠ 1");
+            var set = sets[0];
+            Must(set.IsPaletteUpdate, "PCS 的 palette_update_flag 没有解析出来");
+            Must(set.IsPaletteUpdateOnly, "纯调色板更新组没有标记 PaletteUpdateOnly");
+            Must(!set.HasOds, "该组不应有 ODS");
+            Must(set.HasPaletteData, "该组应标记有 PDS");
+            Must(warns.Count == 0, "纯调色板更新组不应因缺 ODS 报错：" + string.Join("；", warns));
+        });
+
+        c.Item("K5 淡入淡出：同 object 连续 3 个纯调色板 PCS 合并后只剩 1 个（保留最后一帧）", () =>
+        {
+            var sup = Sup(
+                (1000, 0x16, Pcs(0, paletteUpdate: true, objectId: 0)),
+                (1000, 0x14, Pds(0, 1, (1, 100, 200, 50, 40))),
+                (1000, 0x80, noData),
+                (2000, 0x16, Pcs(0, paletteUpdate: true, objectId: 0)),
+                (2000, 0x14, Pds(0, 2, (1, 100, 200, 50, 120))),
+                (2000, 0x80, noData),
+                (3000, 0x16, Pcs(0, paletteUpdate: true, objectId: 0)),
+                (3000, 0x14, Pds(0, 3, (1, 100, 200, 50, 220))),
+                (3000, 0x80, noData));
+            var sets = PgsReader.ReadDisplaySets(sup, out var warns);
+            Must(sets.Count == 3, $"合并前显示集数 {sets.Count} ≠ 3");
+            Must(warns.Count == 0, "淡入淡出显示集不应产生警告：" + string.Join("；", warns));
+
+            var merged = PgsReader.MergeFadeDisplaySets(sets, out int removed);
+            Must(removed == 2, $"合并移除数 {removed} ≠ 2");
+            Must(merged.Count == 1, $"合并后显示集数 {merged.Count} ≠ 1");
+            Must(merged[0].Pts == 3000, $"保留的显示集 PTS {merged[0].Pts} ≠ 3000（应保留最后一帧）");
+            Must(merged[0].Palette!.Version == 3, $"保留的调色板版本 {merged[0].Palette!.Version} ≠ 3（应保留最后一帧调色板）");
+
+            var mergedByReader = PgsReader.ReadDisplaySets(sup, out var warns2, mergeFadeDisplaySets: true);
+            Must(mergedByReader.Count == 1, $"ReadDisplaySets(mergeFadeDisplaySets:true) 显示集数 {mergedByReader.Count} ≠ 1");
+            Must(warns2.Any(w => w.Contains("已合并淡入淡出显示集")), "开启合并后应记录一条合并 warning");
+        });
+
+        c.Item("K6 len 字段越界：按实际可读字节截断并记 warning，不抛异常", () =>
+        {
+            var head = Sup(
+                (90000, 0x16, Pcs(0, paletteUpdate: false)),
+                (90000, 0x14, Pds(0, 0, (1, 100, 200, 50, 200))));
+            var corrupt = new List<byte>(head);
+            // 伪造最后一条 END 记录：声明 200 字节，但文件在此结束
+            corrupt.AddRange(new byte[] { 0x50, 0x47, 0x00, 0x01, 0x5F, 0x90, 0x00, 0x01, 0x5F, 0x90, 0x80, 0x00, 0xC8 });
+
+            var sets = PgsReader.ReadDisplaySets(corrupt.ToArray(), out var warns);
+            Must(sets.Count == 1, $"显示集数 {sets.Count} ≠ 1");
+            Must(warns.Any(w => w.Contains("按实际可读")), "缺少“按实际可读字节截断处理”的 warning：" + string.Join("；", warns));
+            Must(warns.Any(w => w.Contains("缺少 END")), "截断后应记录“缺少 END”的 warning：" + string.Join("；", warns));
+        });
+
+        c.Item("K7 EpochStart 清空调色板：不继承上一个 epoch 的残留", () =>
+        {
+            var sup = Sup(
+                (1000, 0x16, Pcs(0, paletteUpdate: false, state: PgsCompositionState.EpochStart)),
+                (1000, 0x14, Pds(0, 0, (1, 100, 200, 50, 200))),
+                (1000, 0x80, noData),
+                (2000, 0x16, Pcs(0, paletteUpdate: false)),
+                (2000, 0x80, noData),
+                (3000, 0x16, Pcs(0, paletteUpdate: false, state: PgsCompositionState.EpochStart)),
+                (3000, 0x80, noData));
+            var sets = PgsReader.ReadDisplaySets(sup, out var warns);
+            Must(sets.Count == 3, $"显示集数 {sets.Count} ≠ 3");
+            Must(sets[0].IsEpochStart, "第一组没有识别为 EpochStart");
+            Must(sets[0].Palette != null, "EpochStart 组自身的 PDS 没有解析出调色板");
+            Must(sets[1].Palette != null, "同一 epoch 内后续显示集应继承调色板");
+            Must(sets[2].Palette == null, "新 EpochStart 没有清空上一个 epoch 的调色板");
+            Must(warns.Count == 0, "EpochStart 清空不应产生警告：" + string.Join("；", warns));
+        });
+
+        c.Item("K8 缺 last_in_seq 的 ODS 对象：丢弃并记 warning，不崩溃", () =>
+        {
+            var sup = Sup(
+                (90000, 0x16, Pcs(0, paletteUpdate: false, objectId: 0)),
+                (90000, 0x15, OdsFirst(0, 0, 4, 2, new byte[] { 1, 2, 3 }, last: false)),
+                (90000, 0x80, noData));
+            var sets = PgsReader.ReadDisplaySets(sup, out var warns);
+            Must(sets.Count == 1, $"显示集数 {sets.Count} ≠ 1");
+            Must(sets[0].Objects.Count == 0, $"不完整对象不应进入结果（实际 {sets[0].Objects.Count} 个）");
+            Must(warns.Any(w => w.Contains("不完整")), "缺少对象不完整的 warning：" + string.Join("；", warns));
+        });
+    }
+
     /// <summary>逐字段核对一个双子流 PES：头 / 子流标记 / PTS / 载荷。</summary>
     private static void MustPesShape(byte[] pes, byte marker, long pts, byte[] payload, int index)
     {
@@ -2106,6 +2366,160 @@ public static class SelfTest
             using var es = entry.Open();
             es.Write(data);
         }
+    }
+
+    // ================================================================ L. 静音 AC-3 合成（SilentAc3）
+
+    /// <summary>
+    /// L1 生成 10 秒 640 kbps 5.1 → 313 帧 × 2560 字节、Ac3File 回读一致；
+    /// L2 按 AC-3 CRC-16 多项式（0x8005）重算 CRC1/CRC2：CRC1 覆盖区余数为 0、CRC2 字段等于尾段余数、
+    ///    整帧（去同步字）余数为 0，改动 1 个数据字节必然失配（证明 CRC 真正覆盖音频数据）；
+    /// L3 不同码率（192 / 448 / 640）× 声道（1 / 2 / 6）的帧长 = 码率 / 250 千字节（48 kHz 即 kbps × 4 字节）；
+    /// L4 时长向上取整：10 秒理论 312.5 帧 → 313 帧，实际时长误差 &lt; 1 帧（32 ms）；1/32/33 ms 边界。
+    /// 全部为纯合成数据，不依赖 ffmpeg / 外部素材。
+    /// </summary>
+    private static void RunSilentAc3(Checklist c, string tempDir)
+    {
+        c.Line("");
+        c.Line("【L】静音 AC-3 合成（不依赖 ffmpeg）：帧长 / CRC / 时长精度（纯合成数据）");
+
+        c.Item("L1 生成 10 秒 640 kbps 6ch：313 帧 × 2560 字节、Ac3File 回读一致", () =>
+        {
+            var path = Path.Combine(tempDir, "L_silent_640_6ch.ac3");
+            var r = SilentAc3.Create(path, 10000, 640, 6);
+            Must(r.Frames == 313, $"帧数 {r.Frames} ≠ 313（ceil(10000/32)）");
+            Must(r.FrameBytes == 2560, $"帧长 {r.FrameBytes} ≠ 2560（640 kbps / 250 = 2.56 KB）");
+            Must(r.Channels == 6, $"返回声道 {r.Channels} ≠ 6");
+            Must(r.BitrateKbps == 640, $"返回码率 {r.BitrateKbps} ≠ 640");
+            Must(Math.Abs(r.DurationSeconds - 313 * 0.032) < 1e-9,
+                $"返回时长 {r.DurationSeconds:F4}s ≠ 313×32ms = 10.016s");
+            long fileBytes = new FileInfo(path).Length;
+            Must(fileBytes == 313L * 2560, $"文件 {fileBytes:N0} 字节 ≠ 313×2560 = {313L * 2560:N0}");
+
+            var a = Ac3File.LoadStreaming(path);
+            Must(a.Frames.Count == 313, $"Ac3File 回读帧数 {a.Frames.Count} ≠ 313");
+            Must(a.SampleRate == 48000, $"回读采样率 {a.SampleRate} ≠ 48000");
+            Must(a.Channels == 6, $"回读声道 {a.Channels} ≠ 6（acmod=7 + lfeon=1）");
+            Must(a.BitrateKbps == 640, $"回读码率 {a.BitrateKbps} ≠ 640");
+            Must(a.Frames.All(f => f.Size == 2560), "有帧的帧长 ≠ 2560 字节");
+        });
+
+        c.Item("L2 CRC：按 poly 0x8005 重算 CRC1/CRC2 与帧内一致，改 1 个数据字节必失配", () =>
+        {
+            var path = Path.Combine(tempDir, "L_silent_crc.ac3");
+            SilentAc3.Create(path, 96, 640, 6);                 // 3 帧，取第一帧做 CRC 验算
+            var frame = new byte[2560];
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                fs.ReadExactly(frame, 0, frame.Length);
+
+            int fs58 = ((frame.Length >> 2) + (frame.Length >> 4)) << 1;   // 5/8 帧长 = 1600
+            Must(fs58 == 1600, $"5/8 帧长 {fs58} ≠ 1600");
+
+            // CRC1 的定义：覆盖帧起始 2..5/8（含 crc1 字段本身、不含同步字）→ 余数必须为 0
+            Must(Ac3Crc16(frame, 2, fs58 - 2) == 0,
+                $"CRC1 覆盖区余数 = 0x{Ac3Crc16(frame, 2, fs58 - 2):X4} ≠ 0");
+
+            // 独立重算 CRC1：crc1 在它覆盖数据之前，用 x^(-(8·fs58-16)) mod P 把余数反算到字段位置
+            int crc1Field = (frame[2] << 8) | frame[3];
+            int crc1Raw = Ac3Crc16(frame, 4, fs58 - 4);
+            int crc1Want = (int)Ac3MulPoly(Ac3PowPoly(0x18005 >> 1, 8 * fs58 - 16), (uint)crc1Raw);
+            Must(crc1Field == crc1Want, $"CRC1 字段 0x{crc1Field:X4} ≠ 重算 0x{crc1Want:X4}");
+
+            // CRC2：帧尾字段 = 最后 3/8（不含 crc2 字段本身）的 CRC-16
+            int crc2Field = (frame[^2] << 8) | frame[^1];
+            int crc2Want = Ac3Crc16(frame, fs58, frame.Length - 2 - fs58);
+            Must(crc2Field == crc2Want, $"CRC2 字段 0x{crc2Field:X4} ≠ 重算 0x{crc2Want:X4}");
+
+            // 两段 CRC 都正确时，整帧（去同步字）的 CRC-16 余数必为 0（严格的解复用器就是这么查的）
+            Must(Ac3Crc16(frame, 2, frame.Length - 2) == 0,
+                $"整帧余数 = 0x{Ac3Crc16(frame, 2, frame.Length - 2):X4} ≠ 0");
+
+            // 敏感性：改 1 个数据字节（帧尾 3/8 的零填充区）后整帧余数必须非 0
+            var bad = (byte[])frame.Clone();
+            bad[fs58 + 64] ^= 0x01;
+            Must(Ac3Crc16(bad, 2, bad.Length - 2) != 0, "改动数据字节后 CRC 仍为 0（CRC 未覆盖数据）");
+        });
+
+        c.Item("L3 帧长 = 码率/250 千字节：192/448/640 kbps × 1/2/6 ch 组合", () =>
+        {
+            var cases = new (int Kbps, int Ch)[] { (192, 1), (192, 2), (192, 6), (448, 2), (448, 6), (640, 1), (640, 2), (640, 6) };
+            foreach (var (kbps, ch) in cases)
+            {
+                var path = Path.Combine(tempDir, $"L_silent_{kbps}_{ch}ch.ac3");
+                var r = SilentAc3.Create(path, 96, kbps, ch);            // 3 帧
+                int expectBytes = kbps * 4;                              // kbps/250 KB = kbps×4 字节
+                Must(r.FrameBytes == expectBytes, $"{kbps}k/{ch}ch 帧长 {r.FrameBytes} ≠ {expectBytes}（码率/250）");
+                Must(r.Frames == 3, $"{kbps}k/{ch}ch 帧数 {r.Frames} ≠ 3（96 ms / 32 ms）");
+
+                var a = Ac3File.LoadStreaming(path);
+                Must(a.Frames.Count == 3, $"{kbps}k/{ch}ch 回读帧数 {a.Frames.Count} ≠ 3");
+                Must(a.Frames.All(f => f.Size == expectBytes), $"{kbps}k/{ch}ch 回读有帧帧长 ≠ {expectBytes}");
+                Must(a.SampleRate == 48000, $"{kbps}k/{ch}ch 回读采样率 {a.SampleRate} ≠ 48000");
+                Must(a.Channels == ch, $"{kbps}k/{ch}ch 回读声道 {a.Channels} ≠ {ch}");
+                Must(a.BitrateKbps == kbps, $"{kbps}k/{ch}ch 回读码率 {a.BitrateKbps} ≠ {kbps}");
+            }
+        });
+
+        c.Item("L4 时长向上取整：10 秒 → 313 帧（10.016s，误差 16ms < 32ms）；1/32/33 ms 边界", () =>
+        {
+            var path = Path.Combine(tempDir, "L_silent_dur.ac3");
+            var r = SilentAc3.Create(path, 10000, 192, 2);
+            Must(r.Frames == 313, $"10 秒帧数 {r.Frames} ≠ 313（312.5 帧向上取整）");
+            Must(Math.Abs(r.DurationSeconds - 10.016) < 1e-9, $"实际时长 {r.DurationSeconds:F4}s ≠ 10.016s");
+            double errMs = r.Frames * 32.0 - 10000;                      // 16 ms
+            Must(errMs > 0 && errMs < 32, $"时长误差 {errMs} ms 不在 (0, 32) ms");
+
+            var (ms, frames) = (1L, 1);
+            var r1 = SilentAc3.Create(Path.Combine(tempDir, "L_silent_1ms.ac3"), ms, 192, 1);
+            Must(r1.Frames == frames, $"{ms} ms → {r1.Frames} 帧 ≠ {frames}");
+            var r32 = SilentAc3.Create(Path.Combine(tempDir, "L_silent_32ms.ac3"), 32, 192, 1);
+            Must(r32.Frames == 1, $"32 ms → {r32.Frames} 帧 ≠ 1");
+            var r33 = SilentAc3.Create(Path.Combine(tempDir, "L_silent_33ms.ac3"), 33, 192, 1);
+            Must(r33.Frames == 2, $"33 ms → {r33.Frames} 帧 ≠ 2");
+            Must(Math.Abs(r33.DurationSeconds - 0.064) < 1e-9, $"33 ms 实际时长 {r33.DurationSeconds:F3}s ≠ 0.064s");
+        });
+    }
+
+    // ---- AC-3 CRC 验算小工具（自检里独立实现一份，不复用 SilentAc3 的私有实现） ----
+
+    /// <summary>AC-3 CRC-16/ANSI：poly 0x8005、init 0、MSB-first、无最终异或（A/52 §7.10.1）。</summary>
+    private static int Ac3Crc16(byte[] data, int offset, int count)
+    {
+        int crc = 0;
+        for (int i = 0; i < count; i++)
+        {
+            crc ^= data[offset + i] << 8;
+            for (int b = 0; b < 8; b++)
+                crc = (crc & 0x8000) != 0 ? ((crc << 1) ^ 0x8005) & 0xFFFF : (crc << 1) & 0xFFFF;
+        }
+        return crc;
+    }
+
+    /// <summary>GF(2)[x]/(x^16+x^15+x^2+1) 乘法（17 位多项式 0x18005），用于把 CRC 反算到字段位置。</summary>
+    private static uint Ac3MulPoly(uint a, uint b)
+    {
+        uint c = 0;
+        while (a != 0)
+        {
+            if ((a & 1) != 0) c ^= b;
+            a >>= 1;
+            b <<= 1;
+            if ((b & (1u << 16)) != 0) b ^= 0x18005;
+        }
+        return c;
+    }
+
+    /// <summary>a^n（GF(2)[x]/(x^16+x^15+x^2+1)）。</summary>
+    private static uint Ac3PowPoly(uint a, int n)
+    {
+        uint r = 1;
+        while (n > 0)
+        {
+            if ((n & 1) != 0) r = Ac3MulPoly(r, a);
+            a = Ac3MulPoly(a, a);
+            n >>= 1;
+        }
+        return r;
     }
 
     // ================================================================ 断言 / 小工具

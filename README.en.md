@@ -33,7 +33,7 @@ discs (SSIF/MVC), plus version checks and online self-update.
 |---|---|
 | `--help` | Categorized command reference; exit code 0 |
 | `--version` | Program version, build time, runtime |
-| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / SUP timeline shift / online-update pure logic (version compare, API+Atom parsing, failure classification, cache, zip+sha256; synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
+| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / SUP timeline shift / PGS boundary rules / online-update pure logic / silent AC-3 synthesis (version compare, API+Atom parsing, failure classification, cache, zip+sha256; synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
 | `--dump <job file>` | Scan the disc structure and list every playlist with its streams (job file: two lines — BDMV path, report path) |
 | `--diag <BDMV> <report>` | Disc-type diagnosis: single-segment / seamless-branching / 3D, with playlist details and clip-reuse statistics |
 | `--verify <BDMV> <report>` | Integrity check: actual packet count per clip vs. the count declared in CLPI; detects truncation or replacement |
@@ -41,7 +41,8 @@ discs (SSIF/MVC), plus version checks and online self-update.
 | `--epscan <m2ts> <clpi> <report>` | EP_map scan cross-check (H.264 / HEVC) |
 | `--dtsinfo <file> <report>` | DTS / DTS-HD parsing self-check (frame count, channels, sample rate, duration) |
 | `--thdinfo <file> <report>` | TrueHD / MLP parsing self-check (frames, sample rate, channels, duration) |
-| `--mkac3 <input THD> <output AC3> <bitrate kbps> <report>` | Create the AC-3 companion track for a TrueHD stream (ffmpeg decode + encode); the report lists source/output duration, frames, channels, bitrate and size |
+| `--mkac3 <input THD> <output AC3> <bitrate kbps> <report>` | Create the AC-3 companion track for a TrueHD stream (ffmpeg decode + encode); the report lists source/output duration, frames, channels, bitrate and size. If only a compatibility placeholder is needed, use `--mkac3silent` — **no ffmpeg required** |
+| `--mkac3silent <output AC3> <duration ms> <bitrate kbps> <channels> <report>` | Synthesize a **silent AC-3 companion track** directly (no ffmpeg): correct frame-header CRCs, 1/2/6 channels, 32–640 kbps; pure silence, for compatibility placeholder use only (see `docs/silent-ac3.md`) |
 | `--sup <job file>` | SUP subtitle file information (job file: two lines — SUP path, report path) |
 | `--sup-shift <input SUP> <output SUP> <offset ms> <report>` | Shift the whole SUP (PGS) timeline: move each display set's PTS/DTS as a unit (negative = earlier); display sets that end up at/before time 0 are dropped as a whole (PCS and ODS together), then segment bytes and monotonicity are self-checked |
 | `--pidscan <m2ts> <report>` | PID packet-count statistics |
@@ -184,15 +185,27 @@ the **same PID** (PMT: a single `stream_type 0x83`; PES substream tags `0F 81 72
 = TrueHD and `0F 81 76` = AC-3). BDTool can reproduce that layout:
 
 ```
-# 1) Generate the 640 kbps AC-3 companion from the TrueHD elementary stream
-#    (requires ffmpeg on PATH, e.g. C:\ffmpeg\bin)
+# 1) Create the AC-3 companion (choose one)
+#    a) With ffmpeg: decode the TrueHD and re-encode real content
+#       (requires ffmpeg on PATH, e.g. C:\ffmpeg\bin)
 BDTool.exe --mkac3 "X:\audio\jpn.thd" "C:\audio\jpn_640k.ac3" 640 mkac3.txt
+#    b) Compatibility placeholder only: synthesize a silent AC-3 directly,
+#       no ffmpeg required (recommended; see docs/silent-ac3.md)
+#       --mkac3silent <output AC3> <duration ms> <bitrate kbps> <channels> <report>
+BDTool.exe --mkac3silent "C:\audio\jpn_640k.ac3" 5400000 640 6 silent.txt
 
 # 2) Interleave both streams into one new PID with AUDPAIR
 #      AUDPAIR=<PID>|<language>|<delay_ms>|<TrueHD path>|<AC3 path>
 BDTool.exe --apply2 job.txt
 ```
 
+- **Silent companion (`--mkac3silent`)**: the companion track only exists for
+  compatibility with older players, so its content does not have to match the feature.
+  Repeating one CRC-correct silent AC-3 frame is enough (at 48 kHz one frame is 1536
+  samples = 32 ms, frame bytes = bitrate/250 kilobytes): zero processes, zero encoding
+  loss. `--mkac3` instead decodes + encodes with ffmpeg, keeps the companion's real
+  content, but depends on ffmpeg and is lossy. Frame structure, CRC algorithm and
+  measurements are documented in **`docs/silent-ac3.md`**.
 - One PES per TrueHD frame (PTS step 75 ticks = 40 samples) and one PES per AC-3
   frame (PTS step 2880 ticks = 1536 samples = 32 ms); the two PES streams are
   interleaved into the same PID in PTS order.
@@ -493,6 +506,7 @@ src/Engine/
   Eac3File.cs       E-AC-3
   FfmpegTool.cs     ffmpeg / ffprobe location and invocation (used by --mkac3)
   Ac3Creator.cs     --mkac3: TrueHD → AC-3 companion track + report verification
+  SilentAc3.cs      --mkac3silent: ffmpeg-free silent AC-3 synthesis (frame BSI / dual CRC / read-back self-check)
   PgsReader.cs      SUP parsing
   SupFile.cs        SUP information
   SupShift.cs       SUP timeline shift (PCS…END display-set grouping, whole-set shift/drop, read-back self-check)

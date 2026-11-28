@@ -26,7 +26,7 @@
 |---|---|
 | `--help` | 分类命令速查，退出码 0 |
 | `--version` | 程序版本、编译时间、运行时 |
-| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / SUP 时间轴偏移 / 在线更新纯逻辑（版本比较、API+Atom 解析、失败分类、缓存、zip+sha256；合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
+| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / SUP 时间轴偏移 / PGS 边界规则 / 在线更新纯逻辑 / 静音 AC-3 合成（版本比较、API+Atom 解析、失败分类、缓存、zip+sha256；合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
 | `--dump <作业文件>` | 扫描盘结构，列出所有播放列表与其流（作业文件两行：BDMV 路径、报告路径） |
 | `--diag <BDMV> <报告>` | 盘类型诊断：单片盘 / 肉酱盘 / 3D 盘，附播放列表明细与 clip 复用统计 |
 | `--verify <BDMV> <报告>` | 完整性检查：每个 clip 实际包数 vs CLPI 声明，发现截断或替换 |
@@ -34,7 +34,8 @@
 | `--epscan <m2ts> <clpi> <报告>` | EP_map 扫描对拍（支持 H.264 / HEVC） |
 | `--dtsinfo <文件> <报告>` | DTS / DTS-HD / TrueHD 解析自检（自动识别类型） |
 | `--thdinfo <文件> <报告>` | TrueHD / MLP 解析自检（帧数、声道、采样率、位深、时长） |
-| `--mkac3 <输入THD> <输出AC3> <码率kbps> <报告>` | 从 TrueHD 生成 AC-3 伴轨（ffmpeg 解码 + 编码）；报告给出源/输出时长、帧数、声道、码率、大小 |
+| `--mkac3 <输入THD> <输出AC3> <码率kbps> <报告>` | 从 TrueHD 生成 AC-3 伴轨（ffmpeg 解码 + 编码）；报告给出源/输出时长、帧数、声道、码率、大小。若只需兼容占位，可用 `--mkac3silent`，**不依赖 ffmpeg** |
+| `--mkac3silent <输出AC3> <时长毫秒> <码率kbps> <声道数> <报告>` | 直接合成**静音 AC-3 伴轨**（不依赖 ffmpeg）：帧头 CRC 正确、1/2/6 声道、码率 32~640 kbps；内容为纯静音，仅供兼容占位（详见 `docs/silent-ac3.md`） |
 | `--sup <作业文件>` | SUP 字幕文件信息（作业文件两行：SUP 路径、报告路径） |
 | `--sup-shift <输入SUP> <输出SUP> <偏移毫秒> <报告>` | SUP（PGS）字幕时间轴整体偏移：按显示集整组平移 PTS/DTS（负数 = 提前），整组时间 ≤ 0 的显示集连 PCS/ODS 一起丢弃；写完自检段字节与单调性 |
 | `--pidscan <m2ts> <报告>` | PID 包数统计 |
@@ -161,14 +162,22 @@ GUI 里也有同样能力：打开 BDMV 后状态栏显示 `盘类型：3D 盘�
 `stream_type 0x83`，PES 子流标记 `0F 81 72` = TrueHD、`0F 81 76` = AC-3）。BDTool 可复刻这种结构：
 
 ```
-# 1) 从 TrueHD 裸流生成 640 kbps 的 AC-3 伴轨（需要 ffmpeg 在 PATH，如 C:\ffmpeg\bin）
+# 1) 生成 AC-3 伴轨（二选一）
+#    a) 有 ffmpeg：解码 TrueHD 再编码成真实内容（需要 ffmpeg 在 PATH，如 C:\ffmpeg\bin）
 BDTool.exe --mkac3 "X:\audio\日语.thd" "C:\audio\日语_640k.ac3" 640 mkac3.txt
+#    b) 只需兼容占位：直接合成静音 AC-3，不依赖 ffmpeg（推荐，见 docs/silent-ac3.md）
+#       --mkac3silent <输出AC3> <时长毫秒> <码率kbps> <声道数> <报告>
+BDTool.exe --mkac3silent "C:\audio\日语_640k.ac3" 5400000 640 6 silent.txt
 
 # 2) 用 AUDPAIR 把两条流交织进同一个新 PID（作业文件其余字段与普通 --apply2 相同）
 #      AUDPAIR=<PID>|<语言>|<延迟ms>|<TrueHD路径>|<AC3路径>
 BDTool.exe --apply2 job.txt
 ```
 
+- **静音伴轨（`--mkac3silent`）**：伴轨只用于兼容老播放机，内容不必与正片一致。直接重复一个
+  CRC 正确的静音 AC-3 帧即可（48 kHz 下一帧 1536 样本 = 32 ms，帧字节数 = 码率/250 千字节），
+  零进程、零编码损耗；`--mkac3` 则是 ffmpeg 解码 + 编码，保留伴轨内容但依赖 ffmpeg 且二次有损。
+  帧结构 / CRC 算法 / 实测验证见 **`docs/silent-ac3.md`**。
 - TrueHD 每帧一个 PES、PTS 步进 75 tick（40 样本）；AC-3 每帧一个 PES、PTS 步进 2880 tick（1536 样本 = 32 ms）；
   两条流按 PTS 顺序交错写入同一个 PID。
 - PMT 只有一个 0x83 条目，ES_info 11 字节（`05 04 "AC-3"` + Dolby 私有描述符，末字节立体声 0x05 / 多声道 0x0F）；
@@ -400,6 +409,7 @@ src/Engine/
   Eac3File.cs       E-AC-3
   FfmpegTool.cs     ffmpeg / ffprobe 定位与调用（--mkac3 用）
   Ac3Creator.cs     --mkac3：TrueHD → AC-3 伴轨 + 报告校验
+  SilentAc3.cs      --mkac3silent：免 ffmpeg 的静音 AC-3 合成（帧头 BSI / 双 CRC / 回读自检）
   PgsReader.cs      SUP 解析
   SupFile.cs        SUP 信息
   SupShift.cs       SUP 时间轴整体偏移（按 PCS…END 切显示集、整组平移/丢弃、回读自检）

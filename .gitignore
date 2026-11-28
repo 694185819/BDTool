@@ -1,4 +1,4 @@
-# ===== .NET 构建产物 =====
+﻿# ===== .NET 构建产物 =====
 bin/
 obj/
 *.pdb
@@ -47,7 +47,13 @@ PUSH.md
 __pycache__/
 *.py[cod]
 
-# �������Ŀ¼
+# �������Ŀ¼
 /win-x64/
 /dist/
 *.zip
+
+# 更新器日志
+update.log
+*.part
+.update_tmp/
+.update_backup*/
