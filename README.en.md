@@ -29,6 +29,7 @@ discs (SSIF/MVC).
 |---|---|
 | `--help` | Categorized command reference; exit code 0 |
 | `--version` | Program version, build time, runtime |
+| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / CLPI ProgramInfo / InjectGuard / timeline / sync bytes (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
 | `--dump <job file>` | Scan the disc structure and list every playlist with its streams (job file: two lines — BDMV path, report path) |
 | `--diag <BDMV> <report>` | Disc-type diagnosis: single-segment / seamless-branching / 3D, with playlist details and clip-reuse statistics |
 | `--verify <BDMV> <report>` | Integrity check: actual packet count per clip vs. the count declared in CLPI; detects truncation or replacement |
@@ -37,7 +38,7 @@ discs (SSIF/MVC).
 | `--dtsinfo <file> <report>` | DTS / DTS-HD parsing self-check (frame count, channels, sample rate, duration) |
 | `--sup <job file>` | SUP subtitle file information (job file: two lines — SUP path, report path) |
 | `--pidscan <m2ts> <report>` | PID packet-count statistics |
-| `--refs <BDMV> <report>` | Reference check: list the reference relationships between playlists and clips |
+| `--refs <BDMV> <report>` | Reference check: clip ↔ playlist ↔ movie object dependencies |
 | `--apply2 <job file>` | **Core**: single-segment injection (subtitle / audio / track removal + CLPI/MPLS rebuild) |
 | `--inject3d <job file> <report>` | **3D one-shot dual path**: inject the same set of new PIDs into both m2ts and SSIF, and update the 2D/3D playlists and CLPI |
 | `--iso <job file>` | ISO packaging (UDF 2.50 + automatic CERTIFICATE padding) |
@@ -171,6 +172,8 @@ PI=         PlayItem index (0-based, default 0)
 REMOVE=     PIDs to remove, comma-separated hex (optional)
 SUB=        PID|language|delay_ms|subtitle file path   (repeatable)
 AUD=        PID|language|delay_ms|audio file path      (repeatable)
+REPORT=     report file path (default: apply2.txt)
+OVERWRITE=  1 to allow overwriting an existing output file (default: refuse — preflight aborts with exit code 2 when the output exists)
 ```
 
 `--iso`: line 1 source directory, line 2 ISO path, line 3 volume label, line 4
@@ -276,6 +279,10 @@ tools/IGEditor etc.           Reference tools (GUI, not used by automation)
   Not distributed with this repository and not used by any automated flow; they
   are excluded through `.gitignore` (`tools/`, the related archives and the
   extracted directories).
+
+The code in this repository is released under the MIT license (see
+[LICENSE](LICENSE)); see [CONTRIBUTING.md](CONTRIBUTING.md) for the build,
+self-test and commit conventions.
 
 ---
 
