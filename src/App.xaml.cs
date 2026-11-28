@@ -16,6 +16,7 @@ public partial class App : Application
         "--dump", "--diag", "--verify", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--mkac3", "--sup", "--sup-shift", "--pidscan", "--refs",
         "--apply2", "--iso", "--guibuild", "--plan", "--split", "--injectclips", "--finish", "--mplsall",
         "--inject3d", "--selftest", "--marks", "--marks-set",
+        "--check-update", "--update", "--apply-update",
     };
 
     /// <summary>写报告文件，并把报告内容一并留一份到当前运行日志。</summary>
@@ -116,6 +117,11 @@ public partial class App : Application
             L.T("help.cmdIso"),
             L.T("help.cmdGuiBuild"),
             "",
+            L.T("help.groupUpdate"),
+            L.T("help.cmdCheckUpdate"),
+            L.T("help.cmdUpdate"),
+            L.T("help.cmdApplyUpdate"),
+            "",
             L.T("help.groupMarks"),
             L.T("help.cmdMarks"),
             L.T("help.cmdMarksSet"),
@@ -186,6 +192,184 @@ public partial class App : Application
         base.OnExit(e);
     }
 
+    // ================================================================ 在线更新（版本检测 / 下载 / 更新器）
+
+    /// <summary>
+    /// `--check-update`：打印当前版本 / 最新版本 / 是否有更新。
+    /// 退出码：0 无更新，1 有更新（可下载），3 网络或接口失败（含 Release 缺 win-x64 资产）。只读网络，不碰本地文件。
+    /// </summary>
+    private void RunCheckUpdate()
+    {
+        var r = UpdateChecker.CheckAsync().GetAwaiter().GetResult();
+        var sb = new StringBuilder();
+        sb.AppendLine(L.T("update.cliTitle"));
+        sb.AppendLine(L.T("update.cliRepo", UpdateChecker.RepositoryUrl));
+        sb.AppendLine(L.T("update.cliCurrent", r.CurrentVersion));
+        int exit;
+        if (r.Status != UpdateCheckStatus.Ok)
+        {
+            sb.AppendLine(L.T("update.cliLatestUnknown"));
+            sb.AppendLine(L.T("update.cliCheckFailed", r.ErrorMessage ?? ""));
+            exit = 3;
+        }
+        else
+        {
+            sb.AppendLine(L.T("update.cliLatest", r.LatestTag ?? "?", r.LatestVersion ?? "?"));
+            if (r.Asset != null)
+                sb.AppendLine(L.T("update.cliAsset", r.Asset.Name, UpdateChecker.FormatBytes(r.Asset.Size),
+                    r.Asset.Digest ?? L.T("update.cliNoDigest")));
+            sb.AppendLine(r.HasUpdate
+                ? L.T("update.cliAvailable", r.CurrentVersion, r.LatestVersion ?? "?")
+                : L.T("update.cliUpToDate", r.CurrentVersion));
+            if (r.HasUpdate && r.Asset == null)
+            {
+                sb.AppendLine(L.T("update.cliAssetMissing"));
+                exit = 3;
+            }
+            else
+            {
+                exit = r.HasUpdate ? 1 : 0;
+            }
+        }
+        var text = sb.ToString();
+        Console.Write(text);
+        RunLog.Append(text.TrimEnd());
+        Shutdown(exit);
+    }
+
+    /// <summary>
+    /// `--update [--yes]`：检查 → 下载（前台进度）→ 启动 %TEMP% 里的更新器 → 本进程退出（更新器等本进程退出后替换文件）。
+    /// 安装目录 = 本程序所在目录；下载包放 %TEMP%\BDTool_update\。
+    /// </summary>
+    private void RunUpdate(string[] args)
+    {
+        bool yes = args.Any(a => a.Equals("--yes", StringComparison.OrdinalIgnoreCase)
+                                 || a.Equals("-y", StringComparison.OrdinalIgnoreCase));
+        var sb = new StringBuilder();
+        void Out(string line) { Console.WriteLine(line); sb.AppendLine(line); }
+
+        Out(L.T("update.cliTitle"));
+        Out(L.T("update.cliRepo", UpdateChecker.RepositoryUrl));
+        Out(L.T("update.cliCurrent", UpdateChecker.CurrentVersion));
+        Out(L.T("update.cliChecking"));
+
+        var r = UpdateChecker.CheckAsync().GetAwaiter().GetResult();
+        if (r.Status != UpdateCheckStatus.Ok)
+        {
+            Out(L.T("update.cliCheckFailed", r.ErrorMessage ?? ""));
+            RunLog.Append(sb.ToString().TrimEnd());
+            Shutdown(3);
+            return;
+        }
+        Out(L.T("update.cliLatest", r.LatestTag ?? "?", r.LatestVersion ?? "?"));
+        if (!r.HasUpdate)
+        {
+            Out(L.T("update.cliUpToDate", r.CurrentVersion));
+            RunLog.Append(sb.ToString().TrimEnd());
+            Shutdown(0);
+            return;
+        }
+        if (r.Asset == null)
+        {
+            Out(L.T("update.cliAssetMissing"));
+            RunLog.Append(sb.ToString().TrimEnd());
+            Shutdown(3);
+            return;
+        }
+
+        Out(L.T("update.cliAvailable", r.CurrentVersion, r.LatestVersion ?? "?"));
+        Out(L.T("update.cliAsset", r.Asset.Name, UpdateChecker.FormatBytes(r.Asset.Size),
+            r.Asset.Digest ?? L.T("update.cliNoDigest")));
+        var notes = UpdateChecker.FirstLines(r.Body, 20);
+        if (notes.Length > 0)
+        {
+            Out("");
+            Out(L.T("update.cliNotes"));
+            Out(notes);
+            Out("");
+        }
+
+        if (!yes)
+        {
+            Out(L.T("update.cliConfirm"));
+            var answer = Console.ReadLine();
+            if (answer == null
+                || !(answer.Trim().Length == 0
+                     || answer.Trim().Equals("y", StringComparison.OrdinalIgnoreCase)
+                     || answer.Trim().Equals("yes", StringComparison.OrdinalIgnoreCase)))
+            {
+                Out(L.T("update.cliCancelled"));
+                RunLog.Append(sb.ToString().TrimEnd());
+                Shutdown(0);
+                return;
+            }
+        }
+
+        string zip;
+        try
+        {
+            var dir = UpdateChecker.CreateDownloadDirectory();
+            var dest = Path.Combine(dir, Path.GetFileName(r.Asset.Name));
+            Out(L.T("update.cliDownloading", dest));
+            int lastBucket = -1;
+            var progress = new ActionProgress<DownloadProgress>(p =>
+            {
+                int bucket = p.Percent < 0 ? -1 : p.Percent / 5;
+                if (bucket == lastBucket) return;
+                lastBucket = bucket;
+                Console.WriteLine(L.T("update.cliProgress",
+                    p.Percent < 0 ? "?" : p.Percent.ToString(CultureInfo.InvariantCulture),
+                    UpdateChecker.FormatBytes(p.Received),
+                    p.Total > 0 ? UpdateChecker.FormatBytes(p.Total) : "?"));
+            });
+            zip = UpdateChecker.DownloadAsync(r.Asset, dest, progress).GetAwaiter().GetResult();
+            Out(L.T("update.cliDownloaded", zip, UpdateChecker.FormatBytes(new FileInfo(zip).Length)));
+        }
+        catch (Exception ex)
+        {
+            Out(L.T("update.cliDownloadFailed", ex.Message));
+            RunLog.Append(sb.ToString().TrimEnd());
+            Shutdown(3);
+            return;
+        }
+
+        if (!SelfUpdater.Launch(zip, AppContext.BaseDirectory, out var launchMessage))
+        {
+            Out(L.T("update.cliLaunchFailed", launchMessage));
+            RunLog.Append(sb.ToString().TrimEnd());
+            Shutdown(5);
+            return;
+        }
+        Out(launchMessage);
+        Out(L.T("update.cliExitForUpdate"));
+        RunLog.Append(sb.ToString().TrimEnd());
+        Shutdown(0);
+    }
+
+    /// <summary>`--apply-update &lt;zip&gt; &lt;目标目录&gt; [--wait-pid N]`：更新器模式（内部命令，见 SelfUpdater）。</summary>
+    private void RunApplyUpdate(string[] args)
+    {
+        var parsed = SelfUpdater.ParseApplyArgs(args);
+        if (parsed == null)
+        {
+            Console.WriteLine(L.T("update.errApplyArgs"));
+            RunLog.Append(L.T("update.errApplyArgs"));
+            Shutdown(2);
+            return;
+        }
+        var (zip, target, waitPid) = parsed.Value;
+        var exit = SelfUpdater.Apply(zip, target, waitPid);
+        Shutdown(exit);
+    }
+
+    /// <summary>同步的进度回调（命令行下载进度按 5% 打一行，避免刷屏）。</summary>
+    private sealed class ActionProgress<T> : IProgress<T>
+    {
+        private readonly Action<T> _report;
+        public ActionProgress(Action<T> report) => _report = report;
+        public void Report(T value) => _report(value);
+    }
+
     protected override void OnStartup(StartupEventArgs e)
     {
         // 命令行文本语言：--lang zh|en 或环境变量 BDTOOL_LANG（默认中文；只影响本次进程，不写设置）
@@ -211,6 +395,27 @@ public partial class App : Application
         {
             PrintVersion();
             Shutdown(0);
+            return;
+        }
+
+        // 更新检查：只读网络，不下载、不碰安装目录（有更新退出码 1，无更新 0，网络失败 3）
+        if (e.Args.Length > 0 && e.Args[0] == "--check-update")
+        {
+            RunCheckUpdate();
+            return;
+        }
+
+        // 检查并下载安装（前台显示进度；被更新的进程退出后由 %TEMP% 里的更新器替换文件并启动新版本）
+        if (e.Args.Length > 0 && e.Args[0] == "--update")
+        {
+            RunUpdate(e.Args);
+            return;
+        }
+
+        // 内部命令：更新器模式（由 --update / GUI 自动以 %TEMP%\BDTool_update\updater_* 副本启动）
+        if (e.Args.Length > 0 && e.Args[0] == "--apply-update")
+        {
+            RunApplyUpdate(e.Args);
             return;
         }
 

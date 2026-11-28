@@ -35,6 +35,12 @@ public partial class MainWindow : Window
     private int _statusProgressPct;
     private bool _statusIsProgress;
 
+    // ---------- 在线更新状态 ----------
+    /// <summary>最近一次检查到的新版本（工具栏「有新版本」按钮点击时用）。</summary>
+    private UpdateCheckResult? _pendingUpdate;
+    /// <summary>检查 / 下载进行中（避免重复点击）。</summary>
+    private bool _updateBusy;
+
     public MainWindow(string? autoOpen = null, string? autoSup = null)
     {
         // 语言：优先读取上次保存的选择，没有则按系统区域判断（中文 → zh，否则 en）
@@ -55,6 +61,9 @@ public partial class MainWindow : Window
 
         LogLine(L.T("log.ready"));
         LogLine(L.T("log.versionNote"));
+
+        // 启动 3 秒后在后台检查更新（不阻塞界面；AutoCheckUpdate=0 可关闭）
+        Loaded += async (_, _) => await AutoCheckUpdateAsync();
 
         if (!string.IsNullOrWhiteSpace(autoOpen))
         {
@@ -105,7 +114,7 @@ public partial class MainWindow : Window
     /// <summary>把所有静态界面文字（含列头、提示、状态栏）刷新为当前语言。</summary>
     private void ApplyLanguage()
     {
-        Title = L.T("window.title");
+        Title = L.T("window.title", UpdateChecker.CurrentVersion);
 
         BtnOpen.Content = L.T("main.open");
         BtnOpen.ToolTip = L.T("main.openTip");
@@ -137,6 +146,15 @@ public partial class MainWindow : Window
         ChkDual3D.ToolTip = L.T("main.dual3dTip");
         BtnBuild.Content = L.T("main.build");
         BtnBuild.ToolTip = L.T("main.buildTip");
+
+        // 在线更新（检查更新按钮常驻；有新版本时前面的高亮按钮才显示）
+        BtnCheckUpdate.Content = L.T("update.checkButton");
+        BtnCheckUpdate.ToolTip = L.T("update.checkTip");
+        if (_pendingUpdate != null)
+        {
+            BtnNewVersion.Content = L.T("update.newVersionButton", _pendingUpdate.LatestTag ?? _pendingUpdate.LatestVersion);
+            BtnNewVersion.ToolTip = L.T("update.newVersionTip");
+        }
 
         BtnCancel.Content = L.T("status.cancel");
         BtnIso.Content = L.T("status.iso");
@@ -266,6 +284,284 @@ public partial class MainWindow : Window
         var dlg = new OpenFolderDialog { Title = L.T("dlg.openBdmvTitle") };
         if (dlg.ShowDialog() != true) return;
         Load(dlg.FolderName);
+    }
+
+    // ---------- 在线更新（GitHub Release 检查 / 下载 / 交给更新器） ----------
+
+    /// <summary>启动时后台检查：延迟 3 秒，不阻塞界面；AutoCheckUpdate=0 时跳过。</summary>
+    private async Task AutoCheckUpdateAsync()
+    {
+        if (IsAutoCheckDisabled())
+        {
+            LogLine(L.T("update.autoDisabled"));
+            return;
+        }
+        try
+        {
+            await Task.Delay(3000);
+        }
+        catch
+        {
+            return;
+        }
+        if (!IsLoaded) return;
+        await CheckUpdateAsync(manual: false);
+    }
+
+    private static bool IsAutoCheckDisabled()
+    {
+        var v = ReadSetting("AutoCheckUpdate");
+        if (string.IsNullOrWhiteSpace(v)) return false;
+        v = v.Trim();
+        return v == "0"
+               || v.Equals("false", StringComparison.OrdinalIgnoreCase)
+               || v.Equals("off", StringComparison.OrdinalIgnoreCase)
+               || v.Equals("no", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async void BtnCheckUpdate_Click(object sender, RoutedEventArgs e) => await CheckUpdateAsync(manual: true);
+
+    private async void BtnNewVersion_Click(object sender, RoutedEventArgs e)
+    {
+        if (_pendingUpdate == null) return;
+        var choice = ShowUpdateDialog(_pendingUpdate);
+        switch (choice)
+        {
+            case UpdateChoice.Download:
+                await DownloadAndApplyUpdateAsync(_pendingUpdate);
+                break;
+            case UpdateChoice.Skip:
+                WriteSetting("SkipVersion", _pendingUpdate.LatestTag ?? _pendingUpdate.LatestVersion ?? "");
+                LogLine(L.T("update.skippedLog", _pendingUpdate.LatestTag ?? _pendingUpdate.LatestVersion ?? ""));
+                break;
+            default:
+                break; // 稍后：什么都不做
+        }
+    }
+
+    /// <summary>
+    /// 检查更新（manual=true 时在状态栏 / 日志给出结果；自动检查只在日志写一行，网络失败静默）。
+    /// 有更新时显示工具栏「有新版本 vX.Y.Z」按钮，同时记住结果供点击使用。
+    /// </summary>
+    private async Task CheckUpdateAsync(bool manual)
+    {
+        if (_updateBusy) return;
+        _updateBusy = true;
+        BtnCheckUpdate.IsEnabled = false;
+        try
+        {
+            if (manual)
+            {
+                SetStatus("update.statusChecking");
+                LogLine(L.T("update.checking"));
+            }
+
+            var r = await UpdateChecker.CheckAsync();
+
+            if (r.Status != UpdateCheckStatus.Ok)
+            {
+                LogLine(L.T("update.checkFailedLog", r.ErrorMessage ?? ""));
+                if (manual) SetStatus("update.statusCheckFailed");
+                return;
+            }
+            if (!r.HasUpdate)
+            {
+                LogLine(L.T("update.latestLog", r.CurrentVersion, r.LatestVersion ?? "?"));
+                if (manual) SetStatus("update.statusLatest", r.CurrentVersion);
+                return;
+            }
+
+            // 自动检查：遵守「跳过此版本」；手动检查永远显示
+            if (!manual)
+            {
+                var skip = ReadSetting("SkipVersion");
+                if (!string.IsNullOrWhiteSpace(skip)
+                    && string.Equals(skip.Trim(), r.LatestTag, StringComparison.OrdinalIgnoreCase))
+                {
+                    LogLine(L.T("update.skippedLog", r.LatestTag ?? ""));
+                    return;
+                }
+            }
+
+            _pendingUpdate = r;
+            BtnNewVersion.Content = L.T("update.newVersionButton", r.LatestTag ?? r.LatestVersion ?? "?");
+            BtnNewVersion.ToolTip = L.T("update.newVersionTip");
+            BtnNewVersion.Visibility = Visibility.Visible;
+            LogLine(L.T("update.foundLog", r.LatestTag ?? "?", r.CurrentVersion));
+            if (manual) SetStatus("update.statusFound", r.LatestTag ?? "?");
+        }
+        catch (Exception ex)
+        {
+            // 自动检查绝不能因为更新逻辑异常弹窗 / 崩溃
+            LogLine(L.T("update.checkFailedLog", ex.Message));
+            if (manual) SetStatus("update.statusCheckFailed");
+        }
+        finally
+        {
+            _updateBusy = false;
+            BtnCheckUpdate.IsEnabled = true;
+        }
+    }
+
+    private enum UpdateChoice
+    {
+        Download,
+        Later,
+        Skip,
+    }
+
+    /// <summary>更新对话框：当前 / 最新版本 + Release 说明前 20 行 + 下载并更新 / 稍后 / 跳过此版本。</summary>
+    private UpdateChoice ShowUpdateDialog(UpdateCheckResult r)
+    {
+        var choice = UpdateChoice.Later;
+        var win = new Window
+        {
+            Title = L.T("update.dialogTitle"),
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            SizeToContent = SizeToContent.Height,
+            Width = 660,
+            ResizeMode = ResizeMode.NoResize,
+            ShowInTaskbar = false,
+            FontFamily = FontFamily,
+            FontSize = 13,
+        };
+
+        var panel = new StackPanel { Margin = new Thickness(16) };
+        panel.Children.Add(new TextBlock
+        {
+            Text = L.T("update.dialogHeader", r.CurrentVersion, r.LatestVersion ?? r.LatestTag ?? "?"),
+            FontSize = 15,
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 0, 10),
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = L.T("update.notesLabel"),
+            Foreground = System.Windows.Media.Brushes.Gray,
+            Margin = new Thickness(0, 0, 0, 4),
+        });
+
+        var notes = UpdateChecker.FirstLines(r.Body, 20);
+        var notesBox = new TextBox
+        {
+            Text = notes.Length > 0 ? notes : L.T("update.notesEmpty"),
+            IsReadOnly = true,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Height = 220,
+            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+            FontSize = 12,
+            Background = new System.Windows.Media.SolidColorBrush(
+                System.Windows.Media.Color.FromRgb(0xFC, 0xFC, 0xFC)),
+            IsTabStop = false,
+            Margin = new Thickness(0, 0, 0, 4),
+        };
+        panel.Children.Add(notesBox);
+
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new Thickness(0, 12, 0, 0),
+        };
+
+        Button MakeButton(string text, UpdateChoice c, bool isDefault, bool isCancel)
+        {
+            var b = new Button
+            {
+                Content = text,
+                Padding = new Thickness(14, 5, 14, 5),
+                Margin = new Thickness(8, 0, 0, 0),
+                MinWidth = 96,
+                IsDefault = isDefault,
+                IsCancel = isCancel,
+            };
+            b.Click += (_, _) => { choice = c; win.Close(); };
+            return b;
+        }
+
+        buttons.Children.Add(MakeButton(L.T("update.later"), UpdateChoice.Later, false, true));
+        buttons.Children.Add(MakeButton(L.T("update.skip"), UpdateChoice.Skip, false, false));
+        buttons.Children.Add(MakeButton(L.T("update.download"), UpdateChoice.Download, true, false));
+        panel.Children.Add(buttons);
+        win.Content = panel;
+        win.ShowDialog();
+        return choice;
+    }
+
+    /// <summary>下载 → 校验 → 用户确认 → 复制更新器到 %TEMP% 并启动 → 本进程退出（更新器替换文件后启动新版本）。</summary>
+    private async Task DownloadAndApplyUpdateAsync(UpdateCheckResult r)
+    {
+        if (r.Asset == null)
+        {
+            MessageBox.Show(this, L.T("update.cliAssetMissing"), L.T("update.dialogTitle"),
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        if (_updateBusy) return;
+        _updateBusy = true;
+        BtnCheckUpdate.IsEnabled = false;
+        BtnNewVersion.IsEnabled = false;
+        try
+        {
+            var dir = UpdateChecker.CreateDownloadDirectory();
+            var zip = Path.Combine(dir, Path.GetFileName(r.Asset.Name));
+            LogLine(L.T("update.downloading", r.Asset.Name));
+            SetStatus("update.statusDownloading");
+
+            var progress = new Progress<DownloadProgress>(p =>
+            {
+                Bar.Value = p.Percent < 0 ? 0 : p.Percent;
+                SetProgressStatus(
+                    L.T("update.downloadProgress",
+                        p.Percent < 0 ? "?" : p.Percent.ToString(),
+                        UpdateChecker.FormatBytes(p.Received),
+                        p.Total > 0 ? UpdateChecker.FormatBytes(p.Total) : "?"),
+                    p.Percent < 0 ? 0 : p.Percent);
+            });
+            await UpdateChecker.DownloadAsync(r.Asset, zip, progress);
+            Bar.Value = 100;
+            LogLine(L.T("update.downloadDone", zip, UpdateChecker.FormatBytes(new FileInfo(zip).Length)));
+            SetStatus("status.ready");
+
+            var answer = MessageBox.Show(this,
+                L.T("update.applyConfirm", zip),
+                L.T("update.applyConfirmTitle"),
+                MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (answer != MessageBoxResult.Yes)
+            {
+                LogLine(L.T("update.zipKept", zip));
+                return;
+            }
+
+            if (!SelfUpdater.Launch(zip, AppContext.BaseDirectory, out var launchMessage))
+            {
+                LogLine(L.T("update.applyLaunchFailed", launchMessage));
+                MessageBox.Show(this, L.T("update.applyLaunchFailed", launchMessage),
+                    L.T("update.dialogTitle"), MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+            LogLine(launchMessage);
+            LogLine(L.T("update.cliExitForUpdate"));
+            // 退出本进程，让更新器（已复制到 %TEMP%）等到句柄释放后替换文件并启动新版本
+            Application.Current.Shutdown(0);
+        }
+        catch (Exception ex)
+        {
+            LogLine(L.T("update.downloadFailed", ex.Message));
+            SetStatus("status.ready");
+            Bar.Value = 0;
+            MessageBox.Show(this, L.T("update.downloadFailed", ex.Message), L.T("update.dialogTitle"),
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            _updateBusy = false;
+            BtnCheckUpdate.IsEnabled = true;
+            BtnNewVersion.IsEnabled = true;
+        }
     }
 
     // ---------- 拖放与路径记忆 ----------

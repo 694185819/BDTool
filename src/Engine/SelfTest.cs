@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Text;
 
 namespace BDTool.Engine;
@@ -19,6 +20,8 @@ namespace BDTool.Engine;
 ///   H. TrueHD + AC-3 伴轨（AUDPAIR）—— 同一 PID 两条子流（0x72 / 0x76）按 PTS 交错、
 ///      PES 头 / PTS 步进（75 / 2880）与 PMT 单条 0x83 + 11 字节 ES_info
 ///   I. SupShift —— SUP 时间轴整体偏移：显示集切组（PCS…END）、整组丢弃、段字节守恒、0 偏移逐字节一致
+///   J. 在线更新 —— 版本号解析/比较、GitHub releases/latest JSON 与资产选择、sha256 digest、
+///      更新 zip 载荷校验、旧文件保留规则 / --apply-update 参数解析（纯逻辑，不联网）
 ///
 /// 输出约定：每项一行 "✓ 名称" 或 "✗ 名称 — 原因"；素材缺失的检查记 "⚠ 跳过 名称 — 原因"；
 /// 末尾汇总 "通过 X / 失败 Y"。临时文件全部放在 %TEMP%\bdtool_selftest\ 下，结束时删除。
@@ -75,6 +78,7 @@ public static class SelfTest
             RunTrueHd(c, tempDir);
             RunAudioPair(c, tempDir);
             RunSupShift(c, tempDir);
+            RunUpdate(c, tempDir);
         }
         catch (Exception ex)
         {
@@ -1827,7 +1831,172 @@ public static class SelfTest
         File.WriteAllBytes(path, b);
     }
 
+    // ================================================================ J. 在线更新（不联网）
+
+    /// <summary>
+    /// 在线更新的纯逻辑回归：版本号解析 / 比较、GitHub releases/latest JSON 解析与资产选择、
+    /// sha256 digest 校验、更新 zip 载荷校验、旧文件保留规则与参数解析。全程不联网、不碰安装目录。
+    /// </summary>
+    private static void RunUpdate(Checklist c, string tempDir)
+    {
+        c.Line("");
+        c.Line("【J】在线更新：版本比较 / API 解析 / zip+sha256 校验 / 保留规则（合成数据，不联网）");
+
+        c.Item("J1 版本号解析与比较（v 前缀 / 预发布后缀 / 多段 / 非法输入）", () =>
+        {
+            Must(UpdateChecker.TryNormalizeVersion("v0.4.2") == "0.4.2", "v0.4.2 应规范为 0.4.2");
+            Must(UpdateChecker.TryNormalizeVersion("V0.4.10") == "0.4.10", "V0.4.10 应规范为 0.4.10");
+            Must(UpdateChecker.TryNormalizeVersion("v0.5.0-beta.2") == "0.5.0", "预发布后缀应忽略");
+            Must(UpdateChecker.TryNormalizeVersion("0.5") == "0.5.0", "两段版本应补 0");
+            Must(UpdateChecker.TryNormalizeVersion("0.5.0.7") == "0.5.0", "第四段 revision 应忽略");
+            Must(UpdateChecker.TryNormalizeVersion("v1") == "1.0.0", "单段版本应补 0");
+            Must(UpdateChecker.TryNormalizeVersion("abc") == null, "非法版本应返回 null");
+            Must(UpdateChecker.TryNormalizeVersion("v0.4.x") == null, "非数字段应返回 null");
+            Must(UpdateChecker.TryNormalizeVersion("") == null, "空串应返回 null");
+
+            Must(UpdateChecker.CompareVersions("0.4.2", "v0.4.10") < 0, "0.4.2 应小于 0.4.10（按数值而非字符串）");
+            Must(UpdateChecker.CompareVersions("0.4.2", "0.4.2") == 0, "同版本应相等");
+            Must(UpdateChecker.CompareVersions("v0.5.0", "0.4.99") > 0, "0.5.0 应大于 0.4.99");
+            Must(UpdateChecker.CompareVersions("x", "0.4.2") == null, "非法版本比较应返回 null");
+            Must(UpdateChecker.IsNewer("0.4.2", "v0.4.3"), "0.4.2 → v0.4.3 应判定为有更新");
+            Must(!UpdateChecker.IsNewer("0.4.2", "v0.4.2"), "同版本不应判定为有更新");
+            Must(!UpdateChecker.IsNewer("0.4.2", "v0.4.1"), "旧版本不应判定为有更新");
+            Must(!UpdateChecker.IsNewer("0.4.2", null), "拿不到最新版本时不应误报有更新");
+            Must(UpdateChecker.TryNormalizeVersion(UpdateChecker.CurrentVersion) != null,
+                "程序集版本应能解析：" + UpdateChecker.CurrentVersion);
+        });
+
+        c.Item("J2 GitHub releases/latest JSON 解析 + 选 win-x64 zip 资产", () =>
+        {
+            var digest = "sha256:" + new string('a', 64);
+            var json = """
+            {
+              "tag_name": "v0.4.3",
+              "name": "v0.4.3",
+              "body": "## v0.4.3\n\n- 自动更新\n- 其它修复",
+              "published_at": "2026-11-28T12:00:00Z",
+              "assets": [
+                { "name": "BDTool-v0.4.3-sha256.txt", "browser_download_url": "https://example.invalid/checksum.txt", "size": 64, "digest": null },
+                { "name": "BDTool-v0.4.3-win-x64.zip", "browser_download_url": "https://example.invalid/BDTool-v0.4.3-win-x64.zip", "size": 123456789, "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+              ]
+            }
+            """;
+            var rel = UpdateChecker.ParseLatestJson(json);
+            Must(rel != null, "合法 JSON 应解析成功");
+            Must(rel!.TagName == "v0.4.3", "tag_name 应解析为 v0.4.3");
+            Must(rel.Body.Contains("自动更新"), "body 应保留发布说明");
+            Must(rel.Assets.Count == 2, $"应解析出 2 个资产，实际 {rel.Assets.Count}");
+            var asset = UpdateChecker.PickAsset(rel.Assets);
+            Must(asset != null, "应选中 win-x64 zip 资产");
+            Must(asset!.Name == "BDTool-v0.4.3-win-x64.zip", $"选中的资产名不对：{asset.Name}");
+            Must(asset.Size == 123456789, $"资产大小不对：{asset.Size}");
+            Must(asset.Digest == digest, "资产 digest 应原样保留");
+            Must(UpdateChecker.IsNewer("0.4.2", rel.TagName), "0.4.2 → v0.4.3 应判定为有更新");
+            Must(UpdateChecker.FirstLines(rel.Body, 20).Split('\n').Length <= 20, "FirstLines 最多 20 行");
+
+            // 只有 arm64 / 只有校验文件的 Release：没有可安装资产
+            var arm = UpdateChecker.ParseLatestJson(
+                """{"tag_name":"v0.5.0","assets":[{"name":"BDTool-v0.5.0-win-arm64.zip","browser_download_url":"https://example.invalid/a.zip","size":1}]}""");
+            Must(arm != null && UpdateChecker.PickAsset(arm!.Assets) == null, "只有 arm64 资产时应返回 null");
+            var broken = UpdateChecker.ParseLatestJson("{not json");
+            Must(broken == null, "非法 JSON 应返回 null");
+            Must(UpdateChecker.PickAsset(Array.Empty<UpdateAsset>()) == null, "空资产列表应返回 null");
+            var oneZip = UpdateChecker.ParseLatestJson(
+                """{"tag_name":"v0.5.0","assets":[{"name":"BDTool-v0.5.0.zip","browser_download_url":"https://example.invalid/a.zip"}]}""");
+            Must(oneZip != null && UpdateChecker.PickAsset(oneZip!.Assets) == null,
+                "只有不带 win-x64 的 zip 时应返回 null（不装错架构）");
+        });
+
+        c.Item("J3 sha256 digest 校验（sha256:hex；篡改 / 非 sha256 / 无 digest）", () =>
+        {
+            var path = Path.Combine(tempDir, "J3_digest.txt");
+            // "abc" 的 SHA-256 是固定已知值，避免“自己算自己”的假测试
+            File.WriteAllText(path, "abc", new UTF8Encoding(false));
+            const string abcHash = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+            Must(UpdateChecker.VerifyDigest(path, abcHash), "正确 sha256 应校验通过");
+            Must(UpdateChecker.VerifyDigest(path, abcHash["sha256:".Length..]), "裸 hex 也应接受");
+            Must(!UpdateChecker.VerifyDigest(path, "sha256:" + new string('0', 64)), "错误 sha256 应校验失败");
+            Must(!UpdateChecker.VerifyDigest(path, "md5:ba7816bf8f01cfea414140de5dae2223"), "非 sha256 算法应返回 false");
+            Must(!UpdateChecker.VerifyDigest(path, "sha256:xyz"), "长度非法的 digest 应返回 false");
+            Must(!UpdateChecker.VerifyDigest(Path.Combine(tempDir, "J3_missing.txt"), abcHash), "文件不存在应返回 false");
+            Must(UpdateChecker.VerifyDigest(path, null), "没有 digest（null）时应跳过校验返回 true");
+            File.AppendAllText(path, "tampered");
+            Must(!UpdateChecker.VerifyDigest(path, abcHash), "文件被篡改后应校验失败");
+        });
+
+        c.Item("J4 更新 zip 载荷校验（合格 / 非 zip / 缺 BDTool.exe）", () =>
+        {
+            var good = Path.Combine(tempDir, "J4_good.zip");
+            MakeZip(good,
+                ("BDTool.exe", new byte[] { 0x4D, 0x5A, 0x00, 0x00 }),
+                ("README.md", Encoding.UTF8.GetBytes("# BDTool new")));
+            var info = SelfUpdater.ValidatePayload(good);
+            Must(info.EntryCount == 2, $"条目数应为 2，实际 {info.EntryCount}");
+            Must(info.TotalBytes == 4 + Encoding.UTF8.GetByteCount("# BDTool new"),
+                $"解压后字节数不对：{info.TotalBytes}");
+            Must(info.BDToolEntry.EndsWith("BDTool.exe", StringComparison.OrdinalIgnoreCase),
+                $"BDTool.exe 条目路径不对：{info.BDToolEntry}");
+
+            var notZip = Path.Combine(tempDir, "J4_notzip.zip");
+            File.WriteAllText(notZip, "this is not a zip file");
+            bool corruptRejected = false;
+            try { SelfUpdater.ValidatePayload(notZip); }
+            catch (InvalidDataException) { corruptRejected = true; }
+            Must(corruptRejected, "损坏的 zip 应在解压前被拒绝");
+
+            var noExe = Path.Combine(tempDir, "J4_noexe.zip");
+            MakeZip(noExe, ("README.md", Encoding.UTF8.GetBytes("only readme")));
+            bool noExeRejected = false;
+            try { SelfUpdater.ValidatePayload(noExe); }
+            catch (InvalidDataException ex) { noExeRejected = ex.Message.Contains("BDTool.exe", StringComparison.OrdinalIgnoreCase); }
+            Must(noExeRejected, "缺少 BDTool.exe 的 zip 应被拒绝并给出原因");
+
+            bool missingRejected = false;
+            try { SelfUpdater.ValidatePayload(Path.Combine(tempDir, "J4_missing.zip")); }
+            catch (FileNotFoundException) { missingRejected = true; }
+            Must(missingRejected, "不存在的 zip 应报 FileNotFoundException");
+        });
+
+        c.Item("J5 旧文件保留规则 + --apply-update 参数解析", () =>
+        {
+            Must(SelfUpdater.IsPreservedUserFile("settings.txt"), "settings.txt 是用户数据");
+            Must(SelfUpdater.IsPreservedUserFile("run_20261128_120000.log"), "run_*.log 是用户数据");
+            Must(SelfUpdater.IsPreservedUserFile("update.log"), "update.log 自身要被保留（追加日志）");
+            Must(SelfUpdater.IsPreservedUserFile("BDTool.log"), "BDTool.log 是用户数据");
+            Must(!SelfUpdater.IsPreservedUserFile("BDTool.exe"), "BDTool.exe 不是用户数据");
+            Must(!SelfUpdater.IsPreservedUserFile("README.md"), "README.md 不是用户数据");
+            Must(SelfUpdater.IsInternalName(".update_tmp"), ".update_tmp 是更新器内部目录");
+            Must(SelfUpdater.IsInternalName(".update_backup"), ".update_backup 是更新器内部目录");
+            Must(!SelfUpdater.IsInternalName("BDTool.exe"), "BDTool.exe 不是内部文件");
+
+            var p1 = SelfUpdater.ParseApplyArgs(new[] { "--apply-update", "a.zip", @"C:\t", "--wait-pid", "123" });
+            Must(p1 != null && p1.Value.Zip == "a.zip" && p1.Value.Target == @"C:\t" && p1.Value.WaitPid == 123,
+                "--apply-update 完整参数应解析成功");
+            var p2 = SelfUpdater.ParseApplyArgs(new[] { "--apply-update", "a.zip", @"C:\t" });
+            Must(p2 != null && p2.Value.WaitPid == null, "省略 --wait-pid 应解析成功");
+            Must(SelfUpdater.ParseApplyArgs(new[] { "--apply-update", "a.zip" }) == null, "缺少目标目录应判参数错误");
+            Must(SelfUpdater.ParseApplyArgs(new[] { "--apply-update", "a.zip", @"C:\t", "--wait-pid", "x" }) == null,
+                "非法 --wait-pid 应判参数错误");
+            Must(SelfUpdater.ParseApplyArgs(new[] { "--apply-update", "a.zip", @"C:\t", "--other", "1" }) == null,
+                "未知参数应判参数错误");
+        });
+    }
+
+    /// <summary>在内存里造一个 zip（只有测试用，不依赖外部素材）。</summary>
+    private static void MakeZip(string path, params (string Name, byte[] Data)[] entries)
+    {
+        using var fs = new FileStream(path, FileMode.Create, FileAccess.Write);
+        using var zip = new ZipArchive(fs, ZipArchiveMode.Create);
+        foreach (var (name, data) in entries)
+        {
+            var entry = zip.CreateEntry(name, CompressionLevel.Optimal);
+            using var es = entry.Open();
+            es.Write(data);
+        }
+    }
+
     // ================================================================ 断言 / 小工具
+
 
     private static void Must(bool condition, string reason)
     {

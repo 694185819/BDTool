@@ -38,6 +38,11 @@
                 </StackPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center"
                             Margin="12,0,4,0">
+                    <Button x:Name="BtnNewVersion" Padding="10,4" Margin="0,0,8,0"
+                            Click="BtnNewVersion_Click" Visibility="Collapsed"
+                            Background="#FFF4CE" BorderBrush="#D9A400" FontWeight="SemiBold"/>
+                    <Button x:Name="BtnCheckUpdate" Padding="10,4" Margin="0,0,10,0"
+                            Click="BtnCheckUpdate_Click"/>
                     <TextBlock x:Name="TxtLangLabel" VerticalAlignment="Center" Margin="0,0,6,0"
                                Foreground="#888" FontSize="12"/>
                     <ComboBox x:Name="CmbLang" Width="110" VerticalAlignment="Center"

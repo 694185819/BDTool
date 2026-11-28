@@ -1,9 +1,9 @@
-﻿[English](README.en.md) | [更新记录](CHANGELOG.md)
+[English](README.en.md) | [更新记录](CHANGELOG.md)
 
-# BDTool 0.2 — 蓝光原盘编辑器
+# BDTool 0.4.2 — 蓝光原盘编辑器
 
 命令行工具，用于在蓝光原盘（BDMV）上增删字幕轨、音轨，重建索引，并封装成可播放的 ISO。
-支持单片盘、肉酱盘（seamless branching）、3D 盘（SSIF/MVC）。
+支持单片盘、肉酱盘（seamless branching）、3D 盘（SSIF/MVC），并带版本检测 / 在线自更新。
 
 - 主程序：`C:\BDTool\BDTool.exe`
 - 源码：`C:\BDTool\src`（.NET，WPF）
@@ -12,7 +12,9 @@
 
 > GUI 只在完全不带参数时启动；带任何参数都会执行命令或报错退出。
 >
-> 退出码：0 成功，2 未知命令 / 参数不足 / 预检中止。
+> 退出码：0 成功；1 `--check-update` 发现新版本；2 未知命令 / 参数不足 / 预检中止；
+> 3 更新检查或下载失败（网络 / 更新包无效）；4 更新目标目录不可写 / 空间不足；
+> 5 等待进程超时 / 替换失败（已回滚）。
 >
 > 每次带参数运行都会在 exe 同目录生成 run_<时间戳>.log（上限 4 MB）。
 
@@ -24,7 +26,7 @@
 |---|---|
 | `--help` | 分类命令速查，退出码 0 |
 | `--version` | 程序版本、编译时间、运行时 |
-| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / SUP 时间轴偏移（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
+| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / SUP 时间轴偏移 / 在线更新纯逻辑（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
 | `--dump <作业文件>` | 扫描盘结构，列出所有播放列表与其流（作业文件两行：BDMV 路径、报告路径） |
 | `--diag <BDMV> <报告>` | 盘类型诊断：单片盘 / 肉酱盘 / 3D 盘，附播放列表明细与 clip 复用统计 |
 | `--verify <BDMV> <报告>` | 完整性检查：每个 clip 实际包数 vs CLPI 声明，发现截断或替换 |
@@ -41,6 +43,14 @@
 | `--inject3d <作业文件> <报告>` | **3D 一键双路**：m2ts 与 SSIF 用同一组新 PID 同时注入，并更新 2D/3D 播放列表与 CLPI |
 | `--iso <作业文件>` | ISO 封装（UDF 2.50 + 自动补 CERTIFICATE） |
 | `--guibuild <作业文件>` | 界面流程的批量构建 |
+
+版本更新：
+
+| 命令 | 用途 |
+|---|---|
+| `--check-update` | 只读网络检查 GitHub 最新 Release（5 秒超时）：打印当前版本 / 最新版本 / 是否有更新。退出码 0 无更新，1 有更新，3 网络或接口失败 |
+| `--update [--yes]` | 检查并下载安装（前台显示进度）：下载校验完成后启动 `%TEMP%` 里的更新器，本进程退出后由更新器替换文件并启动新版本；`--yes` 跳过确认 |
+| `--apply-update <zip> <目标目录> [--wait-pid N]` | 内部命令（更新器模式）：等 pid 退出（最多 60 秒）→ 解压到临时子目录 → 备份旧文件 → 替换 → 启动新版本；失败回滚，日志写 `<目标目录>\update.log` |
 
 肉酱盘专用：
 
@@ -214,6 +224,52 @@ BDTool.exe --sup sup_job.txt
 - 偏移量非数字 / 输入文件不存在 / 输出路径与输入相同 → 退出码 2，且不产出输出文件（先写临时文件，自检通过才改名）。
 - 合成数据自检覆盖该能力（`--selftest` 的 I 组）。
 
+### 7. 版本检测 / 在线更新
+
+```
+# 只查（不下载、不碰安装目录）：退出码 0 无更新 / 1 有更新 / 3 网络或接口失败
+BDTool.exe --check-update --lang en
+
+# 检查 + 下载安装（前台显示进度；--yes 跳过确认）
+BDTool.exe --update --yes
+```
+
+**GUI**：启动 3 秒后在后台检查一次（不阻塞界面，网络失败只写一行日志）；有新版时工具栏右侧显示高亮按钮
+「有新版本 vX.Y.Z」，点击弹出对话框：当前版本 / 最新版本、Release 说明前 20 行、「下载并更新」「稍后」
+「跳过此版本」。下载时状态栏与进度条显示百分比；下载校验完成后再确认一次才退出安装。
+
+**更新过程（关键：更新器自举）**
+
+1. 主进程把**自身**复制到 `%TEMP%\BDTool_update\updater_<pid>_<时间>\`（单文件发布只复制 exe；
+   框架依赖复制 exe + `BDTool.dll` + `BDTool.deps.json` + `BDTool.runtimeconfig.json`）。
+2. 主进程用 `--apply-update <zip> <安装目录> --wait-pid <自己的 pid>` 启动该副本，然后退出。
+   更新器不在安装目录里，旧 `BDTool.exe` / `BDTool.dll` 才能被替换。
+3. 更新器等待主进程退出（最多 60 秒；超时不动任何文件），然后：
+   校验 zip（含 `BDTool.exe`）→ 检查目标目录可写 / 剩余空间 → 解压到 `<安装目录>\.update_tmp`
+   → 把安装目录里的**旧版顶层文件**移到 `.update_backup`（`settings.txt`、`*.log` 保留；子目录不碰）
+   → 新文件移入 → 确认 `BDTool.exe` 就位 → 启动新版本 → 删除临时目录 / 备份 / 更新器副本。
+4. 任一步失败：新文件撤掉、旧文件从 `.update_backup` 原样搬回（回滚），全过程写 `<安装目录>\update.log`。
+
+**安全策略**
+
+- 下载到 `%TEMP%\BDTool_update\`，先写 `.part`；校验 Content-Length、GitHub Release 的 `digest`
+  （`sha256:...`，没有就跳过）、zip 能打开且内含 `BDTool.exe`，全部通过才改名为正式文件。
+- 网络抖动自动重试（最多 3 次）；检查超时 5 秒，下载单次超时 30 分钟。
+- 目标目录不可写 / 磁盘空间不足 / 压缩包损坏 / 更新器直接在目标目录内运行 → 只报错并退出，
+  旧版本一个字节都不动。
+- 更新器副本完成后自清理 `%TEMP%` 目录；`%TEMP%` 里超过 1 小时的旧副本会在下次更新时清掉。
+
+**设置（`%APPDATA%\BDTool\settings.txt`）**
+
+- `AutoCheckUpdate=0`：关闭启动时自动检查（手动点「检查更新」仍可用）。
+- `SkipVersion=v0.4.3`：跳过该版本，下次启动不再提示（点「跳过此版本」自动写入）。
+- `UpdatePreserve=foo.txt;bar.dat`：额外要保留、不当作旧版本删除的文件名（分号或逗号分隔，可选）。
+- 可选环境变量 `BDTOOL_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN`：GitHub API 未认证限流
+  60 次/小时/IP，带 token 时额度更高（只读公开仓库其实不需要）。
+
+**安装目录建议**：更新只删除目标目录的**顶层旧文件**（子目录保留不碰），但顶层无关文件会被当作旧版本文件替换掉，
+所以请把 BDTool 装在独立目录（默认 `C:\BDTool`），不要把别的程序 / 素材直接堆在它的顶层。
+
 ---
 
 ## 三、作业文件格式
@@ -290,6 +346,10 @@ type|playitem|time|pid|duration
 · 菜单（IG）修改能力已移除
 · SUP 时间轴偏移（--sup-shift）只整体平移 PTS/DTS：不做画面内容对位检查，也不改变显示集内部的原始相对时序；
   平移后整组 ≤ 0 的显示集是整组丢弃（不保留半个显示集）
+· 在线更新只替换安装目录的顶层文件：用户自己放进去的子目录（tools/ 等）不删除，但顶层无关文件会被当作旧版本文件替换
+· v0.4.2 及更早 Release 的二进制是版本注入加入前构建的，程序集版本仍是 0.2.0；升级到 v0.4.3 后版本号与 tag 一致
+· 自动更新需要 GitHub Release 提供 `*-win-x64.zip` 资产；没有该资产的 Release 只能手动下载
+· GitHub API 未认证限流 60 次/小时/IP；撞限流时检查失败（GUI 静默、命令行退出码 3），可设置 token 环境变量提高额度
 ```
 
 ---
@@ -321,6 +381,8 @@ src/Engine/
   PlaylistTimeline.cs 肉酱盘时间轴映射
   PlaylistInjection.cs 肉酱盘字幕拆分
   LanguageDetect.cs 语言识别
+  UpdateChecker.cs  版本检测（GitHub releases/latest、版本比较、下载 + sha256/zip 校验）
+  SelfUpdater.cs    自更新替换器（自举到 %TEMP%、--apply-update、等待进程、备份/回滚、update.log）
   M2tsProbe.cs / PgsReader.cs / ReferenceScan.cs
 src/MainWindow.xaml(.cs)  GUI
 src/App.xaml.cs           命令行入口

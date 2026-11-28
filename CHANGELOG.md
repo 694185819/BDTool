@@ -1,6 +1,39 @@
-# 更新记录 / Changelog
+﻿# 更新记录 / Changelog
 
 所有版本的变更说明。每次发版必须在此登记，并同步到 GitHub Release 说明。
+
+---
+
+## v0.5.0
+
+**新增版本检测与在线自更新**
+
+**新增：版本检测 + 在线自更新（GitHub Release）**
+
+- 本地版本取程序集版本（`--version` 同一来源，如 `0.4.2`）；远端取
+  `https://api.github.com/repos/694185819/BDTool/releases/latest` 的 `tag_name` 与
+  `assets[]` 里第一个 `*-win-x64.zip`；检查超时 5 秒，网络失败不阻塞启动（GUI 只写日志）。
+- 新增命令：
+  - `--check-update`：只读网络，打印当前 / 最新版本与是否有更新；退出码 0 无更新 / 1 有更新 / 3 网络或接口失败。
+  - `--update [--yes]`：检查 → 下载（显示进度）→ 启动 `%TEMP%` 里的更新器 → 主进程退出，由更新器替换并启动新版本。
+  - `--apply-update <zip> <目标目录> [--wait-pid N]`：内部命令（更新器模式）。
+- 更新器自举：主程序先把自身（单文件发布只复制 exe；框架依赖复制 exe+dll+deps+runtimeconfig）复制到
+  `%TEMP%\BDTool_update\updater_<pid>_<时间>\` 再以 `--apply-update ... --wait-pid <主进程 pid>` 启动，
+  这样更新器不在目标目录里，旧 `BDTool.exe` / `BDTool.dll` 才能被替换。更新器等主进程退出（最多 60 秒）后：
+  校验 zip → 目标目录可写 / 剩余空间 → 解压到 `<目标>\.update_tmp` → 旧版顶层文件移到 `.update_backup`
+  （`settings.txt`、`*.log` 保留；用户子目录不碰）→ 新文件移入 → 启动新版本 → 清理临时目录 / 备份 / 更新器副本。
+  任一步失败都会把旧文件从备份原样搬回（回滚），并把全过程写进目标目录的 `update.log`。
+- 安全：下载到 `%TEMP%\BDTool_update\`，先写 `.part`，校验 Content-Length、GitHub `digest`（`sha256:...`，没有则跳过）、
+  zip 能打开且内含 `BDTool.exe` 后才改名；目标目录不可写 / 空间不足 / 压缩包损坏都只会报错、不碰旧版本。
+- GUI：启动 3 秒后后台检查（`AutoCheckUpdate=0` 可关闭）；有新版在工具栏显示高亮「有新版本 vX.Y.Z」，
+  点击弹出对话框（当前 / 最新版本、Release 说明前 20 行、「下载并更新」「稍后」「跳过此版本」）；
+  下载显示进度条与百分比；确认后退出并交给更新器。「跳过此版本」写入 `SkipVersion=vX.Y.Z`。
+- `--selftest` 增加 J 组 5 项（版本号解析/比较、GitHub JSON 与资产选择、sha256 校验、zip 载荷校验、
+  保留规则 / 参数解析），总计 **38/38** 通过。
+- 发布流程：Release CI 用 tag 注入 `-p:Version=<tag>`，保证程序集版本与 tag 一致（v0.4.3 起）；
+  可选环境变量 `BDTOOL_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` 提高 GitHub API 限流额度。
+- 已知：v0.4.2 及更早的 Release 二进制是在版本注入加入前构建的，程序集版本仍是 `0.2.0`；
+  升级到 v0.4.3 后版本号即与 tag 一致。
 
 ---
 

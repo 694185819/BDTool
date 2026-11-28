@@ -218,8 +218,8 @@ public static class Strings
     {
         // ==== 窗口 / 工具栏 ====
         ["window.title"] = (
-            "BDTool 0.2 — 原盘编辑器（可直接把 BDMV 文件夹拖进窗口）",
-            "BDTool 0.2 — Disc Editor (drop a BDMV folder onto this window)"),
+            "BDTool {0} — 原盘编辑器（可直接把 BDMV 文件夹拖进窗口）",
+            "BDTool {0} — Disc Editor (drop a BDMV folder onto this window)"),
         ["main.open"] = ("打开 BDMV 文件夹…", "Open BDMV Folder…"),
         ["main.openTip"] = (
             "选择包含 BDMV 的目录，或直接选 BDMV 本身；也可以把文件夹拖进窗口",
@@ -767,8 +767,8 @@ public static class Strings
             "  --version  显示程序版本、编译时间与运行时信息后退出",
             "  --version  Show program version, build time and runtime info, then exit"),
         ["help.cmdSelfTest"] = (
-            "  --selftest <报告>  核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / SUP 时间轴偏移（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2）",
-            "  --selftest <report>  Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / SUP timeline shift (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure)"),
+            "  --selftest <报告>  核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / SUP 时间轴偏移 / 在线更新纯逻辑（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2）",
+            "  --selftest <report>  Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / SUP timeline shift / online-update pure logic (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure)"),
         ["help.cmdDump"] = (
             "  --dump <作业文件>  扫描盘结构，列出所有播放列表与其流（作业文件两行：BDMV 路径、报告路径）",
             "  --dump <job file>  Scan the disc structure and list all playlists and their streams (job file: 2 lines — BDMV path, report path)"),
@@ -817,6 +817,16 @@ public static class Strings
         ["help.cmdGuiBuild"] = (
             "  --guibuild <作业文件>  界面流程的批量构建",
             "  --guibuild <job file>  Batch build equivalent to the GUI workflow"),
+        ["help.groupUpdate"] = ("【版本更新】", "[Version update]"),
+        ["help.cmdCheckUpdate"] = (
+            "  --check-update  只读网络检查最新 GitHub Release（5 秒超时）；退出码 0 无更新 / 1 有更新 / 3 网络失败",
+            "  --check-update  Read-only check of the latest GitHub Release (5 s timeout); exit 0 = up to date, 1 = update available, 3 = network failure"),
+        ["help.cmdUpdate"] = (
+            "  --update [--yes]  检查并下载安装：显示进度，主进程退出后由 %TEMP% 里的更新器替换文件并启动新版本",
+            "  --update [--yes]  Check, download and install: shows progress, then hands over to a updater copied to %TEMP% which replaces files after this process exits"),
+        ["help.cmdApplyUpdate"] = (
+            "  --apply-update <zip> <目标目录> [--wait-pid N]  内部命令：更新器模式（等主进程退出 → 解压 → 备份旧文件 → 替换 → 启动；失败回滚）",
+            "  --apply-update <zip> <target dir> [--wait-pid N]  Internal updater mode (wait for the main process, extract, back up old files, replace, launch; rolls back on failure)"),
         ["help.groupMarks"] = ("【章节标记】", "[Playlist marks]"),
         ["help.cmdMarks"] = (
             "  --marks <mpls> <报告>  列出播放列表的章节 / 链接标记（类型、PlayItem、播放列表时间轴时间、时长）",
@@ -847,11 +857,103 @@ public static class Strings
             "提示：不带参数会启动图形界面并一直运行，脚本中请始终带参数。",
             "Tip: without arguments the GUI starts and keeps running; always pass arguments in scripts."),
         ["help.exitCodes"] = (
-            "退出码：0 = 成功，2 = 未知命令 / 预检中止；失败原因见报告。",
-            "Exit codes: 0 = success, 2 = unknown command / preflight abort; see the report for failure reasons."),
+            "退出码：0 = 成功；1 = --check-update 发现新版本；2 = 未知命令 / 参数不足 / 预检中止；\n"
+            + "        3 = 更新检查 / 下载失败（网络或更新包无效）；4 = 更新目标目录不可写 / 空间不足；\n"
+            + "        5 = 等待进程超时 / 替换失败（已回滚）。失败原因见报告或 update.log。",
+            "Exit codes: 0 = success; 1 = --check-update found a newer version; 2 = unknown command / missing arguments / preflight abort;\n"
+            + "        3 = update check / download failed (network or invalid package); 4 = update target not writable / not enough disk space;\n"
+            + "        5 = wait for process timed out / replacement failed (rolled back). See the report or update.log for details."),
         ["help.readme"] = (
             "完整说明见 C:\\BDTool\\README.md",
             "Full documentation: C:\\BDTool\\README.md"),
+
+        // ==== 在线更新（GUI 工具栏 / 对话框 / 状态栏） ====
+        ["update.checkButton"] = ("检查更新", "Check Updates"),
+        ["update.checkTip"] = (
+            "检查 GitHub 上的最新 Release（只读网络，超时 5 秒；不影响正在编辑的盘）",
+            "Check the latest GitHub Release (read-only, 5 s timeout; does not affect the disc being edited)"),
+        ["update.checking"] = ("正在检查更新…", "Checking for updates…"),
+        ["update.statusChecking"] = ("正在检查更新…", "Checking for updates…"),
+        ["update.statusLatest"] = ("已是最新版本 {0}", "Already the latest version {0}"),
+        ["update.statusFound"] = ("发现新版本 {0}，点击右上角高亮按钮查看", "New version {0} available — click the highlighted button"),
+        ["update.statusCheckFailed"] = ("更新检查失败（网络不可用，已忽略）", "Update check failed (network unavailable, ignored)"),
+        ["update.statusDownloading"] = ("正在下载更新…", "Downloading update…"),
+        ["update.newVersionButton"] = ("有新版本 {0}", "New version {0}"),
+        ["update.newVersionTip"] = (
+            "点击查看更新说明并下载安装",
+            "Click to see the release notes and download/install"),
+        ["update.dialogTitle"] = ("发现新版本", "Update Available"),
+        ["update.dialogHeader"] = ("当前版本 {0}  →  最新版本 {1}", "Current version {0}  →  latest version {1}"),
+        ["update.notesLabel"] = ("更新说明（Release 说明前 20 行）：", "Release notes (first 20 lines):"),
+        ["update.notesEmpty"] = ("（该版本没有发布说明）", "(This release has no notes)"),
+        ["update.download"] = ("下载并更新", "Download & Update"),
+        ["update.later"] = ("稍后", "Later"),
+        ["update.skip"] = ("跳过此版本", "Skip This Version"),
+        ["update.skippedLog"] = ("已跳过版本 {0}（写入设置 SkipVersion）", "Skipped version {0} (saved as SkipVersion)"),
+        ["update.autoDisabled"] = ("设置里 AutoCheckUpdate=0，已关闭启动时自动检查", "Auto check disabled by AutoCheckUpdate=0"),
+        ["update.latestLog"] = ("更新检查：当前 {0}，最新 {1}（已是最新版本）", "Update check: current {0}, latest {1} (up to date)"),
+        ["update.foundLog"] = ("更新检查：发现新版本 {0}（当前 {1}）", "Update check: new version {0} found (current {1})"),
+        ["update.checkFailedLog"] = ("更新检查失败（已忽略）：{0}", "Update check failed (ignored): {0}"),
+        ["update.downloading"] = ("正在下载 {0}…", "Downloading {0}…"),
+        ["update.downloadProgress"] = ("下载更新 {0}%（{1} / {2}）", "Downloading update {0}% ({1} / {2})"),
+        ["update.downloadDone"] = ("下载完成：{0}（{1}）", "Download complete: {0} ({1})"),
+        ["update.downloadFailed"] = ("更新下载失败：{0}", "Update download failed: {0}"),
+        ["update.applyConfirmTitle"] = ("准备安装更新", "Ready to install the update"),
+        ["update.applyConfirm"] = (
+            "更新包已下载并通过校验：\n{0}\n\n现在退出 BDTool 并安装吗？\n"
+            + "退出后更新器会替换程序文件（保留 settings.txt 与日志），然后自动启动新版本。",
+            "The update package has been downloaded and verified:\n{0}\n\nQuit BDTool and install now?\n"
+            + "The updater will replace the program files (keeping settings.txt and logs), then launch the new version."),
+        ["update.applyLaunchFailed"] = ("无法启动更新器：{0}", "Could not start the updater: {0}"),
+        ["update.zipKept"] = ("已取消安装，更新包保留在 {0}", "Installation cancelled; the package is kept at {0}"),
+        ["update.busy"] = ("正在更新，请稍候…", "Updating, please wait…"),
+
+        // ==== 在线更新（命令行） ====
+        ["update.cliTitle"] = ("BDTool 在线更新", "BDTool online update"),
+        ["update.cliRepo"] = ("仓库      : {0}", "Repository : {0}"),
+        ["update.cliCurrent"] = ("当前版本  : {0}", "Current    : {0}"),
+        ["update.cliChecking"] = ("查询 GitHub 最新 Release（超时 5 秒）…", "Querying the latest GitHub Release (5 s timeout)…"),
+        ["update.cliLatest"] = ("最新版本  : {0}（{1}）", "Latest     : {0} ({1})"),
+        ["update.cliLatestUnknown"] = ("最新版本  : 获取失败", "Latest     : unavailable"),
+        ["update.cliCheckFailed"] = ("更新检查失败：{0}", "Update check failed: {0}"),
+        ["update.cliAsset"] = ("下载资产  : {0}（{1}，{2}）", "Asset      : {0} ({1}, {2})"),
+        ["update.cliNoDigest"] = ("无 digest，跳过 sha256 校验", "no digest, sha256 check skipped"),
+        ["update.cliAvailable"] = ("是否有更新: 是（{0} → {1}）", "Update     : yes ({0} -> {1})"),
+        ["update.cliUpToDate"] = ("是否有更新: 否（已是最新版本 {0}）", "Update     : no (already latest {0})"),
+        ["update.cliAssetMissing"] = (
+            "⚠ 有更新，但这个 Release 没有 -win-x64.zip 资产，无法自动安装",
+            "⚠ An update exists, but this release has no -win-x64.zip asset; cannot install automatically"),
+        ["update.cliNotes"] = ("更新说明：", "Release notes:"),
+        ["update.cliConfirm"] = ("是否现在下载并安装？[Y/n] ", "Download and install now? [Y/n] "),
+        ["update.cliCancelled"] = ("已取消，未下载任何文件。", "Cancelled; nothing was downloaded."),
+        ["update.cliDownloading"] = ("下载到 {0}", "Downloading to {0}"),
+        ["update.cliProgress"] = ("  下载中 {0}%  {1} / {2}", "  Downloading {0}%  {1} / {2}"),
+        ["update.cliDownloaded"] = ("下载并校验完成：{0}（{1}）", "Downloaded and verified: {0} ({1})"),
+        ["update.cliDownloadFailed"] = ("更新下载失败：{0}", "Update download failed: {0}"),
+        ["update.cliLaunchFailed"] = ("无法启动更新器：{0}", "Could not start the updater: {0}"),
+        ["update.cliExitForUpdate"] = ("本进程即将退出，由更新器完成替换并启动新版本…", "Exiting now; the updater will replace the files and launch the new version…"),
+
+        // ==== 在线更新（引擎 / 更新器错误与日志，zh/en 供 GUI 与命令行共用） ====
+        ["update.errTimeout"] = ("更新检查超时（{0} 秒），请检查网络后重试", "Update check timed out after {0} s; check your network and retry"),
+        ["update.errNoAsset"] = ("该 Release 没有可下载的 win-x64 zip 资产", "This release has no downloadable win-x64 zip asset"),
+        ["update.errEmptyDownload"] = ("下载到的更新包是空文件", "The downloaded update package is empty"),
+        ["update.errSizeMismatch"] = ("更新包大小不一致：下载 {0} 字节，应为 {1} 字节", "Update package size mismatch: got {0} bytes, expected {1} bytes"),
+        ["update.errDigestMismatch"] = ("SHA-256 校验失败（期望 {0}），更新包可能不完整，已删除", "SHA-256 mismatch (expected {0}); the package may be incomplete and was deleted"),
+        ["update.errDiskSpace"] = ("磁盘空间不足：可用 {0}，本次更新至少需要 {1}", "Not enough disk space: {0} free, at least {1} required"),
+        ["update.errDownloadRetries"] = (
+            "下载失败（已尝试 {0} 次，可能是网络/SSL 抖动）：{1}",
+            "Download failed after {0} attempts (network/SSL issue?): {1}"),
+        ["update.errZipMissing"] = ("更新包不存在：{0}", "Update package not found: {0}"),
+        ["update.errZipEmpty"] = ("更新包是空 zip", "The update package is an empty zip"),
+        ["update.errZipNoExe"] = ("更新包里没有 BDTool.exe，拒绝安装", "The update package contains no BDTool.exe; refusing to install"),
+        ["update.errApplyArgs"] = (
+            "参数错误。用法：--apply-update <zip> <目标目录> [--wait-pid N]",
+            "Invalid arguments. Usage: --apply-update <zip> <target dir> [--wait-pid N]"),
+        ["update.launchNoZip"] = ("更新包不存在：{0}", "Update package not found: {0}"),
+        ["update.launchNoTarget"] = ("目标目录不存在：{0}", "Target directory not found: {0}"),
+        ["update.launchNoSelf"] = ("无法定位当前程序文件（Environment.ProcessPath 为空）", "Cannot locate the running executable (Environment.ProcessPath is empty)"),
+        ["update.launchStartFailed"] = ("启动更新器进程失败：{0}", "Failed to start the updater process: {0}"),
+        ["update.launchStarted"] = ("更新器已启动：{0}（pid={1}）", "Updater started: {0} (pid={1})"),
 
         // ==== 命令行版本 ====
         ["version.title"] = ("BDTool — 蓝光原盘编辑器", "BDTool — Blu-ray disc editor"),

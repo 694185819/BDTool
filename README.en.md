@@ -1,11 +1,11 @@
-﻿[中文](README.md) | [Changelog](CHANGELOG.md)
+[中文](README.md) | [Changelog](CHANGELOG.md)
 
-# BDTool 0.2 — Blu-ray Disc Editor
+# BDTool 0.4.2 — Blu-ray Disc Editor
 
 A command-line tool for adding or removing subtitle and audio tracks on Blu-ray
 discs (BDMV), rebuilding the index files, and packaging the result into a
 playable ISO. It supports single-segment discs, seamless-branching discs, and 3D
-discs (SSIF/MVC).
+discs (SSIF/MVC), plus version checks and online self-update.
 
 - Main program: `BDTool.exe` (repository root, after deployment)
 - Source: `src/` (.NET, WPF)
@@ -15,7 +15,10 @@ discs (SSIF/MVC).
 > The GUI starts only when no arguments are given; with any argument the program
 > runs a command, or prints an error and exits.
 >
-> Exit codes: 0 = success, 2 = unknown command / missing arguments / preflight abort.
+> Exit codes: 0 = success; 1 = `--check-update` found a newer version; 2 = unknown
+> command / missing arguments / preflight abort; 3 = update check or download failed
+> (network / invalid package); 4 = update target not writable / not enough disk space;
+> 5 = wait for process timed out / replacement failed (rolled back).
 >
 > Every run with arguments writes `run_<timestamp>.log` next to the executable
 > (capped at 4 MB). Report files and engine logs are in Chinese; `--help` and
@@ -29,7 +32,7 @@ discs (SSIF/MVC).
 |---|---|
 | `--help` | Categorized command reference; exit code 0 |
 | `--version` | Program version, build time, runtime |
-| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / SUP timeline shift (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
+| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / SUP timeline shift / online-update pure logic (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
 | `--dump <job file>` | Scan the disc structure and list every playlist with its streams (job file: two lines — BDMV path, report path) |
 | `--diag <BDMV> <report>` | Disc-type diagnosis: single-segment / seamless-branching / 3D, with playlist details and clip-reuse statistics |
 | `--verify <BDMV> <report>` | Integrity check: actual packet count per clip vs. the count declared in CLPI; detects truncation or replacement |
@@ -46,6 +49,14 @@ discs (SSIF/MVC).
 | `--inject3d <job file> <report>` | **3D one-shot dual path**: inject the same set of new PIDs into both m2ts and SSIF, and update the 2D/3D playlists and CLPI |
 | `--iso <job file>` | ISO packaging (UDF 2.50 + automatic CERTIFICATE padding) |
 | `--guibuild <job file>` | Batch build using the GUI workflow |
+
+Version updates:
+
+| Command | Purpose |
+|---|---|
+| `--check-update` | Read-only check of the latest GitHub Release (5 s timeout): prints current version / latest version / whether an update exists. Exit 0 = up to date, 1 = update available, 3 = network/API failure |
+| `--update [--yes]` | Check, download and install (foreground progress): after download+verification it starts the updater copied to `%TEMP%`, exits, and the updater replaces the files and launches the new version; `--yes` skips confirmation |
+| `--apply-update <zip> <target dir> [--wait-pid N]` | Internal updater mode: wait for the pid (up to 60 s) → extract to a temp subdirectory → back up old files → replace → launch; rolls back on failure and writes `<target dir>\update.log` |
 
 Seamless-branching specific:
 
@@ -259,6 +270,72 @@ BDTool.exe --sup sup_job.txt
   self-check passes).
 - Synthetic-data self-test coverage: `--selftest` group I.
 
+### 2.7 Version check / online self-update
+
+```
+# Check only (no download, does not touch the installation): exit 0 = up to date,
+# 1 = update available, 3 = network/API failure
+BDTool.exe --check-update --lang en
+
+# Check + download + install (foreground progress; --yes skips confirmation)
+BDTool.exe --update --yes
+```
+
+**GUI**: three seconds after startup the app checks once in the background (non-blocking;
+a network failure just writes one log line). When a new version exists, a highlighted
+"New version vX.Y.Z" button appears on the right of the toolbar; clicking it opens a dialog
+with the current/latest version, the first 20 lines of the release notes, and
+"Download & Update" / "Later" / "Skip This Version". While downloading, the status bar and
+progress bar show the percentage; after the download is verified you confirm once more before
+the app exits and installs.
+
+**Update flow (the updater bootstraps itself)**
+
+1. The main process copies **itself** to `%TEMP%\BDTool_update\updater_<pid>_<time>\`
+   (single-file builds copy only the exe; framework-dependent builds copy the exe +
+   `BDTool.dll` + `BDTool.deps.json` + `BDTool.runtimeconfig.json`).
+2. It starts that copy with `--apply-update <zip> <install dir> --wait-pid <own pid>`, then
+   exits. The updater is not inside the install directory, so the old `BDTool.exe` /
+   `BDTool.dll` can be replaced.
+3. The updater waits for the main process to exit (up to 60 s; on timeout it touches
+   nothing), then: verifies the zip (contains `BDTool.exe`) → checks the target is writable /
+   has enough free space → extracts to `<install dir>\.update_tmp` → moves the old
+   **top-level files** to `.update_backup` (`settings.txt` and `*.log` are kept; subdirectories
+   are left alone) → moves the new files in → ensures `BDTool.exe` is in place → launches the
+   new version → removes the temp directory, the backup and the updater copy.
+4. On any failure the new files are removed and the old files are moved back from
+   `.update_backup` (rollback); the whole run is logged to `<install dir>\update.log`.
+
+**Safety**
+
+- Downloads go to `%TEMP%\BDTool_update\` and are first written as `.part`; the
+  Content-Length, the GitHub release `digest` (`sha256:...`, skipped when absent) and the zip
+  structure (must contain `BDTool.exe`) are verified before the file is renamed.
+- Transient network failures are retried (up to 3 attempts); the check timeout is 5 s and a
+  single download attempt times out after 30 minutes.
+- A non-writable target, not enough disk space, a corrupt zip, or running the updater from
+  inside the target directory all abort with a clear message and leave the old version
+  untouched.
+- The updater copy is cleaned up after a successful run; stale copies older than one hour in
+  `%TEMP%` are removed on the next update.
+
+**Settings (`%APPDATA%\BDTool\settings.txt`)**
+
+- `AutoCheckUpdate=0`: disable the automatic check at startup (the manual "Check Updates"
+  button still works).
+- `SkipVersion=v0.4.3`: skip that version so it is not offered again (written automatically
+  by "Skip This Version").
+- `UpdatePreserve=foo.txt;bar.dat`: extra file names to keep instead of deleting as old
+  version files (semicolon/comma separated, optional).
+- Optional environment variables `BDTOOL_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN`: the
+  unauthenticated GitHub API is limited to 60 requests/hour/IP; a token raises the limit
+  (not required for a public repository).
+
+**Install directory**: the update only deletes **top-level old files** (subdirectories are
+left alone), but unrelated top-level files are replaced as old version files, so install
+BDTool in a dedicated directory (the default `C:\BDTool`) and do not pile other programs or
+assets directly into its top level.
+
 ---
 
 ## 3. Job file format
@@ -346,6 +423,15 @@ falls back to `und` when written.
   shifted subtitles now match the picture, and it does not change the original relative
   timing inside a display set; display sets that fall at/before time 0 are dropped as a
   whole (no half display set is kept)
+· Online update only replaces top-level files of the install directory: subdirectories the
+  user added (tools/ etc.) are not deleted, but unrelated top-level files are treated as old
+  version files and replaced
+· Release binaries up to and including v0.4.2 were built before version injection, so their
+  assembly version is still 0.2.0; from v0.4.3 on the version matches the tag
+· Automatic update requires a `*-win-x64.zip` asset on the GitHub release; releases without
+  that asset must be downloaded manually
+· The unauthenticated GitHub API is limited to 60 requests/hour/IP; when rate-limited the
+  check fails (GUI silent, CLI exit code 3) — set a token environment variable to raise it
 ```
 
 ---
@@ -378,6 +464,8 @@ src/Engine/
   PlaylistTimeline.cs seamless-branching timeline mapping
   PlaylistInjection.cs seamless-branching subtitle splitting
   LanguageDetect.cs language detection
+  UpdateChecker.cs  version check (GitHub releases/latest, version comparison, download + sha256/zip verification)
+  SelfUpdater.cs    self-update replacer (bootstrap to %TEMP%, --apply-update, process wait, backup/rollback, update.log)
   M2tsProbe.cs / PgsReader.cs / ReferenceScan.cs
 src/MainWindow.xaml(.cs)  GUI
 src/App.xaml.cs           command-line entry point

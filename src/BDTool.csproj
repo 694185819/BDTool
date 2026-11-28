@@ -10,7 +10,7 @@
     <AssemblyName>BDTool</AssemblyName>
     <RootNamespace>BDTool</RootNamespace>
     <Product>BDTool</Product>
-    <Version>0.2.0</Version>
+    <Version>0.4.2</Version>
     <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
     <EnableDefaultPageItems>false</EnableDefaultPageItems>
     <EnableDefaultItems>true</EnableDefaultItems>
