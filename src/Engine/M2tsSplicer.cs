@@ -38,7 +38,13 @@ public sealed class M2tsSplicer
         public long SourcePackets;
         public long RemovedPackets;
         public long Clamped;
-        /// <summary>时间轴结束时还没写出去的待插入包数（多发生在尾部，属于预期丢弃）。</summary>
+        /// <summary>EOF 时补写进文件尾部的待插入包数（修复前这些包会被直接丢弃）。</summary>
+        public long FlushedAtEnd;
+        /// <summary>EOF 时因 PES PTS 超出剪辑出点（最后视频 PES 的 PTS + 一帧时长）而丢弃的包数。</summary>
+        public long DroppedAtEnd;
+        /// <summary>推导出的剪辑出点 PTS（90kHz）；0 = 源里取不到可信视频 PTS，不做截断。</summary>
+        public long TimelineEndPts;
+        /// <summary>排空后的残余待插入包数（正常应恒为 0）。</summary>
         public long PendingAtEnd;
         public string Message = "";
     }
@@ -77,6 +83,19 @@ public sealed class M2tsSplicer
         public FileStream? Fs2;
         /// <summary>写进 PMT 的 ES_info 字节（null/空 = ES_info_length 0，与旧行为一致）。</summary>
         public byte[]? PmtEsInfo;
+    }
+
+    /// <summary>
+    /// pending 队列里的一段连续包（一个 PES，或一个字幕段的全部包）。
+    /// 记录 PTS 与原始包数，EOF 排空时据此判断是否已超出剪辑出点、以及是否为“半条 PES”（不能截断）。
+    /// </summary>
+    private sealed class PendingGroup
+    {
+        public long Pts;            // 本组包的 PES PTS（90kHz）；字幕段 = 显示集 PTS
+        public int Left;            // 尚未写出的包数
+        public int Total;           // 原始包数
+        public int AudioFrames;     // 本组代表的音轨帧数（字幕组 = 0）
+        public int SubSegments;     // 本组代表的字幕段数（音轨组 = 0）
     }
 
     public static Result Splice(string srcPath, string dstPath, ushort pmtPid,
@@ -231,7 +250,14 @@ public sealed class M2tsSplicer
         }
 
         var pending = new Queue<byte[]>();
+        var pendingGroups = new Queue<PendingGroup>();
         long srcLen = new FileInfo(srcPath).Length;
+
+        // ---- 剪辑出点推算（只读，不改变任何输出字节）----
+        // PMT 里的视频 PID，以及各视频 PID 的 PES PTS 统计；EOF 排空时用它判断“时间轴结束时间”。
+        var videoPids = new HashSet<ushort>();
+        bool pmtScanned = false;
+        var videoPts = new Dictionary<ushort, (long Count, long Min, long Max)>();
 
         using (var fi = new FileStream(srcPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20))
         using (var fo = new FileStream(dstPath, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20))
@@ -274,6 +300,19 @@ public sealed class M2tsSplicer
                     continue;
                 }
 
+                // 记录源视频 PES 的 PTS 范围（只读；用于 EOF 时推算剪辑出点，不影响正常路径输出）
+                if (videoPids.Count > 0 && (rec[5] & 0x40) != 0)
+                {
+                    ushort vpid = (ushort)TsPid(rec);
+                    if (videoPids.Contains(vpid) && TryReadPesPts(rec, out long vpts))
+                    {
+                        if (videoPts.TryGetValue(vpid, out var vc))
+                            videoPts[vpid] = (vc.Count + 1, Math.Min(vc.Min, vpts), Math.Max(vc.Max, vpts));
+                        else
+                            videoPts[vpid] = (1, vpts, vpts);
+                    }
+                }
+
                 // 各轨到期数据入队
                 foreach (var st in states)
                 {
@@ -281,7 +320,8 @@ public sealed class M2tsSplicer
                     {
                         while (st.BurstIdx < st.Bursts.Count && st.Bursts[st.BurstIdx].Due - LeadTicks <= ext)
                         {
-                            foreach (var q in st.Bursts[st.BurstIdx].Packets) pending.Enqueue(q);
+                            var burst = st.Bursts[st.BurstIdx];
+                            EnqueueGroup(pending, pendingGroups, burst.Due / PtcToAts, burst.Packets, 0, 1);
                             st.BurstIdx++;
                             result.InsertedSets++;
                         }
@@ -300,9 +340,11 @@ public sealed class M2tsSplicer
                             if (ReadFull(st.Fs, auBuf, au.Size) < au.Size) break;
 
                             if (au.CoreSize > 0)
-                                EnqueueAudioPes(pending, auBuf, 0, au.CoreSize, pts, 0x71, 0x84, st.Spec.Pid, ref st.Cc);
+                                EnqueueAudioPes(pending, pendingGroups, auBuf, 0, au.CoreSize, pts, 0x71, 0x84,
+                                                st.Spec.Pid, ref st.Cc, 1);
                             if (au.Size > au.CoreSize)
-                                EnqueueAudioPes(pending, auBuf, au.CoreSize, au.Size - au.CoreSize, pts, 0x72, 0x84, st.Spec.Pid, ref st.Cc);
+                                EnqueueAudioPes(pending, pendingGroups, auBuf, au.CoreSize, au.Size - au.CoreSize,
+                                                pts, 0x72, 0x84, st.Spec.Pid, ref st.Cc, au.CoreSize > 0 ? 0 : 1);
 
                             st.FrameIdx++;
                             result.InsertedAudioFrames++;
@@ -337,7 +379,8 @@ public sealed class M2tsSplicer
                                 if (ReadFull(st.Fs, buf, fr.Size) < fr.Size) break;
 
                                 var pes = BuildAudioPes(buf, thdPts, 0x72, 0xFD);
-                                foreach (var q in Packetize(pes, st.Spec.Pid, ref st.Cc)) pending.Enqueue(q);
+                                EnqueueGroup(pending, pendingGroups, thdPts,
+                                             Packetize(pes, st.Spec.Pid, ref st.Cc), 1, 0);
                                 st.FrameIdx++;
                             }
                             else
@@ -349,7 +392,8 @@ public sealed class M2tsSplicer
                                 if (ReadFull(st.Fs2, buf, fr.Size) < fr.Size) break;
 
                                 var pes = BuildAudioPes(buf, ac3Pts, 0x76, 0xFD);
-                                foreach (var q in Packetize(pes, st.Spec.Pid, ref st.Cc)) pending.Enqueue(q);
+                                EnqueueGroup(pending, pendingGroups, ac3Pts,
+                                             Packetize(pes, st.Spec.Pid, ref st.Cc), 1, 0);
                                 st.PairFrameIdx++;
                             }
                             result.InsertedAudioFrames++;
@@ -373,7 +417,8 @@ public sealed class M2tsSplicer
                             if (ReadFull(st.Fs, buf, fr.Size) < fr.Size) break;
 
                             var pes = BuildAudioPes(buf, pts, st.ExtByte, st.StreamId);
-                            foreach (var q in Packetize(pes, st.Spec.Pid, ref st.Cc)) pending.Enqueue(q);
+                            EnqueueGroup(pending, pendingGroups, pts,
+                                         Packetize(pes, st.Spec.Pid, ref st.Cc), 1, 0);
                             st.FrameIdx++;
                             result.InsertedAudioFrames++;
                         }
@@ -404,7 +449,8 @@ public sealed class M2tsSplicer
                             if (!ok) break;
 
                             var pes = BuildAudioPes(buf, pts, st.ExtByte, st.StreamId);
-                            foreach (var q in Packetize(pes, st.Spec.Pid, ref st.Cc)) pending.Enqueue(q);
+                            EnqueueGroup(pending, pendingGroups, pts,
+                                         Packetize(pes, st.Spec.Pid, ref st.Cc), take, 0);
                             st.FrameIdx += take;
                             result.InsertedAudioFrames += take;
                         }
@@ -425,6 +471,11 @@ public sealed class M2tsSplicer
                         outCursor += step;
                         WriteRecord(fo, outRec, outCursor, pending.Dequeue());
                         result.InsertedPackets++;
+                        if (pendingGroups.Count > 0)
+                        {
+                            var g = pendingGroups.Peek();
+                            if (--g.Left <= 0) pendingGroups.Dequeue();
+                        }
                     }
                 }
 
@@ -435,6 +486,10 @@ public sealed class M2tsSplicer
 
                 if (pmtPid != 0 && (rec[5] & 0x40) != 0 && TsPid(rec) == pmtPid)
                 {
+                    // 顺带记录源 PMT 里的视频 PID（只读，供 EOF 推算剪辑出点）
+                    if (!pmtScanned && TryReadVideoPids(rec, videoPids))
+                        pmtScanned = true;
+
                     if (RewritePmt(rec, outRec, low, adds, pmtPid, remove))
                     {
                         result.PmtRewrites++;
@@ -451,13 +506,123 @@ public sealed class M2tsSplicer
                 fo.Write(outRec, 0, Pkt);
             }
 
+            // ---- 收尾：排空 pending 队列 ----
+            // 缺陷：源数据读完后主循环直接退出，队列里最后一段（本盘实测 2,220 包 / 约 0.6 s 音轨）
+            // 从未写出就关闭文件，导致每条新音轨尾部缺一截。这里按入队顺序补写到文件尾：
+            //   * ATS 从 outCursor 继续按现有包间隔估计 interval 单调递增（不回退）；
+            //   * CC 在 Packetize 入队时已分配，补写只搬包、不改包内容；
+            //   * PES PTS 超出剪辑出点（源视频最后 PES PTS + 一帧时长）的尾部数据按“不超出 clip 结束时间”
+            //     截断并计数；已经写出半条的 PES 必须补完，避免末尾留下半条 PES。
+            long timelineEndPts = 0;
+            foreach (var v in videoPts.Values)
+            {
+                if (v.Count < 3) continue;
+                long span = v.Max - v.Min;
+                long frameDur = (span + (v.Count - 1) / 2) / (v.Count - 1);   // 四舍五入到最近 tick
+                if (frameDur < 750 || frameDur > 12000) continue;   // 90kHz tick：约 7.5～120 fps，超出视为不可信
+                long end = v.Max + frameDur;
+                if (end > timelineEndPts) timelineEndPts = end;
+            }
+            result.TimelineEndPts = timelineEndPts;
+
+            long flushStep = interval > 0 ? interval : 385;
+            long flushed = 0, dropped = 0, droppedFrames = 0, droppedSets = 0;
+            long droppedFirstPts = -1, droppedLastPts = -1;
+            bool truncate = false;
+            long tailGroupPts = -1;   // 已写出半条、必须补完的 PES 的 PTS（同 AU 的核心/扩展 PES、同显示集的字幕段 PTS 相同）
+            while (pending.Count > 0 && pendingGroups.Count > 0)
+            {
+                var g = pendingGroups.Dequeue();
+                // 只有“整条 PES 都在出点之外”才允许截断；已写出半条的组（及与其同 PTS 的兄弟组）必须补完。
+                if (!truncate && timelineEndPts > 0 && g.Pts > timelineEndPts && g.Left == g.Total
+                    && g.Pts != tailGroupPts)
+                    truncate = true;
+                else if (!truncate && g.Left < g.Total)
+                    tailGroupPts = g.Pts;
+                for (int i = 0; i < g.Left; i++)
+                {
+                    var pkt = pending.Dequeue();
+                    if (truncate)
+                    {
+                        dropped++;
+                        continue;
+                    }
+                    outCursor += flushStep;
+                    WriteRecord(fo, outRec, outCursor, pkt);
+                    result.InsertedPackets++;
+                    flushed++;
+                }
+                if (truncate)
+                {
+                    if (droppedFirstPts < 0 || g.Pts < droppedFirstPts) droppedFirstPts = g.Pts;
+                    if (g.Pts > droppedLastPts) droppedLastPts = g.Pts;
+                    droppedFrames += g.AudioFrames;
+                    droppedSets += g.SubSegments;
+                }
+            }
+            if (pending.Count > 0)   // 兜底：分组计数若异常，也绝不再丢队列里的包
+            {
+                while (pending.Count > 0)
+                {
+                    outCursor += flushStep;
+                    WriteRecord(fo, outRec, outCursor, pending.Dequeue());
+                    result.InsertedPackets++;
+                    flushed++;
+                }
+            }
+            result.FlushedAtEnd = flushed;
+            result.DroppedAtEnd = dropped;
+            result.InsertedAudioFrames -= (int)droppedFrames;
+            result.InsertedSets -= (int)droppedSets;
+            result.PendingAtEnd = pending.Count;
+
+            // 其它“按时间触发”的缓冲（音轨帧 / 字幕 burst）在 EOF 后若还有时间轴内数据没入队，
+            // 说明 LeadTicks 前瞻窗口不够——这里只报告（正常情况下应为 0：出点前 1 s 的数据早已入队）。
+            long lateFrames = 0, lateBursts = 0;
+            if (timelineEndPts > 0)
+            {
+                foreach (var stx in states)
+                {
+                    if (stx.IsSub)
+                    {
+                        for (int bi = stx.BurstIdx; bi < stx.Bursts.Count; bi++)
+                            if (stx.Bursts[bi].Due / PtcToAts <= timelineEndPts) lateBursts++;
+                        continue;
+                    }
+                    long nextPts;
+                    bool hasNext;
+                    if (stx.Thd != null && stx.PairAc3 != null)
+                    {
+                        bool tLeft = stx.FrameIdx < stx.Thd.Frames.Count;
+                        bool aLeft = stx.PairFrameIdx < stx.PairAc3.Frames.Count;
+                        long tPts = stx.BasePts + stx.AudioDelayTicks + (long)stx.FrameIdx * stx.Step;
+                        long aPts = stx.BasePts + stx.AudioDelayTicks + (long)stx.PairFrameIdx * stx.PairStep;
+                        nextPts = tLeft && aLeft ? Math.Min(tPts, aPts) : aLeft ? aPts : tPts;
+                        hasNext = tLeft || aLeft;
+                    }
+                    else
+                    {
+                        nextPts = stx.BasePts + stx.AudioDelayTicks + (long)stx.FrameIdx * stx.Step;
+                        hasNext = stx.FrameIdx < stx.Frames.Count;
+                    }
+                    if (hasNext && nextPts <= timelineEndPts) lateFrames++;
+                }
+            }
+
             foreach (var st in states) { st.Fs?.Dispose(); st.Fs2?.Dispose(); }
             result.SourcePackets = count;
-            result.PendingAtEnd = pending.Count;
             result.Message += $"源 {count} 包，字幕 {result.InsertedSets} 段，音轨 {result.InsertedAudioFrames} 帧，"
                             + $"插入 {result.InsertedPackets} 包，删除 {result.RemovedPackets} 包，"
                             + $"PMT {result.PmtRewrites} 次，强制偏移 {result.Clamped} 次"
-                            + (result.PendingAtEnd > 0 ? $"，末尾未及写入 {result.PendingAtEnd} 包（时间轴结束，预期丢弃）" : "");
+                            + (flushed > 0 ? $"，末尾补写 {flushed} 包" : "")
+                            + (dropped > 0
+                                ? $"，出点 PTS {timelineEndPts} 以外丢弃 {dropped} 包"
+                                  + $"（音轨 {droppedFrames} 帧 / 字幕 {droppedSets} 段，PTS {droppedFirstPts}～{droppedLastPts}）"
+                                : "")
+                            + (result.PendingAtEnd > 0 ? $"，末尾未及写入 {result.PendingAtEnd} 包（异常）" : "")
+                            + (lateFrames > 0 || lateBursts > 0
+                                ? $"；⚠ 末尾仍有时间轴内未入队数据：音轨 {lateFrames} 帧 / 字幕 {lateBursts} 段"
+                                : "");
         }
                 if (Environment.GetEnvironmentVariable("BDTOOL_DEBUG") == "1")
                 {
@@ -531,22 +696,83 @@ public sealed class M2tsSplicer
     /// 把一段音频数据封成 PES 并入队。蓝光 PES_packet_length 只有 16 位，单 PES 载荷上限 65524 字节，
     /// 超过时拆成多个 PES（同一 PTS，播放器按帧内数据自然拼接）。
     /// </summary>
-    private static void EnqueueAudioPes(Queue<byte[]> pending, byte[] data, int offset, int count,
-                                        long pts, byte extByte, byte flags1, ushort pid, ref byte cc)
+    private static void EnqueueAudioPes(Queue<byte[]> pending, Queue<PendingGroup> groups, byte[] data, int offset, int count,
+                                        long pts, byte extByte, byte flags1, ushort pid, ref byte cc, int audioFrames = 0)
     {
         const int MaxPayload = 65524;
         int pos = offset;
+        bool first = true;
         while (count > 0)
         {
             int n = Math.Min(count, MaxPayload);
             var chunk = new byte[n];
             Array.Copy(data, pos, chunk, 0, n);
             var pes = BuildAudioPes(chunk, pts, extByte, 0xFD, flags1);
-            foreach (var q in Packetize(pes, pid, ref cc)) pending.Enqueue(q);
+            EnqueueGroup(pending, groups, pts, Packetize(pes, pid, ref cc), first ? audioFrames : 0, 0);
+            first = false;
             pos += n;
             count -= n;
         }
     }
+
+    /// <summary>把一组包（一个 PES / 一个字幕段）整体入队，并登记分组元数据供 EOF 排空时截断/计数。</summary>
+    private static void EnqueueGroup(Queue<byte[]> pending, Queue<PendingGroup> groups, long pts,
+                                     List<byte[]> packets, int audioFrames, int subSegments)
+    {
+        if (packets.Count == 0) return;
+        foreach (var p in packets) pending.Enqueue(p);
+        groups.Enqueue(new PendingGroup
+        {
+            Pts = pts, Left = packets.Count, Total = packets.Count,
+            AudioFrames = audioFrames, SubSegments = subSegments,
+        });
+    }
+
+    /// <summary>从一条 192 字节 m2ts 记录里读 PES 的 PTS（90kHz）；非 PES 起始包或无 PTS 返回 false。</summary>
+    private static bool TryReadPesPts(byte[] rec, out long pts)
+    {
+        pts = 0;
+        int afc = (rec[7] >> 4) & 0x03;
+        int start = afc == 0x03 ? 9 + rec[8] : afc == 0x01 ? 8 : -1;
+        if (start < 0 || start + 14 > Pkt) return false;
+        if (rec[start] != 0 || rec[start + 1] != 0 || rec[start + 2] != 1) return false;
+        if ((rec[start + 7] & 0x80) == 0) return false;   // 无 PTS
+        pts = ((long)(rec[start + 9] & 0x0E) << 29)
+            | ((long)rec[start + 10] << 22)
+            | ((long)(rec[start + 11] & 0xFE) << 14)
+            | ((long)rec[start + 12] << 7)
+            | ((long)(rec[start + 13] & 0xFE) >> 1);
+        return true;
+    }
+
+    /// <summary>从一条 PMT 包（PUSI）里收集视频 PID；PMT 跨包/解析失败返回 false（下次 PMT 再试）。</summary>
+    private static bool TryReadVideoPids(byte[] rec, HashSet<ushort> pids)
+    {
+        int afc = (rec[7] >> 4) & 0x03;
+        int payload = afc == 0x03 ? 9 + rec[8] : afc == 0x01 ? 8 : -1;
+        if (payload < 0 || payload + 4 > Pkt) return false;
+        int ptr = rec[payload];
+        int s = payload + 1 + ptr;
+        if (s + 12 > Pkt || rec[s] != 0x02) return false;
+        int secLen = ((rec[s + 1] & 0x0F) << 8) | rec[s + 2];
+        int secEnd = s + 3 + secLen;
+        if (secEnd > Pkt) return false;
+        int progInfoLen = ((rec[s + 10] & 0x0F) << 8) | rec[s + 11];
+        int p = s + 12 + progInfoLen;
+        int bodyEnd = secEnd - 4;
+        while (p + 5 <= bodyEnd)
+        {
+            int pid = ((rec[p + 1] & 0x1F) << 8) | rec[p + 2];
+            int infoLen = ((rec[p + 3] & 0x0F) << 8) | rec[p + 4];
+            if (IsVideoStreamType(rec[p])) pids.Add((ushort)pid);
+            p += 5 + infoLen;
+        }
+        return true;
+    }
+
+    /// <summary>PMT stream_type 中属于“主视频/依赖视点/VC-1”的编码类型。</summary>
+    private static bool IsVideoStreamType(byte type) =>
+        type is 0x01 or 0x02 or 0x10 or 0x1B or 0x20 or 0x24 or 0xEA;
 
     /// <summary>
     /// TrueHD 轨在 PMT 里的 ES_info（零售盘实测 11 字节）：
