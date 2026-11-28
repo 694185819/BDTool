@@ -38,8 +38,24 @@ jobs:
           $tag = "${{ github.ref_name }}"
           Compress-Archive -Path dist/BDTool.exe,README.md,README.en.md,LICENSE -DestinationPath "BDTool-$tag-win-x64.zip" -CompressionLevel Optimal
 
+      - name: Extract changelog section
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}" -replace '^v',''
+          $lines = Get-Content CHANGELOG.md
+          $out = New-Object System.Collections.Generic.List[string]
+          $hit = $false
+          foreach ($l in $lines) {
+            if ($l -match "^## v?$([regex]::Escape($tag))\b") { $hit = $true; $out.Add($l); continue }
+            if ($hit -and $l -match '^## ') { break }
+            if ($hit) { $out.Add($l) }
+          }
+          if ($out.Count -eq 0) { $out.Add("## v$tag"); $out.Add(""); $out.Add("详见 [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md)") }
+          $out -join "`n" | Set-Content release_body.md -Encoding utf8
+
       - name: Upload release asset
         uses: softprops/action-gh-release@v2
         with:
           files: BDTool-*-win-x64.zip
-          generate_release_notes: true
+          body_path: release_body.md
+
