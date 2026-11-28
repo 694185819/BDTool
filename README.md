@@ -24,7 +24,7 @@
 |---|---|
 | `--help` | 分类命令速查，退出码 0 |
 | `--version` | 程序版本、编译时间、运行时 |
-| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
+| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
 | `--dump <作业文件>` | 扫描盘结构，列出所有播放列表与其流（作业文件两行：BDMV 路径、报告路径） |
 | `--diag <BDMV> <报告>` | 盘类型诊断：单片盘 / 肉酱盘 / 3D 盘，附播放列表明细与 clip 复用统计 |
 | `--verify <BDMV> <报告>` | 完整性检查：每个 clip 实际包数 vs CLPI 声明，发现截断或替换 |
@@ -50,6 +50,13 @@
 | `--injectclips <BDMV> <mpls> <sup> <输出目录> <PID> <报告> [数量] [clip过滤]` | 逐 clip 注入 |
 | `--finish <BDMV> <mpls名> <clips逗号列表> <PID> <报告>` | 重建各 clip 的 CLPI，并给每个 PI 追加流 |
 | `--mplsall <BDMV> <clips逗号列表> <PID> <报告>` | 全盘一致性：给所有"只引用这批 clip"的播放列表追加流 |
+
+章节标记（PlayListMark）：
+
+| 命令 | 用途 |
+|---|---|
+| `--marks <mpls> <报告>` | 列出播放列表的章节 / 链接标记（类型、PlayItem、播放列表时间轴时间、时长；末尾附可直接复用的作业文件块） |
+| `--marks-set <mpls> <作业文件> <输出mpls> <报告>` | 按作业文件重写 PlayListMark 段：整片时间自动换算到 (PlayItem, PI 内时间)，只改该段与头部地址，写完自检 |
 
 ---
 
@@ -157,6 +164,31 @@ BDTool.exe --apply2 job.txt
   MPLS/CLPI 里仍按一条 TrueHD 音轨登记（coding 0x83，fmt 0x31 立体声 / 0x61 多声道），播放器会从同一 PID 解出两条子流。
 - 合成数据自检覆盖该结构（`--selftest` 的 H 组）；`AUDPAIR` 与原有 `AUD=` 并存、互不影响。
 
+### 5. 章节标记（PlayListMark）
+
+蓝光播放列表的章节跳转点存在 MPLS 的 PlayListMark 段（`mark_type=1` 章节点 / `0` 链接点）。BDTool 可列出与重写该段，其余字节不动：
+
+```
+# 1) 列出 mark（时间 = 播放列表时间轴；末尾附“可直接复制”的作业文件块，时间用 90kHz ticks 保精度）
+BDTool.exe --marks "X:\盘\BDMV\PLAYLIST\00001.mpls" marks.txt
+
+# 2) 编辑作业文件后重写（每行一个 mark；type|playitem|time|pid|duration，# 开头是注释）
+#      1|0|00:00:00.000|FFFF|0
+#      1||00:10:00.000||          ← playitem 留空 = 按整片时间自动推算 PI
+BDTool.exe --marks-set "X:\盘\BDMV\PLAYLIST\00001.mpls" job.txt "Y:\build\BDMV\PLAYLIST\00001.mpls" set.txt
+
+# 3) 回读确认
+BDTool.exe --marks "Y:\build\BDMV\PLAYLIST\00001.mpls" check.txt
+```
+
+- 作业文件里的时间一律是**播放列表时间轴**时间（`HH:MM:SS.mmm` 或 90kHz ticks），
+  写入时用 `PlaylistTimeline` 换算成 `(PlayItem 序号, PI 内时间) → mark_time_stamp(45kHz)`；
+  playitem 填了只作校验，与自动推算不一致直接报错（退出码 2）。
+- 空作业文件 = 清空全部 mark（保留 length=2 / count=0 的空段）；时间超出播放列表总长 → 退出码 2，不产出文件。
+- 只重写 PlayListMark 段：其余段与字节原样保留，头部 `PlayListMark_start_address` / `ExtensionData_start_address`
+  随段长同步更新；写完自动重读比对全部字段，再做段外逐字节核对。
+- 段内顺序强制按 `(PlayItem, 时间)` 升序（输入乱序会自动排序并提示）；pid 留空或写 0 → `0xFFFF`（不指向具体基本流）。
+
 ---
 
 ## 三、作业文件格式
@@ -194,6 +226,17 @@ AUDPAIR=    PID|语言|延迟ms|TrueHD路径|AC3路径（可多行；PID 省略�
 REMOVE=     要删除的既有 PID，逗号分隔十六进制（可选）
 ```
 
+`--marks-set`（每行一个 mark，`|` 分隔、`#` 开头或行尾为注释；pid / duration 可留空）：
+
+```
+type|playitem|time|pid|duration
+  type      1 = 章节点（chapter），0 = 链接点（link point）
+  playitem  PlayItem 序号（0 基）；留空 = 按时间自动推算，填了则用于校验（不一致报错，退出码 2）
+  time      播放列表时间轴时间：HH:MM:SS.mmm 或 90kHz ticks
+  pid       entry_ES_PID，十六进制（可空；留空或写 0 → FFFF，表示不指向具体基本流）
+  duration  mark duration，90kHz ticks（可空 → 0；MPLS 原生 45kHz 已 ×2）
+```
+
 ---
 
 ## 四、支持格式
@@ -215,6 +258,7 @@ REMOVE=     要删除的既有 PID，逗号分隔十六进制（可选）
 ```
 · 3D 盘的 MVC 交织器不重建：可以往 SSIF 插入字幕/音轨，但不能改视频
 · 3D 的 MPLS 扩展数据（SSIF 相关）只原样保留，不重算；与旧的手工两次 --apply2 流程一致
+· 章节标记（--marks-set）只重写 PlayListMark 段，不检查 / 重建菜单（IG）或 MovieObject 里对章节序号的引用
 · 肉酱盘多入口：每个入口播放列表需要各自切分一次（--mplsall 只处理"纯引用已注入 clip"的列表）
 · DTS-HD MA 注入已验证无损，但只支持带核心帧的 MA 流
 · 杜比视界增强层（0x1015）只透传，不解析
@@ -240,6 +284,7 @@ src/Engine/
   ClpiAdjust.cs     CLPI 微调
   MplsParser.cs     播放列表解析
   BdmvWriter.cs     MPLS/CLPI 写入（STN 追加、删除）
+  PlaylistMarks.cs  章节标记（PlayListMark）读写：14 字节/项，只改 mark 段 + 头部地址，段外逐字节校验
   BuildRunner.cs    构建流程编排
   IsoRunner.cs      ISO 封装（调 ImgBurn）
   CompareReport.cs  成品对比

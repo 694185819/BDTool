@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -14,7 +15,7 @@ public partial class App : Application
     {
         "--dump", "--diag", "--verify", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--mkac3", "--sup", "--pidscan", "--refs",
         "--apply2", "--iso", "--guibuild", "--plan", "--split", "--injectclips", "--finish", "--mplsall",
-        "--inject3d", "--selftest",
+        "--inject3d", "--selftest", "--marks", "--marks-set",
     };
 
     /// <summary>写报告文件，并把报告内容一并留一份到当前运行日志。</summary>
@@ -113,6 +114,10 @@ public partial class App : Application
             L.T("help.cmdInject3d"),
             L.T("help.cmdIso"),
             L.T("help.cmdGuiBuild"),
+            "",
+            L.T("help.groupMarks"),
+            L.T("help.cmdMarks"),
+            L.T("help.cmdMarksSet"),
             "",
             L.T("help.groupBranching"),
             L.T("help.cmdPlan"),
@@ -847,6 +852,20 @@ public partial class App : Application
             return;
         }
 
+        // 章节标记列举： BDTool.exe --marks <mpls> <报告>
+        if (e.Args.Length >= 3 && e.Args[0] == "--marks")
+        {
+            RunMarks(e.Args[1], e.Args[2]);
+            return;
+        }
+
+        // 章节标记写入： BDTool.exe --marks-set <mpls> <作业文件> <输出mpls> <报告>
+        if (e.Args.Length >= 5 && e.Args[0] == "--marks-set")
+        {
+            RunMarksSet(e.Args[1], e.Args[2], e.Args[3], e.Args[4]);
+            return;
+        }
+
         // 封装 ISO： BDTool.exe --iso <任务文件>   1=源目录 2=ISO 路径 3=卷标 4=报告
         // 成品对比： BDTool.exe --compare <原盘BDMV> <打包BDMV> <报告>
         if (e.Args.Length >= 4 && e.Args[0] == "--compare")
@@ -1193,6 +1212,234 @@ public partial class App : Application
 
         // 只有完全不带参数时才启动图形界面（带参数误启动会挂住窗口，脚本里很危险）
         new MainWindow().Show();
+    }
+
+    /// <summary>
+    /// `--marks &lt;mpls&gt; &lt;报告&gt;`：列出 PlayListMark（章节 / 链接标记）。
+    /// 时间显示为播放列表时间轴 HH:MM:SS.mmm（90kHz）；末尾附可直接给 --marks-set 的作业格式（时间用 ticks 保精度）。
+    /// </summary>
+    private void RunMarks(string mplsPath, string reportPath)
+    {
+        var sb = new StringBuilder();
+        int exit = 0;
+        try
+        {
+            if (!File.Exists(mplsPath))
+                throw new InvalidDataException($"MPLS 文件不存在：{mplsPath}");
+
+            var pl = MplsParser.Parse(mplsPath);
+            var timeline = PlaylistTimeline.Build(mplsPath);
+            var sec = PlaylistMarks.ReadSection(mplsPath);
+            int chapters = sec.Marks.Count(m => m.Type == 1);
+            int links = sec.Marks.Count - chapters;
+
+            sb.AppendLine($"MPLS: {Path.GetFileName(mplsPath)}   PI={pl.PlayItems.Count}  现有 mark {sec.Marks.Count} 个（章节点 {chapters} / 链接点 {links}）");
+            sb.AppendLine($"播放列表总长 {PlaylistMarks.FormatTime(timeline.TotalTicks)}   "
+                          + $"mark 段{(sec.Offset == 0 ? "（无，头偏移 12=0）" : $" @{sec.Offset}（length={sec.Length}，{sec.Count} 项 × {PlaylistMarks.MarkBytes} 字节）")}   "
+                          + $"文件 {new FileInfo(mplsPath).Length} 字节");
+            sb.AppendLine("时间：播放列表时间轴 HH:MM:SS.mmm（90kHz）；MPLS 原生 mark_time_stamp 为 45kHz，读取时已 ×2 换算");
+            if (pl.PlayItems.Any(x => x.MultiAngle))
+                sb.AppendLine("⚠ 该播放列表含多角度 PlayItem：时间轴按 PI 顺序累加所有角度，与单角度实际播放时长不同");
+            foreach (var w in sec.Warnings) sb.AppendLine("⚠ " + w);
+
+            if (sec.Marks.Count == 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("（没有 mark）");
+            }
+            else
+            {
+                sb.AppendLine();
+                for (int i = 0; i < sec.Marks.Count; i++)
+                {
+                    var m = sec.Marks[i];
+                    var mapped = PlaylistMarks.ToPlaylistTicks(timeline, m.PlayItemId, m.TimeTicks);
+                    string time = mapped is long t0 ? PlaylistMarks.FormatTime(t0) : "--:--:--.---";
+                    string note = "";
+                    if (m.PlayItemId < 0 || m.PlayItemId >= pl.PlayItems.Count)
+                    {
+                        note = $"  ⚠ PlayItem 序号 {m.PlayItemId} 超出范围（该播放列表共 {pl.PlayItems.Count} 段）";
+                    }
+                    else if (mapped == null)
+                    {
+                        var pi = pl.PlayItems[m.PlayItemId];
+                        long in90 = pi.InTime * 2;
+                        note = $"  ⚠ 时间戳不在 PI#{(m.PlayItemId + 1)} 的 in/out 范围内"
+                               + $"（PI 内 {PlaylistMarks.FormatTime(m.TimeTicks - in90)}，"
+                               + $"PI 范围 {PlaylistMarks.FormatTime(in90)} ~ {PlaylistMarks.FormatTime(pi.OutTime * 2)}）";
+                    }
+                    sb.AppendLine($"  #{i + 1}  PI#{m.PlayItemId + 1}  {time}  时长 {m.Duration}{note}");
+                }
+
+                // 直接可复用的作业文件（time 用 90kHz ticks，避免毫秒取整丢精度）
+                int skipped = 0;
+                var job = new StringBuilder();
+                job.AppendLine("# 作业文件（type|playitem|time|pid|duration；time = 播放列表 90kHz ticks，保留原始精度）");
+                job.AppendLine("# 可直接复制后用于 --marks-set <mpls> <此文件> <输出mpls> <报告>；时间也可手改成 HH:MM:SS.mmm");
+                for (int i = 0; i < sec.Marks.Count; i++)
+                {
+                    var m = sec.Marks[i];
+                    var mapped = PlaylistMarks.ToPlaylistTicks(timeline, m.PlayItemId, m.TimeTicks);
+                    if (mapped is not long ticks) { skipped++; continue; }
+                    job.AppendLine($"{m.Type}|{m.PlayItemId}|{ticks}|{m.EsPid:X4}|{m.Duration}");
+                }
+                sb.AppendLine();
+                sb.Append(job);
+                if (skipped > 0) sb.AppendLine($"# ⚠ 另有 {skipped} 条 mark 无法映射到播放列表时间轴，未列入本作业文件");
+            }
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine("ERROR: " + ex.Message);
+            exit = 2;
+        }
+
+        var text = sb.ToString();
+        try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+        Console.Write(text);
+        WriteReport(reportPath, text);
+        Shutdown(exit);
+    }
+
+    /// <summary>
+    /// `--marks-set &lt;mpls&gt; &lt;作业文件&gt; &lt;输出mpls&gt; &lt;报告&gt;`：按作业文件重写 PlayListMark 段。
+    /// 作业文件每行：type|playitem|time|pid|duration（# 开头为注释；pid/duration 可空）。
+    /// time 是播放列表时间轴时间（HH:MM:SS.mmm 或 90kHz ticks），这里用 PlaylistTimeline 换算成 (PI, PI 内时间)。
+    /// 用户给的 playitem 只作校验：与推算结果不一致直接报错（退出码 2）。
+    /// </summary>
+    private void RunMarksSet(string mplsPath, string jobPath, string outPath, string reportPath)
+    {
+        var sb = new StringBuilder();
+        int exit = 0;
+        try
+        {
+            if (!File.Exists(mplsPath))
+                throw new InvalidDataException($"MPLS 文件不存在：{mplsPath}");
+            if (!File.Exists(jobPath))
+                throw new InvalidDataException($"作业文件不存在：{jobPath}");
+
+            var pl = MplsParser.Parse(mplsPath);
+            var timeline = PlaylistTimeline.Build(mplsPath);
+            var oldSec = PlaylistMarks.ReadSection(mplsPath);
+            int oldChapters = oldSec.Marks.Count(m => m.Type == 1);
+
+            sb.AppendLine($"源 MPLS: {Path.GetFileName(mplsPath)}   PI={pl.PlayItems.Count}  原 mark {oldSec.Count} 个（章节点 {oldChapters} / 链接点 {oldSec.Count - oldChapters}）");
+            sb.AppendLine($"播放列表总长 {PlaylistMarks.FormatTime(timeline.TotalTicks)}   文件 {new FileInfo(mplsPath).Length} 字节");
+            sb.AppendLine("时间：作业文件给播放列表时间轴时间（HH:MM:SS.mmm 或 90kHz ticks）；写入时自动换算成 (PlayItem, PI 内时间) → mark_time_stamp(45kHz)");
+            if (pl.PlayItems.Any(x => x.MultiAngle))
+                sb.AppendLine("⚠ 该播放列表含多角度 PlayItem：时间轴按 PI 顺序累加所有角度，与单角度实际播放时长不同");
+
+            var marks = new List<Mark>();
+            var details = new List<string>();
+            int commentLines = 0;
+            var lines = File.ReadAllLines(jobPath);
+            for (int li = 0; li < lines.Length; li++)
+            {
+                var raw = lines[li];
+                var line = raw;
+                int hash = line.IndexOf('#');
+                if (hash >= 0) line = line[..hash];
+                bool comment = line.Trim().Length == 0;
+                line = line.Trim();
+                if (line.Length == 0) { if (comment) commentLines++; continue; }
+
+                var f = line.Split('|');
+                if (f.Length < 3)
+                    throw new InvalidDataException($"作业文件第 {li + 1} 行字段不足（至少 type|playitem|time）：{raw}");
+
+                // type：1=章节点，0=链接点
+                var typeText = f[0].Trim();
+                if (!int.TryParse(typeText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int type)
+                    || (type != 0 && type != 1))
+                    throw new InvalidDataException($"作业文件第 {li + 1} 行 mark 类型 \"{typeText}\" 非法（只允许 0=链接点 / 1=章节点）：{raw}");
+
+                // playitem：可空（空=完全自动推算）；非空则只用于校验
+                int? wantPi = null;
+                var piText = f[1].Trim();
+                if (piText.Length > 0)
+                {
+                    if (!int.TryParse(piText, NumberStyles.Integer, CultureInfo.InvariantCulture, out int pv) || pv < 0)
+                        throw new InvalidDataException($"作业文件第 {li + 1} 行 PlayItem 序号 \"{piText}\" 非法：{raw}");
+                    wantPi = pv;
+                }
+
+                // time：播放列表时间（HH:MM:SS.mmm 或 90kHz ticks）
+                var timeText = f[2].Trim();
+                if (!PlaylistMarks.TryParseTime(timeText, out long playlistTicks))
+                    throw new InvalidDataException($"作业文件第 {li + 1} 行时间 \"{timeText}\" 无法解析（HH:MM:SS.mmm 或 90kHz ticks）：{raw}");
+
+                // pid：十六进制，可空；0 与空都按“不指向具体基本流”的 0xFFFF 写入（零售盘通例）
+                ushort esPid = PlaylistMarks.NoPid;
+                var pidText = f.Length > 3 ? f[3].Trim() : "";
+                if (pidText.Length > 0)
+                {
+                    var hex = pidText.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? pidText[2..] : pidText;
+                    if (!ushort.TryParse(hex, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out esPid))
+                        throw new InvalidDataException($"作业文件第 {li + 1} 行 PID \"{pidText}\" 不是合法十六进制：{raw}");
+                    if (esPid == 0) esPid = PlaylistMarks.NoPid;
+                }
+
+                // duration：可空，90kHz ticks
+                long duration = 0;
+                var durText = f.Length > 4 ? f[4].Trim() : "";
+                if (durText.Length > 0
+                    && (!long.TryParse(durText, NumberStyles.Integer, CultureInfo.InvariantCulture, out duration) || duration < 0))
+                    throw new InvalidDataException($"作业文件第 {li + 1} 行 duration \"{durText}\" 非法（90kHz ticks，非负整数）：{raw}");
+
+                // 播放列表时间 → (PI 序号, PI 内 mark_time_stamp)
+                var mapped = PlaylistMarks.FromPlaylistTicks(timeline, playlistTicks);
+                if (mapped == null)
+                    throw new InvalidDataException(
+                        $"作业文件第 {li + 1} 行时间 {PlaylistMarks.FormatTime(playlistTicks)}（{playlistTicks} ticks）"
+                        + $"超出播放列表总长 {PlaylistMarks.FormatTime(timeline.TotalTicks)}（{timeline.TotalTicks} ticks）");
+                var (piIndex, ts90) = mapped.Value;
+                if (wantPi is int want && want != piIndex)
+                    throw new InvalidDataException(
+                        $"作业文件第 {li + 1} 行指定的 PlayItem #{want + 1} 与时间推算的 PI#{piIndex + 1} 不一致"
+                        + $"（{PlaylistMarks.FormatTime(playlistTicks)} 落在 PI#{piIndex + 1} 内；playitem 只用于校验，可留空自动推算）");
+
+                long piIn90 = pl.PlayItems[piIndex].InTime * 2;
+                marks.Add(new Mark
+                {
+                    Type = type,
+                    PlayItemId = piIndex,
+                    TimeTicks = ts90,
+                    EsPid = esPid,
+                    Duration = duration,
+                });
+                details.Add(
+                    $"  #{marks.Count}  type={type}  PI#{piIndex + 1}  播放列表 {PlaylistMarks.FormatTime(playlistTicks)}"
+                    + $" → PI 内 {PlaylistMarks.FormatTime(ts90 - piIn90)}  (mark_time_stamp 45kHz={ts90 / 2})"
+                    + $"  pid=0x{esPid:X4}  时长 {duration}");
+            }
+
+            sb.AppendLine($"作业文件: {Path.GetFileName(jobPath)}  有效 mark {marks.Count} 条（注释 {commentLines} 行）");
+            foreach (var d in details) sb.AppendLine(d);
+            if (marks.Count == 0)
+                sb.AppendLine("⚠ 作业文件没有 mark：将清空 PlayListMark 段（保留空段）");
+            sb.AppendLine();
+
+            var log = new List<string>();
+            var summary = PlaylistMarks.Write(mplsPath, outPath, marks, log.Add);
+            long srcLen = new FileInfo(mplsPath).Length;
+            long dstLen = new FileInfo(outPath).Length;
+            sb.AppendLine($"写入结果：{oldSec.Count} → {marks.Count} 个，文件 {srcLen} → {dstLen} 字节"
+                          + (dstLen == srcLen ? "" : $"（{(dstLen > srcLen ? "+" : "")}{dstLen - srcLen}）"));
+            sb.AppendLine("  " + summary);
+            foreach (var l in log) sb.AppendLine(l);
+            sb.AppendLine("自检：重读一致 ✓；除 PlayListMark 段外字节未变 ✓");
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine("ERROR: " + ex.Message);
+            exit = 2;
+        }
+
+        var text = sb.ToString();
+        try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+        Console.Write(text);
+        WriteReport(reportPath, text);
+        Shutdown(exit);
     }
 
     private static void Dump(string path, string outFile)

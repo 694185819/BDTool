@@ -29,7 +29,7 @@ discs (SSIF/MVC).
 |---|---|
 | `--help` | Categorized command reference; exit code 0 |
 | `--version` | Program version, build time, runtime |
-| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
+| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
 | `--dump <job file>` | Scan the disc structure and list every playlist with its streams (job file: two lines — BDMV path, report path) |
 | `--diag <BDMV> <report>` | Disc-type diagnosis: single-segment / seamless-branching / 3D, with playlist details and clip-reuse statistics |
 | `--verify <BDMV> <report>` | Integrity check: actual packet count per clip vs. the count declared in CLPI; detects truncation or replacement |
@@ -55,6 +55,13 @@ Seamless-branching specific:
 | `--injectclips <BDMV> <mpls> <sup> <output dir> <PID> <report> [count] [clip filter]` | Inject clip by clip |
 | `--finish <BDMV> <mpls name> <comma-separated clips> <PID> <report>` | Rebuild each clip's CLPI and append the stream to every PI |
 | `--mplsall <BDMV> <comma-separated clips> <PID> <report>` | Disc-wide consistency: append the stream to every playlist that references only this set of clips |
+
+Playlist marks (PlayListMark):
+
+| Command | Purpose |
+|---|---|
+| `--marks <mpls> <report>` | List the playlist's chapter / link marks (type, PlayItem, playlist-timeline time, duration; the report ends with a ready-to-reuse job-file block) |
+| `--marks-set <mpls> <job file> <output mpls> <report>` | Rewrite the PlayListMark section from a job file: playlist time is mapped to `(PlayItem, in-PI time)`, only that section and the header addresses change, then the result is self-checked |
 
 ---
 
@@ -183,6 +190,39 @@ BDTool.exe --apply2 job.txt
 - Synthetic-data self-test coverage: `--selftest` group H. `AUDPAIR` coexists with
   the existing `AUD=` and does not affect it.
 
+### 2.5 Playlist marks (chapters)
+
+Chapter jump points of a Blu-ray playlist live in the MPLS PlayListMark section
+(`mark_type=1` chapter / `0` link point). BDTool can list and rewrite that
+section while leaving every other byte untouched:
+
+```
+# 1) List the marks (time = playlist timeline; the report ends with a ready-to-copy
+#    job-file block that uses 90 kHz ticks to keep full precision)
+BDTool.exe --marks "X:\disc\BDMV\PLAYLIST\00001.mpls" marks.txt
+
+# 2) Edit the job file, then rewrite (one mark per line: type|playitem|time|pid|duration;
+#    lines starting with # are comments)
+#      1|0|00:00:00.000|FFFF|0
+#      1||00:10:00.000||          ← empty playitem = derive the PI from playlist time
+BDTool.exe --marks-set "X:\disc\BDMV\PLAYLIST\00001.mpls" job.txt "Y:\build\BDMV\PLAYLIST\00001.mpls" set.txt
+
+# 3) Read it back
+BDTool.exe --marks "Y:\build\BDMV\PLAYLIST\00001.mpls" check.txt
+```
+
+- Job-file time is always **playlist-timeline** time (`HH:MM:SS.mmm` or 90 kHz ticks);
+  when writing, `PlaylistTimeline` maps it to `(PlayItem index, in-PI time) → mark_time_stamp (45 kHz)`.
+  A given playitem is only used for validation: a mismatch with the derived PI aborts with exit code 2.
+- An empty job file clears all marks (an empty section with length=2 / count=0 is kept);
+  a time beyond the playlist duration aborts with exit code 2 and produces no output file.
+- Only the PlayListMark section is rewritten: all other sections and bytes are preserved,
+  the header's `PlayListMark_start_address` / `ExtensionData_start_address` are updated with
+  the new section length, and after writing the section is re-read and every field compared,
+  followed by a byte-for-byte check of everything outside the section.
+- Entries are forced into ascending `(PlayItem, time)` order (unsorted input is sorted with a
+  note); an empty pid or 0 is written as `0xFFFF` ("no specific elementary stream").
+
 ---
 
 ## 3. Job file format
@@ -221,6 +261,18 @@ AUDPAIR=    PID|language|delay_ms|TrueHD path|AC3 path (repeatable; both streams
 REMOVE=     existing PIDs to remove, comma-separated hex (optional)
 ```
 
+`--marks-set` (one mark per line, `|`-separated; `#` at line start or inline for
+comments; pid / duration may be empty):
+
+```
+type|playitem|time|pid|duration
+  type      1 = chapter, 0 = link point
+  playitem  PlayItem index (0-based); empty = derive from time, filled = validate (mismatch → exit code 2)
+  time      playlist-timeline time: HH:MM:SS.mmm or 90 kHz ticks
+  pid       entry_ES_PID in hex (optional; empty or 0 → FFFF, meaning "no specific elementary stream")
+  duration  mark duration in 90 kHz ticks (optional → 0; the native 45 kHz value is ×2 here)
+```
+
 ---
 
 ## 4. Supported formats
@@ -245,6 +297,8 @@ falls back to `und` when written.
   inserted into SSIF, but the video cannot be changed
 · 3D MPLS extension data (SSIF-related) is preserved as-is, not recalculated —
   same behaviour as the legacy manual two-pass --apply2 flow
+· Playlist marks (--marks-set) only rewrite the PlayListMark section; references to
+  chapter numbers inside menus (IG) or MovieObject are not checked or rebuilt
 · Multi-entry seamless-branching discs: each entry playlist has to be split
   separately (--mplsall only handles playlists that reference clips which were
   already injected)
@@ -273,6 +327,8 @@ src/Engine/
   ClpiAdjust.cs     CLPI fine-tuning
   MplsParser.cs     playlist parsing
   BdmvWriter.cs     MPLS/CLPI writing (STN append/remove)
+  PlaylistMarks.cs  PlayListMark (chapters) read/write: 14 bytes per entry, only the mark
+                    section + header addresses change, everything outside is byte-verified
   BuildRunner.cs    build flow orchestration
   IsoRunner.cs      ISO packaging (drives ImgBurn)
   CompareReport.cs  build-vs-source comparison

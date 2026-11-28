@@ -529,8 +529,8 @@ public static class Strings
             "  --version  显示程序版本、编译时间与运行时信息后退出",
             "  --version  Show program version, build time and runtime info, then exit"),
         ["help.cmdSelfTest"] = (
-            "  --selftest <报告>  核心算法自检回归：EpScan / MPLS STN / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2）",
-            "  --selftest <report>  Core algorithm self-test: EpScan / MPLS STN / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure)"),
+            "  --selftest <报告>  核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2）",
+            "  --selftest <report>  Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure)"),
         ["help.cmdDump"] = (
             "  --dump <作业文件>  扫描盘结构，列出所有播放列表与其流（作业文件两行：BDMV 路径、报告路径）",
             "  --dump <job file>  Scan the disc structure and list all playlists and their streams (job file: 2 lines — BDMV path, report path)"),
@@ -576,6 +576,13 @@ public static class Strings
         ["help.cmdGuiBuild"] = (
             "  --guibuild <作业文件>  界面流程的批量构建",
             "  --guibuild <job file>  Batch build equivalent to the GUI workflow"),
+        ["help.groupMarks"] = ("【章节标记】", "[Playlist marks]"),
+        ["help.cmdMarks"] = (
+            "  --marks <mpls> <报告>  列出播放列表的章节 / 链接标记（类型、PlayItem、播放列表时间轴时间、时长）",
+            "  --marks <mpls> <report>  List playlist marks (chapter / link points): type, PlayItem, playlist-timeline time, duration"),
+        ["help.cmdMarksSet"] = (
+            "  --marks-set <mpls> <作业文件> <输出mpls> <报告>  按作业文件重写 PlayListMark 段（整片时间自动换算到 PlayItem；只改该段与头部地址）",
+            "  --marks-set <mpls> <job file> <output mpls> <report>  Rewrite the PlayListMark section from a job file (playlist time is mapped to PlayItem automatically; only that section and header addresses change)"),
         ["help.groupBranching"] = ("【肉酱盘专用】", "[Seamless-branching discs]"),
         ["help.cmdPlan"] = (
             "  --plan <mpls> <sup> <报告>  分段计划：字幕在播放列表时间轴上的分布，映射到各 clip 的 clip 内时间",

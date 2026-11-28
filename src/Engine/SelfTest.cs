@@ -10,7 +10,7 @@ namespace BDTool.Engine;
 ///
 /// 覆盖：
 ///   A. EpScan —— H.264 / HEVC 的 NAL 类型判定、跨包 AU 状态机
-///   B. MPLS STN 追加（AppendPgToMpls / AppendAudioToMpls）
+///   B. MPLS STN 追加（AppendPgToMpls / AppendAudioToMpls）+ PlayListMark 章节标记读写（PlaylistMarks）
 ///   C. CLPI ProgramInfo 追加（AppendPgToClpi / AppendAudioToClpi）
 ///   D. InjectGuard —— 源 clip 包数 / 输出目标预检
 ///   E. PlaylistTimeline —— 播放列表时间轴映射
@@ -386,6 +386,98 @@ public static class SelfTest
             Must(added.Pid == 0x1103, $"回读新音轨 PID 0x{added.Pid:X4}，期望 0x1103（应在音轨组末尾）");
             Must(added.CodingType == 0x86, $"回读新音轨 coding 0x{added.CodingType:X2}，期望 0x86");
             Must(added.Language == "zho", $"回读新音轨 lang \"{added.Language}\"，期望 zho");
+        });
+
+        c.Item("B3 PlayListMark 往返：原 mark 全保留 + 新增 2 条字段一致、段外字节不变、清空后仍可解析", () =>
+        {
+            var copy = Path.Combine(tempDir, "B_marks_src.mpls");
+            File.Copy(srcMpls, copy, true);            // 只读复制到 %TEMP%，源盘不动
+            var srcSec = PlaylistMarks.ReadSection(copy);
+            Must(srcSec.Offset > 0, $"素材 {Path.GetFileName(srcMpls)} 没有 PlayListMark 段，无法做往返自检");
+            Must(srcSec.Marks.Count > 0, "素材的 PlayListMark 段没有条目，无法做往返自检");
+            var timeline = PlaylistTimeline.Build(copy);
+            var playlist = MplsParser.Parse(copy);
+
+            // 原 mark 原样保留，再按“播放列表时间轴 10:00 / 20:00”自动推算 PI 与 PI 内时间，各加一个章节点
+            var marks = srcSec.Marks.Select(m => m.Clone()).ToList();
+            var addedSeconds = new[] { 600L, 1200L };
+            foreach (var seconds in addedSeconds)
+            {
+                var pos = PlaylistMarks.FromPlaylistTicks(timeline, seconds * PlaylistMarks.TicksPerSecond);
+                Must(pos != null,
+                     $"播放列表时间 {PlaylistMarks.FormatTime(seconds * PlaylistMarks.TicksPerSecond)} 超出总长 "
+                     + $"{PlaylistMarks.FormatTime(timeline.TotalTicks)}，该素材不适合本项检查");
+                var (piIndex, ts) = pos!.Value;
+                marks.Add(new Mark
+                {
+                    Type = 1,
+                    PlayItemId = piIndex,
+                    TimeTicks = ts,
+                    EsPid = PlaylistMarks.NoPid,
+                    Duration = 1000,       // 90kHz：约 11ms，验证 duration 也往返一致
+                });
+            }
+
+            var dst = Path.Combine(tempDir, "B_marks_add.mpls");
+            PlaylistMarks.Write(copy, dst, marks, _ => { });     // Write 内部已自检，失败会抛异常
+
+            var dstSec = PlaylistMarks.ReadSection(dst);
+            Must(dstSec.Offset == srcSec.Offset,
+                 $"PlayListMark 段偏移 {srcSec.Offset} → {dstSec.Offset}，期望不变");
+            Must(dstSec.Count == marks.Count, $"重读 mark 数 {dstSec.Count}，期望 {marks.Count}");
+            Must(dstSec.Length == 2 + PlaylistMarks.MarkBytes * marks.Count,
+                 $"段 length={dstSec.Length} 与条目数 {dstSec.Count} 不符");
+
+            // 段内条目：按 Write 的排序规则（PI, 时间；稳定）逐条比对全部字段
+            var expect = marks
+                .Select(m => (m.Type, m.PlayItemId, m.TimeTicks, m.EsPid, m.Duration))
+                .OrderBy(x => x.PlayItemId).ThenBy(x => x.TimeTicks).ToList();
+            var got = dstSec.Marks
+                .Select(m => (m.Type, m.PlayItemId, m.TimeTicks, m.EsPid, m.Duration)).ToList();
+            Must(expect.SequenceEqual(got), "重读的 mark 列表与写入内容（按 PI / 时间排序）不一致");
+            for (int k = 0; k < addedSeconds.Length; k++)
+            {
+                long want = addedSeconds[k] * PlaylistMarks.TicksPerSecond;
+                bool hit = dstSec.Marks.Any(m =>
+                    PlaylistMarks.ToPlaylistTicks(timeline, m.PlayItemId, m.TimeTicks) == want);
+                Must(hit, $"新增 mark（播放列表 {PlaylistMarks.FormatTime(want)}）重读后找不到对应时间");
+            }
+
+            // 段外字节：除头部 12/16 两个地址字段外必须与源文件逐字节相同
+            var srcBytes = File.ReadAllBytes(copy);
+            var dstBytes = File.ReadAllBytes(dst);
+            Must(dstBytes.Length == srcBytes.Length + 2 * PlaylistMarks.MarkBytes,
+                 $"文件长度 {srcBytes.Length} → {dstBytes.Length}，期望 +{2 * PlaylistMarks.MarkBytes}");
+            Must(BE32(dstBytes, 12) == srcSec.Offset, "头部 PlayListMark 地址被改动");
+            Must(BE32(dstBytes, 16) == BE32(srcBytes, 16) + 2 * PlaylistMarks.MarkBytes,
+                 $"头部 ExtensionData 地址 {BE32(srcBytes, 16)} → {BE32(dstBytes, 16)}，期望 +{2 * PlaylistMarks.MarkBytes}");
+            Must(BytesEqual(Slice(srcBytes, 0, 12), Slice(dstBytes, 0, 12)), "MPLS 头 0..12 被改动");
+            Must(BytesEqual(Slice(srcBytes, 20, srcSec.Offset), Slice(dstBytes, 20, dstSec.Offset)),
+                 "PlayListMark 段之前的字节被改动");
+            int srcTail = srcSec.Offset + 4 + srcSec.Length;
+            int dstTail = dstSec.Offset + 4 + dstSec.Length;
+            Must(BytesEqual(Slice(srcBytes, srcTail, srcBytes.Length), Slice(dstBytes, dstTail, dstBytes.Length)),
+                 "PlayListMark 段之后的字节被改动");
+
+            // 清空全部 mark：写出空段（length=2、count=0）后仍能解析，且段外字节不变
+            var empty = Path.Combine(tempDir, "B_marks_empty.mpls");
+            PlaylistMarks.Write(dst, empty, new List<Mark>(), _ => { });
+            var emptySec = PlaylistMarks.ReadSection(empty);
+            Must(emptySec.Offset == dstSec.Offset && emptySec.Count == 0 && emptySec.Length == 2,
+                 $"清空后段信息异常（offset={emptySec.Offset}, count={emptySec.Count}, length={emptySec.Length}）");
+            var emptyBytes = File.ReadAllBytes(empty);
+            Must(emptyBytes.Length == dstBytes.Length - PlaylistMarks.MarkBytes * marks.Count,
+                 $"清空后文件长度 {emptyBytes.Length}，期望 {dstBytes.Length - PlaylistMarks.MarkBytes * marks.Count}");
+            Must(BE32(emptyBytes, 16) == emptySec.Offset + 4 + emptySec.Length,
+                 $"清空后 ExtensionData 地址 {BE32(emptyBytes, 16)} 应等于空 mark 段结束 {emptySec.Offset + 4 + emptySec.Length}");
+            int emptyTail = emptySec.Offset + 4 + emptySec.Length;
+            Must(BytesEqual(Slice(dstBytes, 0, 12), Slice(emptyBytes, 0, 12)), "清空后 MPLS 头 0..12 被改动");
+            Must(BytesEqual(Slice(dstBytes, 20, dstSec.Offset), Slice(emptyBytes, 20, emptySec.Offset)),
+                 "清空后 PlayListMark 段之前的字节被改动");
+            Must(BytesEqual(Slice(dstBytes, dstTail, dstBytes.Length), Slice(emptyBytes, emptyTail, emptyBytes.Length)),
+                 "清空后 PlayListMark 段之后的字节被改动");
+            Must(MplsParser.Parse(empty).PlayItems.Count == playlist.PlayItems.Count,
+                 "清空 mark 后重读的 PlayItem 数量变了");
         });
     }
 

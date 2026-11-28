@@ -27,7 +27,7 @@ Copy-Item src\bin\Release\net10.0-windows\* . -Recurse -Force
 BDTool.exe --selftest selftest.txt
 ```
 
-覆盖 EpScan / MPLS STN / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节等核心算法：合成素材写在 `%TEMP%\bdtool_selftest\`，真实盘素材缺失时相关分组整组跳过、不算失败。退出码 0 表示全部通过，2 表示有失败项，失败原因（`✓` / `✗`）写在报告里。
+覆盖 EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节等核心算法：合成素材写在 `%TEMP%\bdtool_selftest\`，真实盘素材缺失时相关分组整组跳过、不算失败。退出码 0 表示全部通过，2 表示有失败项，失败原因（`✓` / `✗`）写在报告里。
 
 调试单个环节时更快的入口：`BDTool.exe --help` 列全部命令，`--epscan` / `--dtsinfo` / `--sup` / `--pidscan` 可对单个文件做只读检查，`--diag` / `--verify` / `--compare` 适合改动 Engine 后做整盘回归。
 
