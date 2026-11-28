@@ -557,12 +557,20 @@ public partial class App : Application
                     });
                 }
 
-                // 基准 PTS：主视频第一个 PES
+                // 基准 PTS：主视频第一个 PES（取作业文件指定的那个 PlayItem，与 SRC_M2TS 对应）
                 var srcMpls = kv["SRC_MPLS"];
                 var pl0 = MplsParser.Parse(srcMpls);
-                var vp = pl0.PlayItems[0].Streams.FirstOrDefault(x => x.Kind == "主视频");
+                var pi0 = piIndex < pl0.PlayItems.Count ? pl0.PlayItems[piIndex] : pl0.PlayItems[0];
+                var vp = pi0.Streams.FirstOrDefault(x => x.Kind == "主视频");
                 long basePts = vp != null ? M2tsProbe.FirstPesPts(kv["SRC_M2TS"], vp.Pid) : -1;
                 if (basePts < 0) basePts = 180000;
+
+                // 排期位移：部分盘 clip 内 PTS 基准很大（实测本盘首视频 PES PTS = 377,910,000），
+                // PES 的 PTS×300 与源首包 ATS 之间会差整数个 30 位 ATS 回绕周期（2^30 tick ≈ 39.8 s）。
+                // 不校正时新字幕/音轨的插入排期（Due）全部落在源 ATS 之后：时间轴内前半段的内容
+                // 被推进片尾、后半段永远不入队（播放器里字幕轨存在但不出字）。这里实测
+                // 「首视频 PES 的 (ATS, PTS)」锚点算出位移；同一回绕周期时位移为 0，输出逐字节不变。
+                var align = ClipPtAlignment.Compute(kv["SRC_M2TS"], vp?.Pid ?? 0);
 
                 // ==== 正确性护栏 1-3：预检（任何一项不过直接中止，不产出任何输出文件） ====
                 var srcM2ts = kv["SRC_M2TS"];
@@ -581,6 +589,7 @@ public partial class App : Application
 
                 sb.AppendLine($"轨道 {specs.Count} 条（字幕 {subs.Count} / 音轨 {auds.Count} / 双子流 {audPairs.Count}），"
                               + $"删除 {remove.Count} 条，PI#{piIndex + 1}，基准 PTS {basePts}");
+                sb.AppendLine($"排期对齐：{align.Text}");
                 foreach (var t in specs)
                     sb.AppendLine($"  0x{t.Pid:X4} {t.Kind} {Path.GetFileName(t.Path)}"
                                   + (t.Kind == TrackKind.AudioPairThdAc3 ? $" + {Path.GetFileName(t.Path2)}" : "")
@@ -588,7 +597,7 @@ public partial class App : Application
 
                 if (specs.Count > 0 || remove.Count > 0)
                 {
-                    var r = M2tsSplicer.Splice(srcM2ts, dstM2ts, 0x0100, remove, specs, basePts);
+                    var r = M2tsSplicer.Splice(srcM2ts, dstM2ts, 0x0100, remove, specs, basePts, align.DueShiftPts);
                     sb.AppendLine(r.Message);
 
                     // ==== 正确性护栏 4：注入后自检（写 MPLS/CLPI 之前；只报告，不中止） ====

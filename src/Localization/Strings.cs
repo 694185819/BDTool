@@ -616,6 +616,22 @@ public static class Strings
             "   ⚠ 字幕时长 {0} 超过主片 {1}",
             "   ⚠ Subtitle duration {0} exceeds main video {1}"),
 
+        // ==== 拖放（目录 / 字幕 / 音轨分流） ====
+        ["log.dropUnsupported"] = (
+            "⛔ 不支持的文件类型：{0}（可拖入含 BDMV 的文件夹、.sup/.ass/.srt 字幕，或 .ac3/.dts/.dtshd/.thd 音轨）",
+            "⛔ Unsupported file type: {0} (drop a folder containing BDMV, a .sup/.ass/.srt subtitle, or a .ac3/.dts/.dtshd/.thd audio track)"),
+        ["log.dropAddFailed"] = ("✗ 添加失败：{0}（{1}）", "✗ Failed to add {0}: {1}"),
+        ["log.dropKeepCurrent"] = (
+            "已保留当前已加载的盘（拖入的新盘未切换）",
+            "Kept the currently loaded disc (the dropped disc was not switched in)"),
+        ["log.dropSameDisc"] = (
+            "拖入的是当前已加载的盘，已忽略（新增轨道保持不变）",
+            "The dropped folder is the disc already loaded; ignored (new tracks unchanged)"),
+        ["dlg.dropSwitchTitle"] = ("切换原盘", "Switch disc"),
+        ["dlg.dropSwitchConfirm"] = (
+            "当前已加载：\n{0}\n\n要切换为：\n{1}\n\n切换会清空已配置的新增轨道，确定切换吗？",
+            "Currently loaded:\n{0}\n\nSwitch to:\n{1}\n\nThis clears the configured new tracks. Continue?"),
+
         // ==== 校验（F5） ====
         ["log.validateHeader"] = ("=== 校验 ===", "=== Validation ==="),
         ["log.needPlaylist"] = ("✗ 请先在左侧选中一个播放列表", "✗ Select a playlist on the left first"),

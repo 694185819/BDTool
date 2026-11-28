@@ -274,19 +274,130 @@ public partial class MainWindow : Window
 
     private static void WriteSetting(string key, string value) => L.WriteSetting(key, value);
 
-    private void Window_Drop(object sender, DragEventArgs e)
+    private async void Window_Drop(object sender, DragEventArgs e)
     {
         if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
-        var items = e.Data.GetData(DataFormats.FileDrop) as string[];
-        if (items == null || items.Length == 0) return;
-        var dir = Directory.Exists(items[0]) ? items[0] : Path.GetDirectoryName(items[0]);
-        if (!string.IsNullOrEmpty(dir)) Load(dir);
+        if (e.Data.GetData(DataFormats.FileDrop) is not string[] items || items.Length == 0) return;
+        e.Handled = true;
+
+        var split = SplitDroppedPaths(items);
+        var discs = split[0];
+        var subs = split[1];
+        var auds = split[2];
+        var unknown = split[3];
+
+        // 1) 先处理盘：只有当前没加载盘、或用户确认后才切换；拖入字幕/音轨绝不影响已加载的盘
+        if (discs.Count > 0) LoadDroppedDisc(discs);
+
+        // 2) 把字幕 / 音轨加进「新增轨道」（混合拖入时盘已先加载，这里按盘的时间轴做校验）
+        foreach (var p in subs) await AddDroppedSubtitle(p);
+        foreach (var p in auds) AddAudio(p);
+
+        // 3) 无法识别的文件：只提示，不改变任何状态
+        foreach (var p in unknown) LogLine(L.T("log.dropUnsupported", Path.GetFileName(p)));
     }
 
     private void Window_DragOver(object sender, DragEventArgs e)
     {
-        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            e.Effects = DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
+        var items = e.Data.GetData(DataFormats.FileDrop) as string[];
+        e.Effects = items != null && items.Any(x => ClassifyDrop(x) != DropKind.Unsupported)
+            ? DragDropEffects.Copy
+            : DragDropEffects.None;
         e.Handled = true;
+    }
+
+    /// <summary>拖入路径的分类（只看目录/扩展名，不读文件内容）。</summary>
+    private enum DropKind { Disc, Subtitle, Audio, Unsupported }
+
+    private static readonly string[] SubtitleExts = { ".sup", ".ass", ".srt" };
+    private static readonly string[] AudioExts = { ".ac3", ".dts", ".dtshd", ".thd" };
+
+    private static DropKind ClassifyDrop(string path)
+    {
+        if (Directory.Exists(path)) return DropKind.Disc;
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        if (SubtitleExts.Contains(ext)) return DropKind.Subtitle;
+        if (AudioExts.Contains(ext)) return DropKind.Audio;
+        return DropKind.Unsupported;
+    }
+
+    /// <summary>
+    /// 把一次拖入的路径分流成 4 组：[0] 目录（候选原盘）/ [1] 字幕 / [2] 音轨 / [3] 不支持。
+    /// 纯函数（不碰界面状态），窗口的 Drop / DragOver 与回归检查共用同一套判断。
+    /// </summary>
+    internal static List<string>[] SplitDroppedPaths(IEnumerable<string> items)
+    {
+        var discs = new List<string>();
+        var subs = new List<string>();
+        var auds = new List<string>();
+        var unknown = new List<string>();
+        foreach (var raw in items)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            switch (ClassifyDrop(raw))
+            {
+                case DropKind.Disc: discs.Add(raw); break;
+                case DropKind.Subtitle: subs.Add(raw); break;
+                case DropKind.Audio: auds.Add(raw); break;
+                default: unknown.Add(raw); break;
+            }
+        }
+        return new List<string>[] { discs, subs, auds, unknown };
+    }
+
+    /// <summary>
+    /// 拖入目录 / 含 BDMV 的路径：按“打开 BDMV”流程处理。
+    /// 已加载其它盘时先弹确认框；确认框里选“否”只保留当前盘，不动新增轨道。
+    /// </summary>
+    private void LoadDroppedDisc(List<string> paths)
+    {
+        string? target = null;
+        string? resolved = null;
+        foreach (var p in paths)
+        {
+            var r = Bdmv.Resolve(p);
+            if (r != null) { target = p; resolved = r; break; }
+        }
+        if (target == null || resolved == null)
+        {
+            LogLine(L.T("log.bdmvNotFound", paths[0]));
+            return;
+        }
+        if (_bdmvRoot != null && string.Equals(_bdmvRoot, resolved, StringComparison.OrdinalIgnoreCase))
+        {
+            LogLine(L.T("log.dropSameDisc"));
+            return;
+        }
+        if (_bdmvRoot != null)
+        {
+            var answer = MessageBox.Show(this,
+                L.T("dlg.dropSwitchConfirm", _bdmvRoot, resolved),
+                L.T("dlg.dropSwitchTitle"), MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (answer != MessageBoxResult.Yes)
+            {
+                LogLine(L.T("log.dropKeepCurrent"));
+                return;
+            }
+        }
+        Load(target);
+    }
+
+    /// <summary>拖入字幕：.sup 直接读；.ass / .srt 先经 sub2sup 转成 PGS 再加入。</summary>
+    private async Task AddDroppedSubtitle(string path)
+    {
+        if (Path.GetExtension(path).ToLowerInvariant() == ".sup")
+        {
+            try { AddSup(path); }
+            catch (Exception ex) { LogLine(L.T("log.dropAddFailed", Path.GetFileName(path), ex.Message)); }
+            return;
+        }
+        await ConvertAndAddSub(path);
     }
 
     private void Load(string path)
@@ -459,6 +570,12 @@ public partial class MainWindow : Window
         };
         if (dlg.ShowDialog() != true) return;
 
+        await ConvertAndAddSub(dlg.FileName);
+    }
+
+    /// <summary>把 .ass / .srt 等字幕转成 PGS（sub2sup），成功后再作为新增字幕轨道加入。</summary>
+    private async Task ConvertAndAddSub(string input)
+    {
         var srcRoot = ReadSetting("Sub2SupSrc") ?? @"C:\BDTool\sub2sup\sub2sup-main\src";
         if (!Directory.Exists(srcRoot))
         {
@@ -475,7 +592,6 @@ public partial class MainWindow : Window
                 1 => 23.976, 2 => 24, 3 => 25, 4 => 29.97, 6 => 50, 7 => 59.94, _ => 23.976
             };
 
-        var input = dlg.FileName;
         var outSup = Path.Combine(Path.GetTempPath(),
             Path.GetFileNameWithoutExtension(input) + ".uhd.sup");
 
@@ -605,19 +721,29 @@ public partial class MainWindow : Window
         };
         if (dlg.ShowDialog() != true) return;
 
-        foreach (var f in dlg.FileNames)
+        foreach (var f in dlg.FileNames) AddAudio(f);
+    }
+
+    /// <summary>新增一条音轨（AC-3 / DTS / DTS-HD / TrueHD）；界面按钮与拖放共用。</summary>
+    private void AddAudio(string path)
+    {
+        try
         {
-            var lang = LanguageDetect.Detect(f);
+            var lang = LanguageDetect.Detect(path);
             var t = new NewTrack
             {
-                FilePath = f,
+                FilePath = path,
                 MediaKind = "音轨",
-                FileSize = new FileInfo(f).Length,
+                FileSize = new FileInfo(path).Length,
                 Language = lang,
                 DurationText = "",
             };
             _newTracks.Add(t);
             LogLine(L.T("log.addAudio", t.FileName, lang, t.SizeText));
+        }
+        catch (Exception ex)
+        {
+            LogLine(L.T("log.dropAddFailed", Path.GetFileName(path), ex.Message));
         }
     }
 
