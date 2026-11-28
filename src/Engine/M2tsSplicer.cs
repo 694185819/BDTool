@@ -21,6 +21,11 @@ public sealed class TrackSpec
 /// <summary>
 /// 在 TS 包层面编辑 m2ts：可同时插入多条 PGS 字幕与多条音轨、删除任意流。
 /// 视频与既有音频的字节完全不动；PMT 同步改写；时间轴不做整体偏移。
+/// <para>
+/// <c>dueShiftPts</c>（可选，默认 0）：只平移“插入排期”（Due，源 ATS 时间轴），
+/// 不改变写进 PES 头的 PTS/DTS。用于 clip 内 PTS 与源 ATS 跨越了整数个 30 位 ATS
+/// 回绕周期的盘（见 <see cref="ClipPtAlignment"/>）；默认 0 时与历史行为逐字节一致。
+/// </para>
 /// </summary>
 public sealed class M2tsSplicer
 {
@@ -56,7 +61,8 @@ public sealed class M2tsSplicer
         public bool IsSub;
 
         // 字幕
-        public List<(long Due, List<byte[]> Packets)> Bursts = new();
+        /// <summary>每段：插入排期（Due，含 dueShiftPts，只用于和源 ATS 比较）、写出的 PES PTS（PTS 域，不含位移）、包。</summary>
+        public List<(long Due, long Pts, List<byte[]> Packets)> Bursts = new();
         public int BurstIdx;
 
         // 音轨
@@ -99,11 +105,15 @@ public sealed class M2tsSplicer
     }
 
     public static Result Splice(string srcPath, string dstPath, ushort pmtPid,
-                                HashSet<ushort> remove, List<TrackSpec> tracks, long audioBasePts)
+                                HashSet<ushort> remove, List<TrackSpec> tracks, long audioBasePts,
+                                long dueShiftPts = 0)
     {
         remove ??= new HashSet<ushort>();
         var result = new Result();
         var states = new List<TrackState>();
+
+        // 只用于“何时插入”的排期位移（27MHz ATS 域）；不进入 PES 头。
+        long dueShiftAts = dueShiftPts * PtcToAts;
 
         // ---- 准备各轨 ----
         foreach (var t in tracks)
@@ -116,10 +126,12 @@ public sealed class M2tsSplicer
                 long delay = (long)t.DelayMs * 90;
                 foreach (var s in segs)
                 {
+                    long pts = s.Pts + delay + audioBasePts;
                     var pkts = new List<byte[]>();
                     foreach (var pes in BuildPgsPes(s, delay + audioBasePts))
                         pkts.AddRange(Packetize(pes, t.Pid, ref st.Cc));
-                    st.Bursts.Add(((s.Pts + delay + audioBasePts) * PtcToAts, pkts));
+                    // Due = 写出的 PES PTS×300 + 排期位移（位移只影响插入时机，不进 PES 头）
+                    st.Bursts.Add((pts * PtcToAts + dueShiftAts, pts, pkts));
                 }
                 // 保持源文件原始段序：同一显示集内 PCS/WDS/PDS/ODS/END 的顺序不能动
             }
@@ -321,7 +333,7 @@ public sealed class M2tsSplicer
                         while (st.BurstIdx < st.Bursts.Count && st.Bursts[st.BurstIdx].Due - LeadTicks <= ext)
                         {
                             var burst = st.Bursts[st.BurstIdx];
-                            EnqueueGroup(pending, pendingGroups, burst.Due / PtcToAts, burst.Packets, 0, 1);
+                            EnqueueGroup(pending, pendingGroups, burst.Pts, burst.Packets, 0, 1);
                             st.BurstIdx++;
                             result.InsertedSets++;
                         }
@@ -332,7 +344,7 @@ public sealed class M2tsSplicer
                         while (st.FrameIdx < st.Frames.Count)
                         {
                             long pts = st.BasePts + st.AudioDelayTicks + st.FrameIdx * st.Step;
-                            if (pts * PtcToAts - LeadTicks > ext) break;
+                            if (pts * PtcToAts + dueShiftAts - LeadTicks > ext) break;
 
                             var au = d.Aus[st.FrameIdx];
                             var auBuf = new byte[au.Size];
@@ -366,8 +378,8 @@ public sealed class M2tsSplicer
 
                             long thdPts = st.BasePts + st.AudioDelayTicks + (long)st.FrameIdx * st.Step;
                             long ac3Pts = st.BasePts + st.AudioDelayTicks + (long)st.PairFrameIdx * st.PairStep;
-                            bool thdDue = thdLeft && thdPts * PtcToAts - LeadTicks <= ext;
-                            bool ac3Due = ac3Left && ac3Pts * PtcToAts - LeadTicks <= ext;
+                            bool thdDue = thdLeft && thdPts * PtcToAts + dueShiftAts - LeadTicks <= ext;
+                            bool ac3Due = ac3Left && ac3Pts * PtcToAts + dueShiftAts - LeadTicks <= ext;
                             if (!thdDue && !ac3Due) break;
 
                             if (thdDue && (!ac3Due || thdPts <= ac3Pts))
@@ -408,7 +420,7 @@ public sealed class M2tsSplicer
                         while (st.FrameIdx < thd.Frames.Count)
                         {
                             long pts = st.BasePts + st.AudioDelayTicks + st.FrameIdx * st.Step;
-                            if (pts * PtcToAts - LeadTicks > ext) break;
+                            if (pts * PtcToAts + dueShiftAts - LeadTicks > ext) break;
 
                             var fr = thd.Frames[st.FrameIdx];
                             if (fr.Size <= 0 || fr.Size > 65524) break;   // PES_packet_length 只有 16 位
@@ -428,7 +440,7 @@ public sealed class M2tsSplicer
                         while (st.FrameIdx < st.Frames.Count)
                         {
                             long pts = st.BasePts + st.AudioDelayTicks + st.FrameIdx * st.Step;
-                            if (pts * PtcToAts - LeadTicks > ext) break;
+                            if (pts * PtcToAts + dueShiftAts - LeadTicks > ext) break;
 
                             int take = Math.Min(st.SamplesPerPes, st.Frames.Count - st.FrameIdx);
                             int total = 0;
@@ -586,7 +598,7 @@ public sealed class M2tsSplicer
                     if (stx.IsSub)
                     {
                         for (int bi = stx.BurstIdx; bi < stx.Bursts.Count; bi++)
-                            if (stx.Bursts[bi].Due / PtcToAts <= timelineEndPts) lateBursts++;
+                            if (stx.Bursts[bi].Pts <= timelineEndPts) lateBursts++;
                         continue;
                     }
                     long nextPts;

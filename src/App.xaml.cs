@@ -1169,16 +1169,20 @@ public partial class App : Application
                     var srcClip = Path.Combine(bdmv, "STREAM", sl.Clip + ".m2ts");
                     if (!File.Exists(srcClip)) { sb4.AppendLine($"✗ {sl.Clip}.m2ts 不存在"); continue; }
                     var dstClip = Path.Combine(outRoot, "STREAM", sl.Clip + ".m2ts");
-                    // 切分时已写入 clip 内绝对 PTS（含基准），此处不能再叠加基准
+                    // 切分时已写入 clip 内绝对 PTS（含基准），此处不能再叠加基准；
+                    // 但部分盘 clip 内 PTS 基准很大，PTS×300 与源 ATS 差了整数个 ATS 回绕周期，
+                    // 需要实测 (首视频 PES ATS, PTS) 算出排期位移，否则字幕段全部落在 clip 之后被丢弃。
+                    var align = ClipPtAlignment.Compute(srcClip);
                     long basePts = 0;
                     var spec = new TrackSpec
                     {
                         Kind = TrackKind.Subtitle, Pid = newPid, Language = "zho",
                         DelayMs = 0, Path = sl.SupPath,
                     };
-                    var r4 = M2tsSplicer.Splice(srcClip, dstClip, 0x0100, new HashSet<ushort>(), new List<TrackSpec> { spec }, basePts);
+                    var r4 = M2tsSplicer.Splice(srcClip, dstClip, 0x0100, new HashSet<ushort>(),
+                        new List<TrackSpec> { spec }, basePts, align.DueShiftPts);
                     done++;
-                    sb4.AppendLine($"{sl.Clip}: {sl.SegmentCount} 段  基准 {basePts}  {r4.Message}  ({sw4.Elapsed.TotalSeconds:F0}s)");
+                    sb4.AppendLine($"{sl.Clip}: {sl.SegmentCount} 段  基准 {basePts}  {align.Text}  {r4.Message}  ({sw4.Elapsed.TotalSeconds:F0}s)");
                 }
                 sb4.AppendLine($"完成 {done}/{slices.Count} 个 clip，总耗时 {sw4.Elapsed.TotalSeconds:F0}s");
             }

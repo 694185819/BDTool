@@ -191,7 +191,8 @@ public static class GuiTasks
                 if (slices.Count == 0) throw new InvalidDataException("字幕没有落在任何 clip 内，未执行注入");
                 r.ClipCount = slices.Count;
 
-                // 2. 逐 clip 注入（--injectclips 等价）：基准 PTS 传 0（split 已写入 clip 内绝对 PTS）
+                // 2. 逐 clip 注入（--injectclips 等价）：基准 PTS 传 0（split 已写入 clip 内绝对 PTS）；
+                //    排期位移按 clip 实测 ATS/PTS 对齐（部分盘 PTS×300 与源 ATS 差整数个 ATS 回绕周期）
                 var injected = new List<string>();
                 for (int i = 0; i < slices.Count; i++)
                 {
@@ -200,6 +201,7 @@ public static class GuiTasks
                     var srcClip = Path.Combine(srcBdmv, "STREAM", sl.Clip + ".m2ts");
                     if (!File.Exists(srcClip)) { Say($"✗ {sl.Clip}.m2ts 不存在，跳过"); continue; }
                     var dstClip = Path.Combine(outBdmv, "STREAM", sl.Clip + ".m2ts");
+                    var align = ClipPtAlignment.Compute(srcClip);
                     var spec = new TrackSpec
                     {
                         Kind = TrackKind.Subtitle,
@@ -209,9 +211,9 @@ public static class GuiTasks
                         Path = sl.SupPath,
                     };
                     var sr = M2tsSplicer.Splice(srcClip, dstClip, 0x0100, new HashSet<ushort>(),
-                        new List<TrackSpec> { spec }, 0);
+                        new List<TrackSpec> { spec }, 0, align.DueShiftPts);
                     injected.Add(sl.Clip);
-                    Say($"  {sl.Clip}: {sl.SegmentCount} 段字幕  {sr.Message}");
+                    Say($"  {sl.Clip}: {sl.SegmentCount} 段字幕  {align.Text}  {sr.Message}");
                     Prog(30 + (int)(50.0 * (i + 1) / slices.Count), "注入 clip");
                 }
                 if (injected.Count == 0) throw new InvalidDataException("没有任何 clip 注入成功（STREAM 里可能缺对应文件）");

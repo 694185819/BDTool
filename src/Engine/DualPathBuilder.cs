@@ -189,12 +189,19 @@ public static class DualPathBuilder
             try { basePts = M2tsProbe.FirstPesPts(inputM2ts, videoPids[0]); } catch { /* 探测失败走默认基准 */ }
             if (basePts < 0) basePts = 180000;
 
+            // 排期位移：clip 内 PTS×300 与源 ATS 跨了整数个 30 位 ATS 回绕周期时，
+            // 插入排期要平移对齐（写出的 PES PTS 不受影响）。每条路径各测各的 ATS 时间轴。
+            var align2d = ClipPtAlignment.Compute(inputM2ts, videoPids);
+            var align3d = hasSsif ? ClipPtAlignment.Compute(inputSsif!) : null;
+
             SafeLog(log, $"[双路] clip {clip}：{(hasSsif ? "检测到 SSIF（2D + 3D 双路）" : "无 SSIF（仅 2D 单路）")}"
-                         + $"  PMT=0x{pmtPid:X4}  基准 PTS={basePts}");
-            r.Details.Add($"clip {clip}：{(hasSsif ? "双路（m2ts + ssif）" : "单路（m2ts）")}，PMT=0x{pmtPid:X4}，基准 PTS={basePts}");
+                         + $"  PMT=0x{pmtPid:X4}  基准 PTS={basePts}  排期位移={align2d.DueShiftPts}");
+            r.Details.Add($"clip {clip}：{(hasSsif ? "双路（m2ts + ssif）" : "单路（m2ts）")}，PMT=0x{pmtPid:X4}，基准 PTS={basePts}，"
+                        + $"排期位移={align2d.DueShiftPts}（{align2d.Text}）");
 
             // ---- 2D 路径：m2ts ----
-            var m2Stat = SplicePath("2D 路径", inputM2ts, workM2ts, pmtPid, removeSet, specs, basePts, r, log);
+            var m2Stat = SplicePath("2D 路径", inputM2ts, workM2ts, pmtPid, removeSet, specs, basePts,
+                                    align2d.DueShiftPts, r, log);
             if (m2Stat == null)
             {
                 Warn(r, log, $"clip {clip} 的 m2ts 注入失败，跳过它的 CLPI / MPLS 更新");
@@ -202,10 +209,11 @@ public static class DualPathBuilder
             }
             okPaths++;
 
-            // ---- 3D 路径：ssif（与 2D 用同一组 PID / 同一基准 PTS） ----
+            // ---- 3D 路径：ssif（与 2D 用同一组 PID / 同一基准 PTS / 各自的排期位移） ----
             if (hasSsif)
             {
-                var s3Stat = SplicePath("3D 路径", inputSsif!, workSsif, pmtPid, removeSet, specs, basePts, r, log);
+                var s3Stat = SplicePath("3D 路径", inputSsif!, workSsif, pmtPid, removeSet, specs, basePts,
+                                        align3d?.DueShiftPts ?? 0, r, log);
                 if (s3Stat != null) okPaths++;
                 else Warn(r, log, $"clip {clip} 的 SSIF 注入失败：3D 播放路径未更新（2D 路径已完成）");
             }
@@ -381,7 +389,7 @@ public static class DualPathBuilder
     /// <summary>把一组轨道注入一条路径（m2ts 或 ssif）：写临时文件 → 自检 → 覆盖目标。</summary>
     private static PathStat? SplicePath(string label, string srcPath, string dstPath, ushort pmtPid,
                                         HashSet<ushort> remove, List<TrackSpec> specs, long basePts,
-                                        DualPathResult r, Action<string> log)
+                                        long dueShiftPts, DualPathResult r, Action<string> log)
     {
         var stat = new PathStat { Label = label, SrcPath = srcPath, DstPath = dstPath };
         string? tmp = null;
@@ -415,7 +423,7 @@ public static class DualPathBuilder
             M2tsSplicer.Result res;
             try
             {
-                res = M2tsSplicer.Splice(srcPath, tmp, pmtPid, remove, specs, basePts);
+                res = M2tsSplicer.Splice(srcPath, tmp, pmtPid, remove, specs, basePts, dueShiftPts);
             }
             catch (Exception ex)
             {
