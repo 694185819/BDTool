@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
@@ -149,11 +149,11 @@ public static class UpdateChecker
             var json = await resp.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
 
             if (!resp.IsSuccessStatusCode)
-                return Fail(current, $"HTTP {(int)resp.StatusCode} {resp.ReasonPhrase}{ExtractApiMessage(json)}");
+                return await FailOrAtomAsync(current, $"HTTP {(int)resp.StatusCode} {resp.ReasonPhrase}{ExtractApiMessage(json)}", ct).ConfigureAwait(false);
 
             var release = ParseLatestJson(json);
             if (release == null || release.TagName.Length == 0)
-                return Fail(current, "GitHub 返回内容无法解析（缺少 tag_name）");
+                return await FailOrAtomAsync(current, "GitHub 返回内容无法解析（缺少 tag_name）", ct).ConfigureAwait(false);
 
             var latest = TryNormalizeVersion(release.TagName);
             var asset = PickAsset(release.Assets);
@@ -175,14 +175,58 @@ public static class UpdateChecker
         }
         catch (OperationCanceledException)
         {
-            return Fail(current, L.T("update.errTimeout", CheckTimeoutSeconds));
+            return await FailOrAtomAsync(current, L.T("update.errTimeout", CheckTimeoutSeconds), ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            return Fail(current, ex.Message);
+            return await FailOrAtomAsync(current, ex.Message, ct).ConfigureAwait(false);
         }
     }
 
+    private const string AtomFeedUrl = "https://github.com/694185819/BDTool/releases.atom";
+
+    /// <summary>API 失败时先试 Atom（免限流），仍失败才返回错误。</summary>
+    private static async Task<UpdateCheckResult> FailOrAtomAsync(string current, string message, CancellationToken ct)
+    {
+        var atom = await TryAtomAsync(current, ct).ConfigureAwait(false);
+        return atom ?? Fail(current, message);
+    }
+
+    /// <summary>解析 releases.atom 取最新 tag（GitHub API 限流时的兜底；资产按命名约定推导）。</summary>
+    private static async Task<UpdateCheckResult?> TryAtomAsync(string current, CancellationToken ct)
+    {
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(CheckTimeoutSeconds));
+            using var resp = await Http.GetAsync(AtomFeedUrl, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return null;
+            var xml = await resp.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+            var m = System.Text.RegularExpressions.Regex.Match(xml,
+                "<entry>.*?<title>([^<]+)</title>", System.Text.RegularExpressions.RegexOptions.Singleline);
+            if (!m.Success) return null;
+
+            var tag = m.Groups[1].Value.Trim();
+            var latest = TryNormalizeVersion(tag);
+            if (latest == null) return null;
+
+            var assetName = $"BDTool-{tag}-win-x64.zip";
+            var asset = new UpdateAsset(assetName, $"{RepositoryUrl}/releases/download/{tag}/{assetName}", 0, null);
+            var rel = new ReleaseInfo { TagName = tag, Name = tag, Body = "(来自 Atom 源，无发布说明)" };
+            rel.Assets.Add(asset);
+            return new UpdateCheckResult
+            {
+                Status = UpdateCheckStatus.Ok,
+                CurrentVersion = current,
+                LatestTag = tag,
+                LatestVersion = latest,
+                HasUpdate = CompareVersions(current, latest) is int cmp && cmp < 0,
+                Release = rel,
+                Asset = asset,
+            };
+        }
+        catch { return null; }
+    }
     private static UpdateCheckResult Fail(string current, string message) => new()
     {
         Status = UpdateCheckStatus.NetworkError,
