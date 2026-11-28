@@ -1,4 +1,4 @@
-[English](README.en.md)
+﻿[English](README.en.md) | [更新记录](CHANGELOG.md)
 
 # BDTool 0.2 — 蓝光原盘编辑器
 
