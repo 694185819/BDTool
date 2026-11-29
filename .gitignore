@@ -57,3 +57,11 @@ update.log
 *.part
 .update_tmp/
 .update_backup*/
+
+# 临时报告与测试产物
+*_selftest*.txt
+selftest*.txt
+report*.txt
+*.trimtmp
+*.bdtmp
+*.bdtmpbak
