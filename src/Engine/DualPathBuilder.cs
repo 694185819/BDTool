@@ -654,10 +654,10 @@ public static class DualPathBuilder
             }
 
             var sw = Stopwatch.StartNew();
-            var irap = EpScan.ScanMulti(newM2ts, videoPids);
+            var scanEx = EpScan.ScanEx(newM2ts, videoPids);
             long total = new FileInfo(newM2ts).Length / RecordSize;
             var final = Tmp("e");
-            var msg = ClpiRebuild.Rebuild(cur, final, irap, total);
+            var msg = ClpiRebuild.Rebuild(cur, final, scanEx, total);
             foreach (var f in temps.Where(f => !string.Equals(f, final, StringComparison.OrdinalIgnoreCase)))
                 TryDelete(f);
             MakeWritable(dstClpi);

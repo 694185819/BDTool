@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -13,7 +13,7 @@ public partial class App : Application
     /// <summary>已实现的命令名（用于区分“未知命令”和“参数不足”，与 --help 列表一致）。</summary>
     private static readonly HashSet<string> KnownCommands = new(StringComparer.Ordinal)
     {
-        "--dump", "--diag", "--verify", "--ssifcheck", "--ssifrebuild", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--mkac3", "--mkac3silent", "--sup", "--sup-shift", "--pidscan", "--refs", "--mplsx",
+        "--dump", "--diag", "--verify", "--ssifcheck", "--ssifrebuild", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--thdverify", "--mkac3", "--mkac3silent", "--sup", "--sup-shift", "--pidscan", "--refs", "--mplsx",
         "--apply2", "--iso", "--guibuild", "--plan", "--split", "--injectclips", "--finish", "--mplsall",
         "--inject3d", "--selftest", "--marks", "--marks-set",
         "--check-update", "--update", "--apply-update",
@@ -39,6 +39,21 @@ public partial class App : Application
                       + (h.TailBytes > 0 ? $"  尾部非帧数据 {h.TailBytes:N0}" : ""));
         sb.AppendLine($"首帧 {h.Frames[0].Offset}/{h.Frames[0].Size}  末帧 {h.Frames[^1].Offset}/{h.Frames[^1].Size}");
         sb.AppendLine($"时长 {h.DurationSeconds:N2}s（{h.DurationText}）");
+        sb.AppendLine($"major sync 校验：已解析 {h.MajorSyncChecked:N0} 个"
+                      + (h.MajorSyncExtended > 0 ? $"（含扩展头 {h.MajorSyncExtended}）" : "")
+                      + "，16-bit checksum "
+                      + (h.MajorSyncChecksumFailed == 0
+                            ? $"全部通过 ✓"
+                            : $"失败 {h.MajorSyncChecksumFailed:N0} 个 ✗")
+                      + "；参数一致性 "
+                      + (h.ParametersConsistent
+                            ? $"一致 ✓（{h.FirstMajorSyncText ?? "—"}）"
+                            : $"✗ 不一致（{h.ParamSignatureCount} 组，{h.Divergences} 处，首个在偏移 {h.FirstDivergenceOffset:N0}）"));
+        if (h.Warnings.Count > 0)
+        {
+            sb.AppendLine("警告：");
+            foreach (var w in h.Warnings) sb.AppendLine("  ⚠ " + w);
+        }
         return sb.ToString();
     }
 
@@ -109,6 +124,7 @@ public partial class App : Application
             L.T("help.cmdSsifRebuild"),
             L.T("help.cmdDtsInfo"),
             L.T("help.cmdThdInfo"),
+            L.T("help.cmdThdVerify"),
             L.T("help.cmdMkAc3"),
             L.T("help.cmdMkAc3Silent"),
             L.T("help.cmdSup"),
@@ -648,7 +664,7 @@ public partial class App : Application
                 sb.AppendLine("== EP_map 扫描对拍 ==");
                 sb.AppendLine($"m2ts : {e.Args[1]}");
                 sb.AppendLine($"clpi : {e.Args[2]}");
-                sb.AppendLine($"扫描 : IDR {idrs.Count:N0} 条，耗时 {scanSec:F1}s");
+                sb.AppendLine($"扫描 : 入口点 {idrs.Count:N0} 条（H.264：IDR + 非 IDR I 帧；HEVC：IRAP），耗时 {scanSec:F1}s");
                 if (idrs.Count > 0)
                 {
                     sb.AppendLine($"首条 : PTS={idrs[0].Pts}（{idrs[0].Pts / 90000.0:F3}s）SPN={idrs[0].Spn}");
@@ -687,11 +703,11 @@ public partial class App : Application
                     sb.AppendLine($"       精确相等 {exactPts:N0} 条；差<0 的 {belowZero:N0} 条；差值 min={deltaList.Min()} max={deltaList.Max()}");
                 }
                 sb.AppendLine($"条目 : 扫描 {idrs.Count:N0} 条 vs EP_map {clpi.Count:N0} 条（差 {idrs.Count - clpi.Count:+#,0;-#,0;0}）"
-                            + (extras.Count > 0 ? $"——扫描到但 EP_map 未登记的 IDR {extras.Count:N0} 条" : ""));
+                            + (extras.Count > 0 ? $"——扫描到但 EP_map 未登记的入口点 {extras.Count:N0} 条" : ""));
                 if (extras.Count > 0)
                 {
                     sb.AppendLine("       说明：EP_map 是作者选择的入口点集合，允许少于 IDR 总数；重建时按原 EP_map 的条目集合重算 SPN。");
-                    sb.AppendLine("       未登记 IDR 前 10 条：" + string.Join("、", extras.Take(10).Select(x => $"{x.Pts}({x.Pts / 90000.0:F3}s)/SPN={x.Spn}")));
+                    sb.AppendLine("       未登记入口点前 10 条：" + string.Join("、", extras.Take(10).Select(x => $"{x.Pts}({x.Pts / 90000.0:F3}s)/SPN={x.Spn}")));
                 }
 
                 // ---- 抽样 10 条：(我们的 PTS, SPN) vs (CLPI 的 PTS, SPN) ----
@@ -883,6 +899,17 @@ public partial class App : Application
                     var newPids = specs.Select(x => x.Pid).Distinct().ToList();
                     selfCheckFails = InjectGuard.SelfCheck(srcM2ts, dstM2ts, srcPkts,
                         r.InsertedPackets, r.RemovedPackets, newPids, remove, Say);
+
+                    // ==== 正确性护栏 4b：TrueHD 专项校验闭环（PES 结构 / major sync CRC / 源 AU 逐字节 / ffprobe）====
+                    // 只报告、不中止：结构错误也只是让自检未通过（成品保留供分析）。
+                    var thdTracks = specs
+                        .Where(t => !string.IsNullOrEmpty(t.Path) && File.Exists(t.Path)
+                                    && (t.Kind == TrackKind.AudioPairThdAc3
+                                        || (t.Kind == TrackKind.Audio && TrueHdFile.LooksLikeTrueHd(t.Path))))
+                        .Select(t => (t.Pid, t.Path))
+                        .ToList();
+                    if (thdTracks.Count > 0)
+                        selfCheckFails.AddRange(InjectGuard.VerifyTrueHd(dstM2ts, thdTracks, Say));
                 }
                 sb.AppendLine($"重封装耗时 {sw.Elapsed.TotalSeconds:F1}s");
 
@@ -976,11 +1003,11 @@ public partial class App : Application
                         .Where(x => x.Kind == "主视频" || x.Kind == "DV 增强层")
                         .Select(x => x.Pid).Distinct().ToArray();
                     var swScan = System.Diagnostics.Stopwatch.StartNew();
-                    var irap = EpScan.ScanMulti(kv["DST_M2TS"], vids);
+                    var scanEx = EpScan.ScanEx(kv["DST_M2TS"], vids.Length > 0 ? vids : new ushort[] { 0x1011 });
                     sb.AppendLine($"扫描 {string.Join(",", vids.Select(x => $"0x{x:X4}"))}，耗时 {swScan.Elapsed.TotalSeconds:F1}s");
-                    foreach (var x in irap) sb.AppendLine($"  PID 0x{x.Key:X4}: {x.Value.Count} 个 IRAP");
+                    foreach (var x in scanEx.Entries) sb.AppendLine($"  PID 0x{x.Key:X4}: {x.Value.Count} 个 IRAP");
                     long newTotal = InjectGuard.CountPackets(kv["DST_M2TS"]);
-                    sb.AppendLine(ClpiRebuild.Rebuild(kv["DST_CLPI"], t, irap, newTotal));
+                    sb.AppendLine(ClpiRebuild.Rebuild(kv["DST_CLPI"], t, scanEx, newTotal));
                     File.Copy(t, kv["DST_CLPI"], true);
                     File.Delete(t);
                 }
@@ -1453,6 +1480,38 @@ public partial class App : Application
             return;
         }
 
+        // TrueHD 注入后校验： BDTool.exe --thdverify <m2ts> <PID十六进制> <报告> [源THD]
+        //   PES 数 / AU 数 / major sync 数 / CRC 失败数 / 参数 / PTS 范围与步进 / ffprobe 识别 / 结论（PASS/FAIL）
+        //   给源 THD 时额外把注入载荷与源 AU 逐字节比对（数量 + 内容）。
+        //   退出码：0 = PASS，1 = FAIL，2 = 参数/运行错误。
+        if (e.Args.Length >= 4 && e.Args[0] == "--thdverify")
+        {
+            var sbT = new StringBuilder();
+            int exitT = 0;
+            try
+            {
+                ushort thdPid;
+                var pidText = e.Args[2].Trim();
+                if (pidText.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) pidText = pidText[2..];
+                if (!ushort.TryParse(pidText, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out thdPid))
+                    throw new InvalidDataException($"PID 参数不是十六进制数：{e.Args[2]}");
+                string? thdSrc = e.Args.Length >= 5 ? e.Args[4] : null;
+                var vr = TrueHdVerify.VerifyFromM2ts(e.Args[1], thdPid, thdSrc);
+                sbT.Append(TrueHdVerify.FormatReport(vr, e.Args[1], thdPid, thdSrc));
+                exitT = vr.Pass ? 0 : 1;
+            }
+            catch (Exception ex)
+            {
+                sbT.AppendLine("ERROR: " + ex.GetType().Name + ": " + ex.Message);
+                exitT = 2;
+            }
+            try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+            Console.Write(sbT.ToString());
+            WriteReport(e.Args[3], sbT.ToString());
+            Shutdown(exitT);
+            return;
+        }
+
         // DTS 解析自检： BDTool.exe --dtsinfo <文件> <报告>
         // TrueHD 也走这里：检出 TrueHD/MLP 裸流时自动改打印 TrueHD 信息（另有 --thdinfo 别名）。
         if (e.Args.Length >= 3 && (e.Args[0] == "--dtsinfo" || e.Args[0] == "--thdinfo"))
@@ -1556,9 +1615,10 @@ public partial class App : Application
                     if (!File.Exists(m2ts) || !File.Exists(clpi)) { sb5.AppendLine($"✗ {clip} 缺文件"); continue; }
                     var tmp = clpi + ".pg";
                     BdmvWriter.AppendPgToClpi(clpi, tmp, np5, "zho");
-                    var irap = EpScan.ScanMulti(m2ts, new[] { (ushort)0x1011 });
+                    var vids5 = ClpiFile.VideoPidsOf(tmp);
+                    var scanEx = EpScan.ScanEx(m2ts, vids5.Length > 0 ? vids5 : new ushort[] { 0x1011 });
                     long pk = new FileInfo(m2ts).Length / 192;
-                    ClpiRebuild.Rebuild(tmp, clpi, irap, pk);
+                    ClpiRebuild.Rebuild(tmp, clpi, scanEx, pk);
                     File.Delete(tmp);
                     sb5.AppendLine($"{clip}: CLPI 已重建（{pk:N0} 包）");
                 }

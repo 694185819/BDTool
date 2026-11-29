@@ -30,6 +30,9 @@ namespace BDTool.Engine;
 ///      原盘回归逐字节复现、注入后 base 视图 = 新 m2ts / dep 视图 = 原 SSIF / 块结构保持、--ssifcheck 的 dep 比对
 ///   N. 结构修复 —— MPLS 扩展段 2.1（STN_table_SS）解析与追加同步/拒绝、删轨时二级引用重编号、
 ///      3D 盘删流保护、index.bdmv / MovieObject.bdmv / BDJO 正确偏移与 BD-J 识别、--mplsx 文本
+///   P. TrueHD 注入后校验闭环 —— major sync 16-bit checksum 算法、每个 major sync 都解析/校验、
+///      参数不一致（采样率 / AU 时长）警告、注入后 TrueHdVerify（PES 结构 / CRC / 源 AU 逐字节 /
+///      PTS 步进 / ffprobe JSON 解析），以及“篡改 CRC 字节必报失败”的负向用例
 ///
 /// 输出约定：每项一行 "✓ 名称" 或 "✗ 名称 — 原因"；素材缺失的检查记 "⚠ 跳过 名称 — 原因"；
 /// 末尾汇总 "通过 X / 失败 Y"。临时文件全部放在 %TEMP%\bdtool_selftest\ 下，结束时删除。
@@ -79,12 +82,14 @@ public static partial class SelfTest
 
             RunEpScan(c, tempDir);
             RunEpMapRebuild(c, tempDir);
+            RunClpiNorm(c, tempDir, kiki, dragon);
             RunMpls(c, tempDir, kiki);
             RunClpi(c, tempDir, kiki);
             RunGuard(c, tempDir);
             RunTimeline(c, dragon, kiki);
             RunSyncBytes(c, kiki ?? dragon);
             RunTrueHd(c, tempDir);
+            RunTrueHdVerify(c, tempDir);
             RunAudioPair(c, tempDir);
             RunSupShift(c, tempDir);
             RunPgsRules(c, tempDir);
@@ -1212,6 +1217,237 @@ public static partial class SelfTest
         });
     }
 
+    // ================================================================ P. TrueHD 注入后校验闭环
+
+    /// <summary>
+    /// TrueHD 注入后校验闭环（合成数据，不依赖大素材）：
+    ///   P1 major sync 16-bit checksum 算法：零售盘 28 字节头通过；改 1 字节失败；按同一算法重写后往返
+    ///   P2 每个 major sync 都解析：8 帧里 4 个 major sync、CRC 全通过、参数一致
+    ///   P3 参数不一致：第 2 个 major sync 的采样率改成 96 kHz（重算 CRC）→ 解析警告并列出分歧点
+    ///   P4 注入后 TrueHdVerify → PASS：PES/AU/major sync 数、PTS 步进 75、源 AU 逐字节一致
+    ///   P5 篡改产物里某个 major sync 的 CRC 字节 → Verify 报 CRC 失败 + 源不一致 → FAIL
+    ///   P6 目标 PID 不存在 → FAIL（不崩溃）
+    ///   P7 ffprobe JSON 解析（sample_rate 字符串 / 数字两种形态）与报告文本字段/结论行
+    /// </summary>
+    private static void RunTrueHdVerify(Checklist c, string tempDir)
+    {
+        c.Line("");
+        c.Line("【P】TrueHD 注入后校验闭环（major sync checksum / 参数一致性 / AU 逐字节 / ffprobe，合成数据）");
+
+        const int frameSize = 64;
+        const int frameCount = 8;
+        const int msEvery = 2;                       // 每 2 帧一个 major sync → 共 4 个
+        var es = BuildTrueHdEsMulti(frameCount, frameSize, msEvery);
+        var thdPath = Path.Combine(tempDir, "P_synth.thd");
+        var fakePath = Path.Combine(tempDir, "P_fake.thd");
+        try
+        {
+            File.WriteAllBytes(thdPath, es);
+        }
+        catch (Exception ex)
+        {
+            c.Skip("P TrueHD 注入后校验", "无法写临时文件：" + ex.Message);
+            return;
+        }
+
+        c.Item("P1 major sync 16-bit checksum：零售盘头通过、改 1 字节失败、重写后校验往返", () =>
+        {
+            var hdr = (byte[])TrueHdMajorSync51.Clone();
+            Must(TrueHdFile.MajorSyncChecksumOk(hdr, 28), "零售盘 28 字节 major sync 头应通过 checksum");
+            Must(TrueHdFile.ComputeMajorSyncChecksum(hdr, 28) == TrueHdFile.StoredMajorSyncChecksum(hdr, 28),
+                 "算出的 checksum 应等于头里存的值（小端）");
+            var bad = (byte[])hdr.Clone();
+            bad[9] ^= 0x01;                          // 改 signature 字节
+            Must(!TrueHdFile.MajorSyncChecksumOk(bad, 28), "改 1 字节后 checksum 应失败");
+            var rewrite = (byte[])bad.Clone();
+            TrueHdFile.WriteMajorSyncChecksum(rewrite, 28);
+            Must(TrueHdFile.MajorSyncChecksumOk(rewrite, 28), "按同一算法重写 checksum 后应重新通过");
+        });
+
+        c.Item("P2 每个 major sync 都解析：4 个 major sync、CRC 全通过、参数一致", () =>
+        {
+            var h = TrueHdFile.Load(thdPath);
+            Must(h.Frames.Count == frameCount, $"帧数 {h.Frames.Count} ≠ {frameCount}");
+            Must(h.MajorSyncFrames == 4, $"major sync 帧数 {h.MajorSyncFrames} ≠ 4");
+            Must(h.MajorSyncChecked == 4, $"已解析/校验的 major sync {h.MajorSyncChecked} ≠ 4（只解析首个是旧行为）");
+            Must(h.MajorSyncChecksumFailed == 0, $"checksum 失败 {h.MajorSyncChecksumFailed} ≠ 0");
+            Must(h.ParametersConsistent, "参数应一致");
+            Must(h.Warnings.Count == 0, "不应有警告：" + string.Join(" | ", h.Warnings));
+            Must(h.SampleRate == 48000 && h.Channels == 6 && h.BitDepth == 24 && h.SamplesPerFrame == 40,
+                 $"参数 {h.SampleRate}/{h.Channels}ch/{h.BitDepth}bit/{h.SamplesPerFrame} 不对");
+            Must(h.DurationSeconds > 0, "时长应大于 0");
+        });
+
+        c.Item("P3 参数不一致（第 2 个 major sync 改 96 kHz，重算 CRC）→ 警告并列出分歧点", () =>
+        {
+            File.WriteAllBytes(fakePath, BuildParameterChangedTrueHd(es, frameSize, msEvery, 0x10));
+            var h = TrueHdFile.Load(fakePath);
+            Must(h.MajorSyncChecked == 4, $"已解析 major sync {h.MajorSyncChecked} ≠ 4");
+            Must(h.MajorSyncChecksumFailed == 0, $"重算 CRC 后不应有 checksum 失败：{h.MajorSyncChecksumFailed}");
+            Must(!h.ParametersConsistent, "采样率变化应判定参数不一致");
+            Must(h.ParamSignatureCount >= 2, $"参数签名数 {h.ParamSignatureCount} 应 ≥ 2");
+            Must(h.Divergences >= 1, "应记录至少 1 处分歧");
+            Must(h.FirstDivergenceOffset >= 0, "应记录首个分歧偏移");
+            Must(h.Warnings.Any(w => w.Contains("采样率") && w.Contains("96000")), "警告应列出采样率分歧");
+            Must(h.Warnings.Any(w => w.Contains("每 AU 样本")), "警告应列出 AU 时长（每 AU 样本）分歧");
+            Must(h.SampleRate == 48000, $"公开参数仍应取首个 major sync：{h.SampleRate} ≠ 48000");
+        });
+
+        // ---- 注入：合成 m2ts（PAT + PMT + null 包，不掺假视频流，保证 ffprobe 能正常解析 TS） ----
+        ushort pmtPid = 0x0100;
+        ushort newPid = 0x1105;
+        var srcM2ts = Path.Combine(tempDir, "P_src.m2ts");
+        var dstM2ts = Path.Combine(tempDir, "P_dst.m2ts");
+        var corruptM2ts = Path.Combine(tempDir, "P_dst_corrupt.m2ts");
+        try
+        {
+            File.WriteAllBytes(srcM2ts, BuildTrueHdOnlySourceClip(pmtPid, 40));
+        }
+        catch (Exception ex)
+        {
+            c.Skip("P4~P6 TrueHD 注入后校验", "无法写临时 m2ts：" + ex.Message);
+            return;
+        }
+
+        TrueHdVerifyResult? normal = null;
+        c.Item("P4 注入后 TrueHdVerify：PES/AU/major sync 数、CRC、PTS 步进、源 AU 逐字节 → PASS", () =>
+        {
+            var specs = new List<TrackSpec>
+            {
+                new() { Kind = TrackKind.Audio, Pid = newPid, Language = "jpn", DelayMs = 0, Path = thdPath },
+            };
+            var res = M2tsSplicer.Splice(srcM2ts, dstM2ts, pmtPid, new HashSet<ushort>(), specs, 0);
+            Must(res.InsertedAudioFrames == frameCount, $"注入帧数 {res.InsertedAudioFrames} ≠ {frameCount}（{Flatten(res.Message)}）");
+
+            normal = TrueHdVerify.VerifyFromM2ts(dstM2ts, newPid, thdPath);
+            Must(normal.PesCount == frameCount, $"PES 数 {normal.PesCount} ≠ {frameCount}");
+            Must(normal.AuCount == frameCount, $"AU 数 {normal.AuCount} ≠ {frameCount}");
+            Must(normal.MajorSyncCount == 4, $"major sync 数 {normal.MajorSyncCount} ≠ 4");
+            Must(normal.MajorSyncChecked == 4, $"已校验 major sync {normal.MajorSyncChecked} ≠ 4");
+            Must(normal.MajorSyncCrcFailed == 0, $"CRC 失败 {normal.MajorSyncCrcFailed} ≠ 0");
+            Must(normal.SampleRate == 48000 && normal.Channels == 6 && normal.BitDepth == 24,
+                 $"参数 {normal.SampleRate}/{normal.Channels}ch/{normal.BitDepth}bit 不对");
+            Must(normal.PtsStepBad == 0 && normal.PtsStepMin == 75 && normal.PtsStepMax == 75,
+                 $"PTS 步进 {normal.PtsStepMin}～{normal.PtsStepMax}，异常 {normal.PtsStepBad} 条，应恒为 75");
+            Must(normal.PtsMax - normal.PtsMin == (frameCount - 1) * 75L,
+                 $"PTS 范围 {normal.PtsMin}～{normal.PtsMax} 与 {frameCount} 帧×75 不符");
+            Must(normal.SourceCompared == frameCount && normal.SourceMismatches == 0,
+                 $"源 AU 比对 {normal.SourceCompared} 帧 / 不一致 {normal.SourceMismatches}");
+            Must(normal.Failures.Count == 0, "不应有失败项：" + string.Join(" | ", normal.Failures));
+            Must(normal.Pass, "应判定 PASS");
+        });
+
+        c.Item("P5 篡改产物里某个 major sync 的 CRC 字节 → Verify 报 CRC 失败 + 源不一致 → FAIL", () =>
+        {
+            Must(File.Exists(dstM2ts), "P4 没有产出注入结果");
+            File.Copy(dstM2ts, corruptM2ts, true);
+            Must(PatchTrueHdMajorSyncByte(corruptM2ts, newPid, pesIndex: 2, byteOffsetInAu: 4 + 27),
+                 "找不到可篡改的 major sync 载荷（PES/记录布局变了？）");
+            var bad = TrueHdVerify.VerifyFromM2ts(corruptM2ts, newPid, thdPath);
+            Must(bad.MajorSyncCrcFailed >= 1, $"CRC 失败数 {bad.MajorSyncCrcFailed} 应 ≥ 1");
+            Must(bad.FirstBadCrcPes >= 0, "应记录首个 CRC 失败 PES");
+            Must(bad.SourceMismatches >= 1, $"与源 AU 不一致 {bad.SourceMismatches} 应 ≥ 1");
+            Must(!bad.Pass, "篡改 CRC 后应判定 FAIL");
+            var report = TrueHdVerify.FormatReport(bad, corruptM2ts, newPid, thdPath);
+            Must(report.Contains("结论：FAIL"), "报告应给出 FAIL 结论");
+            Must(report.Contains("major sync CRC"), "报告应含 major sync CRC 段");
+        });
+
+        c.Item("P6 目标 PID 不存在 → FAIL 且不崩溃", () =>
+        {
+            var r = TrueHdVerify.VerifyFromM2ts(dstM2ts, 0x1200);
+            Must(!r.Pass, "不存在的 PID 不应判定 PASS");
+            Must(!r.StructureOk, "不存在的 PID 应标记为结构错误");
+            Must(r.PesCount == 0, $"PES 数 {r.PesCount} ≠ 0");
+            Must(r.Failures.Count > 0, "应给出失败原因");
+        });
+
+        c.Item("P7 ffprobe JSON 解析（字符串/数字参数）+ 报告字段与结论行", () =>
+        {
+            const string json = "{\"streams\":[{\"index\":0,\"codec_name\":\"hevc\"},"
+                                + "{\"index\":1,\"codec_name\":\"truehd\",\"sample_rate\":\"48000\",\"channels\":6,"
+                                + "\"channel_layout\":\"5.1(side)\"}]}";
+            var streams = TrueHdVerify.ParseFfprobeStreams(json);
+            Must(streams.Count == 2, $"流数 {streams.Count} ≠ 2");
+            Must(streams[1].Codec == "truehd" && streams[1].SampleRate == 48000 && streams[1].Channels == 6,
+                 $"truehd 流字段解析不对：{streams[1].Text}");
+            Must(streams[1].Layout == "5.1(side)", $"channel_layout = {streams[1].Layout}");
+            var streams2 = TrueHdVerify.ParseFfprobeStreams(
+                "{\"streams\":[{\"index\":0,\"codec_name\":\"truehd\",\"sample_rate\":96000,\"channels\":8}]}");
+            Must(streams2.Count == 1 && streams2[0].SampleRate == 96000 && streams2[0].Channels == 8,
+                 "数字形态 sample_rate / channels 解析不对");
+
+            Must(normal != null, "P4 没有产出正常校验结果");
+            var report = TrueHdVerify.FormatReport(normal!, dstM2ts, newPid, thdPath);
+            Must(report.Contains("结论：PASS"), "正常报告应含 PASS 结论");
+            foreach (var key in new[] { "PES 数", "AU 数", "major sync 数", "major sync CRC", "PTS", "ffprobe", "参数" })
+                Must(report.Contains(key), $"报告缺少字段：{key}");
+        });
+    }
+
+    /// <summary>合成 count 帧 TrueHD 裸流：每 majorSyncEvery 帧带一个 28 字节 major sync 头（其余为普通帧）。</summary>
+    private static byte[] BuildTrueHdEsMulti(int count, int frameSize, int majorSyncEvery)
+    {
+        var es = new byte[count * frameSize];
+        for (int i = 0; i < count; i++)
+        {
+            int o = i * frameSize;
+            int half = frameSize / 2;
+            es[o] = (byte)(half >> 8);
+            es[o + 1] = (byte)half;
+            es[o + 2] = (byte)(0xA0 + i);
+            es[o + 3] = 0xD8;
+            int body = o + 4;
+            if (majorSyncEvery > 0 && i % majorSyncEvery == 0)
+            {
+                Buffer.BlockCopy(TrueHdMajorSync51, 0, es, body, TrueHdMajorSync51.Length);
+                body += TrueHdMajorSync51.Length;
+            }
+            for (int k = body; k < o + frameSize; k++)
+                es[k] = (byte)(0x40 + ((k - body) & 0x3F));   // 帧数据（任意，但避免出现同步字）
+        }
+        return es;
+    }
+
+    /// <summary>
+    /// 把第 frameIndex 帧 major sync 的 ratebits 改成 rateByte 的高 4 位（例如 0x10 = 96 kHz / 80 样本每 AU），
+    /// 再按 FFmpeg 同一算法重算 16-bit checksum —— 造“参数不一致但 checksum 合法”的样本。
+    /// </summary>
+    private static byte[] BuildParameterChangedTrueHd(byte[] es, int frameSize, int frameIndex, byte rateByte)
+    {
+        var copy = (byte[])es.Clone();
+        int sync = frameIndex * frameSize + 4;
+        Must(sync + 28 <= copy.Length, "帧索引超出合成流范围");
+        Must(copy[sync] == 0xF8 && copy[sync + 1] == 0x72 && copy[sync + 2] == 0x6F, "该帧不是 major sync 帧");
+        copy[sync + 4] = (byte)((copy[sync + 4] & 0x0F) | (rateByte & 0xF0));
+        TrueHdFile.WriteMajorSyncChecksum(copy.AsSpan(sync, 28), 28);
+        return copy;
+    }
+
+    /// <summary>篡改指定 PES 里 AU 的某个字节（只适用于该 PES 的第一个 TS 包，合成样本足够小）。</summary>
+    private static bool PatchTrueHdMajorSyncByte(string m2tsPath, ushort pid, int pesIndex, int byteOffsetInAu)
+    {
+        var data = File.ReadAllBytes(m2tsPath);
+        int seen = -1;
+        for (int o = 0; o + RecordSize <= data.Length; o += RecordSize)
+        {
+            if (data[o + 4] != 0x47) continue;
+            int p = ((data[o + 5] & 0x1F) << 8) | data[o + 6];
+            if (p != pid || (data[o + 5] & 0x40) == 0) continue;
+            seen++;
+            if (seen != pesIndex) continue;
+            int afc = (data[o + 7] >> 4) & 3;
+            if ((afc & 1) == 0) return false;
+            int start = o + 4 + (afc == 3 ? 5 + data[o + 8] : 4);
+            int pos = start + 17 + byteOffsetInAu;      // PES 头 17 字节之后是 AU
+            if (pos >= data.Length) return false;
+            data[pos] ^= 0xFF;
+            File.WriteAllBytes(m2tsPath, data);
+            return true;
+        }
+        return false;
+    }
+
     // ================================================================ H. TrueHD + AC-3 伴轨（AUDPAIR）
 
     /// <summary>
@@ -1931,15 +2167,7 @@ public static partial class SelfTest
     private static byte[] BuildTrueHdSourceClip(ushort pmtPid, ushort videoPid, int videoPackets)
     {
         var packets = new List<(ushort Pid, bool Pusi, byte[] Payload)>();
-
-        // PAT（splicer 不解析，只为结构完整）
-        var pat = new List<byte> { 0x00 };
-        pat.AddRange(new byte[] { 0x00, 0xB0, 0x0D, 0x00, 0x01, 0xC1, 0x00, 0x00, 0x00, 0x01 });
-        pat.AddRange(new byte[] { (byte)(0xE0 | ((pmtPid >> 8) & 0x1F)), (byte)(pmtPid & 0xFF) });
-        pat.AddRange(new byte[4]);                    // CRC 占位
-        packets.Add((0x0000, true, pat.ToArray()));
-
-        // PMT：PCR = videoPid，1 条视频流
+        packets.Add((0x0000, true, BuildSyntheticPat(pmtPid)));
         packets.Add((pmtPid, true, SynthPmtSection(videoPid, new[] { (videoPid, (byte)0x24) })));
 
         // 视频包（合成 AU：AUD + 一小段任意数据，M2tsSplicer 只做搬运）
@@ -1958,16 +2186,49 @@ public static partial class SelfTest
         return BuildM2ts(packets);
     }
 
+    /// <summary>
+    /// P 组专用合成源：只有 PAT + PMT（无视频流——合成假 HEVC 会让 ffprobe 直接报错退出）+ 若干 null 包，
+    /// 用来让 TrueHdVerify 里的 ffprobe 识别逻辑也能在纯合成数据上跑到。
+    /// </summary>
+    private static byte[] BuildTrueHdOnlySourceClip(ushort pmtPid, int nullPackets)
+    {
+        var packets = new List<(ushort Pid, bool Pusi, byte[] Payload)>
+        {
+            (0x0000, true, BuildSyntheticPat(pmtPid)),
+            (pmtPid, true, SynthPmtSection(pmtPid, Array.Empty<(ushort Pid, byte Type)>())),
+        };
+        for (int i = 0; i < nullPackets; i++)
+            packets.Add((0x1FFF, false, new byte[TsPayloadMax]));
+        return BuildM2ts(packets);
+    }
+
+    /// <summary>合成 PAT（pointer_field + table + 一条 program → pmtPid），CRC 按 MPEG-2 多项式算对。</summary>
+    private static byte[] BuildSyntheticPat(ushort pmtPid)
+    {
+        var pat = new List<byte> { 0x00 };
+        pat.AddRange(new byte[] { 0x00, 0xB0, 0x0D, 0x00, 0x01, 0xC1, 0x00, 0x00, 0x00, 0x01 });
+        pat.AddRange(new byte[] { (byte)(0xE0 | ((pmtPid >> 8) & 0x1F)), (byte)(pmtPid & 0xFF) });
+        var patCrc = MpegCrc32(pat.GetRange(1, pat.Count - 1).ToArray());
+        pat.Add((byte)(patCrc >> 24));
+        pat.Add((byte)(patCrc >> 16));
+        pat.Add((byte)(patCrc >> 8));
+        pat.Add((byte)patCrc);
+        return pat.ToArray();
+    }
+
     /// <summary>合成 PMT 段（含 pointer_field 前缀），CRC 占 0（RewritePmt 会重算）。</summary>
     private static byte[] SynthPmtSection(ushort pcrPid, (ushort Pid, byte Type)[] streams)
     {
+        // program_info：registration_descriptor "HDMV"（零售蓝光必备；ffmpeg 靠它把 stream_type 0x83 映射成 truehd）
+        var progInfo = new byte[] { 0x05, 0x04, 0x48, 0x44, 0x4D, 0x56 };
         var body = new List<byte>
         {
             0x00, 0x01,                   // program_number
             0xC1, 0x00, 0x00,             // version / section_number / last_section_number
             (byte)(0xE0 | ((pcrPid >> 8) & 0x1F)), (byte)(pcrPid & 0xFF),
-            0xF0, 0x00,                   // program_info_length = 0
+            (byte)(0xF0 | ((progInfo.Length >> 8) & 0x0F)), (byte)(progInfo.Length & 0xFF),
         };
+        body.AddRange(progInfo);
         foreach (var (pid, type) in streams)
         {
             body.Add(type);
@@ -1978,8 +2239,25 @@ public static partial class SelfTest
         int secLen = body.Count + 4;
         var sec = new List<byte> { 0x00, 0x02, (byte)(0xB0 | ((secLen >> 8) & 0x0F)), (byte)(secLen & 0xFF) };
         sec.AddRange(body);
-        sec.AddRange(new byte[4]);                    // CRC 占位
+        var secCrc = MpegCrc32(sec.GetRange(1, sec.Count - 1).ToArray());   // 从 table_id 起算（不含 pointer_field）
+        sec.Add((byte)(secCrc >> 24));
+        sec.Add((byte)(secCrc >> 16));
+        sec.Add((byte)(secCrc >> 8));
+        sec.Add((byte)secCrc);
         return sec.ToArray();
+    }
+
+    /// <summary>MPEG-2 PSI CRC32（poly 0x04C11DB7，初值 0xFFFFFFFF，MSB 优先，无最终异或）。</summary>
+    private static uint MpegCrc32(ReadOnlySpan<byte> data)
+    {
+        uint crc = 0xFFFFFFFF;
+        foreach (byte b in data)
+        {
+            crc ^= (uint)b << 24;
+            for (int i = 0; i < 8; i++)
+                crc = (crc & 0x80000000) != 0 ? (crc << 1) ^ 0x04C11DB7 : crc << 1;
+        }
+        return crc;
     }
 
     /// <summary>从 m2ts 里按 PID 重建 PES（按 PUSI 分段，跳过 adaptation field）。</summary>

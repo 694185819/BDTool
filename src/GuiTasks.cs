@@ -230,9 +230,10 @@ public static class GuiTasks
                     if (!File.Exists(m2ts) || !File.Exists(clpi)) { Say($"✗ {clip} 缺 m2ts / clpi，跳过收尾"); continue; }
                     var tmp = clpi + ".pg";
                     BdmvWriter.AppendPgToClpi(clpi, tmp, job.Pid, lang);
-                    var irap = EpScan.ScanMulti(m2ts, new[] { (ushort)0x1011 });
+                    var vids = ClpiFile.VideoPidsOf(clpi);        // 从 ProgramInfo 取全部视频 PID（多视频流盘也能覆盖）
+                    var scanEx = EpScan.ScanEx(m2ts, vids.Length > 0 ? vids : new[] { (ushort)0x1011 });
                     long pk = new FileInfo(m2ts).Length / 192;
-                    ClpiRebuild.Rebuild(tmp, clpi, irap, pk);
+                    ClpiRebuild.Rebuild(tmp, clpi, scanEx, pk);
                     File.Delete(tmp);
                     Say($"  {clip}: CLPI 已重建（{pk:N0} 包）");
                     Prog(80 + (int)(12.0 * (i + 1) / injected.Count), "重建 CLPI");

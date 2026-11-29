@@ -9,6 +9,8 @@ namespace BDTool.Engine;
 ///   2) 空间预检   —— 目标盘可用空间必须够（防写到一半磁盘满）
 ///   3) 输出防呆   —— 绝不覆盖源文件、不同目录、已存在要显式 OVERWRITE=1
 ///   4) 注入后自检 —— 输出包数 / 新 PID 实际包数 / 原有 PID 逐条比对 / 同步字节抽检
+///   5) TrueHD 专项 —— 注入后的 TrueHD 轨再跑一次 TrueHdVerify（PES 结构 / major sync CRC /
+///      参数一致性 / 与源 .thd 的 AU 逐字节比对 / ffprobe），只警告不中止
 /// 预检失败抛 <see cref="GuardAbortException"/> 中止（不产出输出文件）；
 /// 自检只报告、不中止（成品保留供分析）。
 /// </summary>
@@ -336,6 +338,49 @@ public static class InjectGuard
 
         if (fails.Count == 0) say("[自检] 全部通过");
         else say($"[自检] ⚠ 自检未通过：{fails.Count} 项（成品保留供分析，未中止）");
+        return fails;
+    }
+
+    // ---------------- 5. 注入后 TrueHD 专项校验 ----------------
+
+    /// <summary>
+    /// 注入后 TrueHD 校验闭环：对每条新注入的 TrueHD PID 跑一次 <see cref="TrueHdVerify"/>，
+    /// 覆盖 PES 结构（0xFD / 0F 81 72 / PTS 步进）、每个 major sync 的 16-bit checksum、
+    /// 全片参数一致性、与源 .thd 的 AU 逐字节比对、ffprobe 第三方识别。
+    /// 只报告、不抛异常、不删成品；失败项返回给调用方汇总（调用方仍只警告不中止）。
+    /// </summary>
+    public static List<string> VerifyTrueHd(string dstM2ts,
+                                            IEnumerable<(ushort Pid, string SourcePath)> tracks,
+                                            Action<string> say)
+    {
+        var fails = new List<string>();
+        foreach (var (pid, sourcePath) in tracks)
+        {
+            if (pid == 0) continue;
+            try
+            {
+                var v = TrueHdVerify.VerifyFromM2ts(dstM2ts, pid, File.Exists(sourcePath) ? sourcePath : null);
+                var compact = TrueHdVerify.CompactText(v);
+                if (v.Pass)
+                {
+                    say($"[自检] TrueHD 0x{pid:X4} 注入后校验：{compact} ✓");
+                    continue;
+                }
+
+                say($"[自检] ⚠ TrueHD 0x{pid:X4} 注入后校验：{compact}");
+                var details = v.Failures.Take(10).ToList();
+                foreach (var d in details) say("        · " + d);
+                var s = $"TrueHD 0x{pid:X4} 注入后校验未通过：{(details.Count > 0 ? details[0] : compact)}";
+                say("⚠ 自检未通过：" + s);
+                fails.Add(s);
+            }
+            catch (Exception ex)
+            {
+                var s = $"TrueHD 0x{pid:X4} 注入后校验异常：{ex.Message}";
+                say("⚠ 自检未通过：" + s);
+                fails.Add(s);
+            }
+        }
         return fails;
     }
 }

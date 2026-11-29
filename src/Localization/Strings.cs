@@ -794,8 +794,11 @@ public static class Strings
             "  --dtsinfo <文件> <报告>  DTS / DTS-HD 解析自检（帧数、声道、采样率、时长）",
             "  --dtsinfo <file> <report>  DTS / DTS-HD parse self-check (frames, channels, sample rate, duration)"),
         ["help.cmdThdInfo"] = (
-            "  --thdinfo <文件> <报告>  TrueHD / MLP 解析自检（帧数、采样率、声道、时长；--dtsinfo 也会自动识别）",
-            "  --thdinfo <file> <report>  TrueHD / MLP parse self-check (frames, sample rate, channels, duration; --dtsinfo auto-detects too)"),
+            "  --thdinfo <文件> <报告>  TrueHD / MLP 解析自检（帧数、采样率、声道、时长；每个 major sync 的 16-bit checksum 校验 + 参数一致性检查；--dtsinfo 也会自动识别）",
+            "  --thdinfo <file> <report>  TrueHD / MLP parse self-check (frames, sample rate, channels, duration; 16-bit checksum of every major sync + parameter consistency; --dtsinfo auto-detects too)"),
+        ["help.cmdThdVerify"] = (
+            "  --thdverify <m2ts> <PID十六进制> <报告> [源THD]  注入后 TrueHD 校验闭环：PES 结构（0xFD / 0F 81 72 / PTS 步进 75）、每个 major sync 的 16-bit checksum、全片参数一致性、给源 THD 时逐 AU 逐字节比对、ffprobe 识别；报告给出 PES/AU/major sync 数、CRC 失败数、参数、PTS 范围与步进、结论（退出码 0 = PASS / 1 = FAIL）",
+            "  --thdverify <m2ts> <PID hex> <report> [source THD]  Post-injection TrueHD check: PES structure (0xFD / 0F 81 72 / PTS step 75), 16-bit checksum of every major sync, whole-stream parameter consistency, per-AU byte comparison against the source THD when given, and ffprobe identification; the report lists PES/AU/major-sync counts, CRC failures, parameters, PTS range/step and the verdict (exit 0 = PASS / 1 = FAIL)"),
         ["help.cmdMkAc3"] = (
             "  --mkac3 <输入THD> <输出AC3> <码率kbps> <报告>  生成 TrueHD 的 AC-3 伴轨（调 ffmpeg 解码 + 编码；报告给出源/输出时长、声道、码率、大小；若只需兼容占位，可用 --mkac3silent，不依赖 ffmpeg）",
             "  --mkac3 <input THD> <output AC3> <bitrate kbps> <report>  Create the AC-3 companion track for a TrueHD stream (calls ffmpeg to decode + encode; report lists source/output duration, channels, bitrate, size). If only a compatibility placeholder is needed, use --mkac3silent instead — no ffmpeg required"),

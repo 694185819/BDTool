@@ -1,4 +1,34 @@
-﻿## v0.6.1
+﻿## v0.6.2
+
+CLPI 规范化 + TrueHD 校验闭环。
+
+### 修复：CLPI 重建的六项规范问题
+
+- **I_end_position_offset 按 AU 长度分 7 档**（非 4K / 4K 两套阈值，照 tsMuxer 实现）——
+  之前恒为 1。魔女宅急便 13,722 条 100% 复现
+- **is_angle_change_point 保留原值**（之前恒 0）
+- **EP_stream_type 按流类型**（视频 1 / 主音 3 / 次音 4），之前恒 1
+- **去掉最近邻匹配**，改为 PTS 量化格精确匹配，找不到即报错（之前会静默错配 SPN）
+- **finePts 越界报错**（之前置 0，会让读取端 PTS 回退最多 5.8 秒）
+- **SequenceInfo 的 presentation_start/end 同步更新**（TS_recording_rate 保留原值）
+
+顺带：EpScan 现在识别 **H.264 的非 IDR I 帧**（龙之谷部分 EP 落在其上）与 **MPEG-2**（菜单 clip）。
+
+实测：魔女宅急便 UHD 主片重建后与原盘 CLPI **逐字节相同**；龙之谷 24 个 clip 中 14 个完全一致，
+主片仅 38 字节差异（全在 I_end 位域，该盘是重灌盘，规范量与原 muxer 记账略有出入）。
+
+### 新增：TrueHD major sync 校验与注入后验证
+
+- 每个 major sync 都校验 16-bit checksum（FFmpeg 口径：CRC-16 poly 0x2D + 尾部异或），
+  全片 87,151 个全部通过；参数不一致会列出分歧点
+- 新增 `--thdverify <m2ts> <PID> <报告> [源THD]`：校验 PES 结构、major sync CRC、
+  参数一致性、与源 AU 逐字节一致、ffprobe 识别，输出 PASS/FAIL
+- `--apply2` 注入 TrueHD 后自动跑一次（失败只警告，不中止）
+
+### 自检
+
+68 → **84 项**（新增 O 组 CLPI 规范化 9 项、P 组 TrueHD 校验 7 项）
+## v0.6.1
 
 基于开源代码深挖（`docs/deep-bluray-repos.md`、`docs/deep-media-repos.md`）修正三处结构性缺陷。
 

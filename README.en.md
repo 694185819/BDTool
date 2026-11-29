@@ -33,7 +33,7 @@ discs (SSIF/MVC), plus version checks and online self-update.
 |---|---|
 | `--help` | Categorized command reference; exit code 0 |
 | `--version` | Program version, build time, runtime |
-| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / SUP timeline shift / PGS boundary rules / online-update pure logic / silent AC-3 synthesis / SSIF re-interleave / structural fixes (MPLS 2.1 STN_table_SS sync & refusal, secondary-reference renumbering, index·MovieObject·BDJO) (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
+| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / **post-injection TrueHD verification loop (major sync CRC / parameter consistency / per-AU bytes / ffprobe)** / SUP timeline shift / PGS boundary rules / online-update pure logic / silent AC-3 synthesis / SSIF re-interleave / structural fixes (MPLS 2.1 STN_table_SS sync & refusal, secondary-reference renumbering, index·MovieObject·BDJO) (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
 | `--dump <job file>` | Scan the disc structure and list every playlist with its streams (job file: two lines — BDMV path, report path) |
 | `--diag <BDMV> <report>` | Disc-type diagnosis: single-segment / seamless-branching / 3D, with playlist details and clip-reuse statistics |
 | `--verify <BDMV> <report>` | Integrity check: actual packet count per clip vs. the count declared in CLPI; detects truncation or replacement |
@@ -42,7 +42,8 @@ discs (SSIF/MVC), plus version checks and online self-update.
 | `--ssifcheck <ssif> <base m2ts> <report> [original SSIF]` | SSIF 3D interleave structure check: packet-level base-path comparison (188 bytes) plus ATS-timeline verdict, and checks that base/dependent extents alternate and stay within block limits; when the original SSIF is given, the dependent view is additionally compared packet by packet (192 bytes, ATS included). See `docs/ssif-validation.md` and `docs/ssif-reinterleave.md` |
 | `--ssifrebuild <new base m2ts> <original SSIF> <output SSIF> <report> [reference SSIF]` | SSIF re-interleave: rebuild the 3D interleave from the injected base m2ts plus the original dependent view, reusing the original 6144-byte block layout (this is the `--inject3d` 3D path). With a reference SSIF it byte-compares the result (re-interleaving an unmodified disc reproduces the original SSIF exactly) |
 | `--dtsinfo <file> <report>` | DTS / DTS-HD parsing self-check (frame count, channels, sample rate, duration) |
-| `--thdinfo <file> <report>` | TrueHD / MLP parsing self-check (frames, sample rate, channels, duration) |
+| `--thdinfo <file> <report>` | TrueHD / MLP parsing self-check (frames, sample rate, channels, duration); **every** major sync is validated with its 16-bit checksum, and sample rate / channels / bit depth / samples-per-AU are checked for consistency across the whole stream (divergences are listed) |
+| `--thdverify <m2ts> <PID hex> <report> [source THD]` | **Post-injection TrueHD verification loop**: demux the PID's TrueHD stream from the m2ts and check it frame by frame — PES structure (`00 00 01 FD` / `0F 81 72` / PTS step 75), the 16-bit checksum of every major sync, whole-stream parameter consistency, **per-AU byte comparison (count + contents)** against the source THD when given, and ffprobe identification. The report lists PES/AU/major-sync counts, CRC failures, parameters, PTS range/step, ffprobe result and the verdict. Exit code 0 = PASS / 1 = FAIL / 2 = bad arguments or runtime error. `--apply2` runs the same check automatically after injecting a TrueHD track (warnings only, never aborts) |
 | `--mkac3 <input THD> <output AC3> <bitrate kbps> <report>` | Create the AC-3 companion track for a TrueHD stream (ffmpeg decode + encode); the report lists source/output duration, frames, channels, bitrate and size. If only a compatibility placeholder is needed, use `--mkac3silent` — **no ffmpeg required** |
 | `--mkac3silent <output AC3> <duration ms> <bitrate kbps> <channels> <report>` | Synthesize a **silent AC-3 companion track** directly (no ffmpeg): correct frame-header CRCs, 1/2/6 channels, 32–640 kbps; pure silence, for compatibility placeholder use only (see `docs/silent-ac3.md`) |
 | `--sup <job file>` | SUP subtitle file information (job file: two lines — SUP path, report path) |
@@ -575,6 +576,8 @@ falls back to `und` when written.
 ```
 src/Engine/
   M2tsSplicer.cs    track injection core (192-byte record copy + insert + PMT maintenance; AUDPAIR dual-substream interleaving)
+  TrueHdFile.cs     TrueHD / MLP parsing (streaming frame table + 16-bit checksum of every major sync + parameter consistency)
+  TrueHdVerify.cs   post-injection TrueHD verification (PES structure / CRC / per-AU bytes / PTS step / ffprobe)
   DtsFile.cs        DTS / DTS-HD MA parsing (streaming, AU model)
   Ac3File.cs        AC-3 (full read / streaming parse)
   Eac3File.cs       E-AC-3
@@ -623,6 +626,7 @@ src/App.xaml.cs           command-line entry point
 ImgBurn/ImgBurn.exe           ISO packaging
 sub2sup/sub2sup-main/         SRT/ASS → SUP (py -3 app_main.py, requires PYTHONPATH=src)
 ffmpeg (PATH / C:\ffmpeg\bin) --mkac3 TrueHD decoding + AC-3 encoding (auto-detected via PATH, the program directory, and common install locations)
+ffprobe (same locations)      optional third-party identification for --thdverify / post-injection self-check (when missing that step is skipped with a warning; the other checks still run)
 tools/IGEditor etc.           Reference tools (GUI, not used by automation)
 ```
 
