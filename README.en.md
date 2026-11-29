@@ -33,7 +33,7 @@ discs (SSIF/MVC), plus version checks and online self-update.
 |---|---|
 | `--help` | Categorized command reference; exit code 0 |
 | `--version` | Program version, build time, runtime |
-| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / **post-injection TrueHD verification loop (major sync CRC / parameter consistency / per-AU bytes / ffprobe)** / SUP timeline shift / PGS boundary rules / online-update pure logic / silent AC-3 synthesis / SSIF re-interleave / structural fixes (MPLS 2.1 STN_table_SS sync & refusal, secondary-reference renumbering, index·MovieObject·BDJO) (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
+| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / **post-injection TrueHD verification loop (major sync CRC / parameter consistency / per-AU bytes / ffprobe)** / SUP timeline shift / PGS boundary rules / PGS HDR palette / online-update pure logic / silent AC-3 synthesis / SSIF re-interleave / structural fixes (MPLS 2.1 STN_table_SS sync & refusal, secondary-reference renumbering, index·MovieObject·BDJO) (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
 | `--dump <job file>` | Scan the disc structure and list every playlist with its streams (job file: two lines — BDMV path, report path) |
 | `--diag <BDMV> <report>` | Disc-type diagnosis: single-segment / seamless-branching / 3D, with playlist details and clip-reuse statistics |
 | `--verify <BDMV> <report>` | Integrity check: actual packet count per clip vs. the count declared in CLPI; detects truncation or replacement |
@@ -48,6 +48,7 @@ discs (SSIF/MVC), plus version checks and online self-update.
 | `--mkac3silent <output AC3> <duration ms> <bitrate kbps> <channels> <report>` | Synthesize a **silent AC-3 companion track** directly (no ffmpeg): correct frame-header CRCs, 1/2/6 channels, 32–640 kbps; pure silence, for compatibility placeholder use only (see `docs/silent-ac3.md`) |
 | `--sup <job file>` | SUP subtitle file information (job file: two lines — SUP path, report path) |
 | `--sup-shift <input SUP> <output SUP> <offset ms> <report>` | Shift the whole SUP (PGS) timeline: move each display set's PTS/DTS as a unit (negative = earlier); display sets that end up at/before time 0 are dropped as a whole (PCS and ODS together), then segment bytes and monotonicity are self-checked |
+| `--sup-hdr <input SUP> <output SUP> <report> [--ref-white 203] [--peak 1000] [--bt709]` | Convert an SDR subtitle palette to a UHD/HDR **BT.2020 + PQ** palette: only the Y/Cr/Cb bytes of PDS segments change (alpha, segment structure, PTS and ODS stay identical), followed by a byte-level structural self-check; defaults are a 203-nit reference white and a 1000-nit peak, `--bt709` keeps the BT.709 matrix and only applies PQ |
 | `--pidscan <m2ts> <report>` | PID packet-count statistics |
 | `--refs <BDMV> <report>` | Reference check: index titles → movie objects / BDJO → playlists (BD-J aware; PlayPL immediates and GPR data flow are resolved, runtime-only targets are labelled dynamic) |
 | `--mplsx <mpls> <report>` | Dump the MPLS ExtensionData: 2.1 STN_table_SS (per-PlayItem PG/IG entries and 3D flags), 2.2 SubPath (type 8/9 and clip), 3.5 UHD static metadata (HDR type / maxCLL / maxFALL); reports "no ExtensionData" when absent |
@@ -305,7 +306,44 @@ BDTool.exe --sup sup_job.txt
   self-check passes).
 - Synthetic-data self-test coverage: `--selftest` group I.
 
-### 2.7 Version check / online self-update
+### 2.7 UHD subtitle HDR palette conversion (`--sup-hdr`)
+
+HDR10 UHD discs expect subtitle palettes encoded in **BT.2020 + PQ (SMPTE ST 2084)** with a reference white
+around 203 nits. Putting an SDR (BT.709/601) palette into a UHD disc makes players interpret it as PQ, so
+subtitles come out dim or colour-shifted. `--sup-hdr` rewrites only the Y/Cr/Cb bytes of PDS segments —
+the bitmap, alpha, PTS/DTS, ODS and segment structure are preserved:
+
+```
+# Defaults: 203-nit reference white, 1000-nit container peak, BT.2020 primaries
+BDTool.exe --sup-hdr "C:\subs\zh.sup" "C:\subs\zh_hdr.sup" hdr.txt
+
+# Optional: change reference white / peak; --bt709 keeps the BT.709 primaries and only applies PQ
+BDTool.exe --sup-hdr in.sup out.sup hdr.txt --ref-white 203 --peak 1000 --bt709
+```
+
+Conversion math (same as SubtitleEdit's `BluRaySupPalette.Rgb2YCbCrHdr / PqEncode`, Apache-2.0):
+
+1. Limited-range YCbCr → R'G'B' (0..1). Source matrix follows SubtitleEdit: PCS height < 720 → BT.601, otherwise BT.709;
+2. `linear = R'^gamma` (BT.1886 approximation, default 2.4);
+3. BT.709 → BT.2020 primaries (0.6274/0.3293/0.0433 …), multiplied by the reference white in nits;
+4. PQ inverse EOTF per component (`m1=2610/16384`, `m2=2523/32`, `c1=3424/4096`, `c2=2413/128`, `c3=2392/128`),
+   then the BT.2020 NCL matrix to YCbCr (0.2627/0.6780/0.0593, Cb/1.8814, Cr/1.4746);
+5. Quantize as `Y = 16 + y*219`, `Cb/Cr = 128 + c*224`; linear light above `--peak` is clamped and counted.
+   With `--bt709` the BT.709 matrix is kept (0.2126/0.7152/0.0722, Cb/1.8556, Cr/1.5748) and only PQ is applied.
+
+- Transparent entries (index `0xFF` or `T < 14`) are kept byte-identical; every PDS in an epoch is converted, and the
+  same index with different colours in different PDS segments is converted separately.
+- A **byte-level structural self-check** runs before writing: file length, segment count, segment headers
+  (PTS/DTS/type/len), ODS bytes and alpha/index/T must be identical; only non-transparent Y/Cr/Cb may change.
+  The report lists palette entries / converted / clamped counts, the white point and the output Y distribution.
+- Measured: a 1080p Chinese SUP (1,165 display sets / 834 PDS / 123,992 entries) → 118,010 entries converted,
+  0 clamped; all 20,552,326 ODS payload bytes are byte-identical and nothing outside the palette changed.
+  The retail UHD "Kiki's Delivery Service" Japanese subtitles use a white Y=136 (0x88, ≈148 nits); the default
+  203-nit output gives Y=143 (0x8F, ≈201 nits), while `--ref-white 150` reproduces Y=136 exactly.
+- Self-test coverage: `--selftest` group Q (Q1 PQ white point / Q2 round-trip ΔE / Q3 transparent entries /
+  Q4 grayscale monotonicity / Q5 peak clamping).
+
+### 2.8 Version check / online self-update
 
 ```
 # Check only (no download, does not touch the installation): exit 0 = up to date,
@@ -417,7 +455,7 @@ left alone), but unrelated top-level files are replaced as old version files, so
 BDTool in a dedicated directory (the default `C:\BDTool`) and do not pile other programs or
 assets directly into its top level.
 
-### 2.8 Disc-structure check (`--refs`) and 3D extension diagnosis (`--mplsx`)
+### 2.9 Disc-structure check (`--refs`) and 3D extension diagnosis (`--mplsx`)
 
 ```
 BDTool.exe --refs "X:\disc\BDMV" refs.txt     # index titles → movie objects/BDJO → playlists
@@ -511,6 +549,7 @@ type|playitem|time|pid|duration
 | Video | H.264 / HEVC (including UHD HDR10; the Dolby Vision enhancement layer is passed through only) |
 | Audio injection | AC-3 / E-AC-3 / DTS / DTS-HD MA (the `.dtshd` container header is stripped automatically) / TrueHD (`.thd` `.truehd` `.mlp`) / TrueHD + AC-3 companion pair (`AUDPAIR`, two substreams on one PID) |
 | Subtitle injection | SUP (PGS) |
+| Subtitle HDR palette | `--sup-hdr`: SDR (BT.709/601) → BT.2020 + PQ (only the Y/Cr/Cb bytes of PDS segments change, 203-nit reference white by default; see workflow §2.7) |
 | Subtitle conversion | via `sub2sup/` (requires `PYTHONPATH=src`) |
 | 3D | SSIF (MVC) can be injected: the 2D path injects the m2ts, the 3D path re-interleaves the SSIF from the new m2ts plus the original dependent view (same new PID set; base view matches the m2ts packet for packet, dependent view preserved as-is) |
 
@@ -558,6 +597,12 @@ falls back to `und` when written.
   shifted subtitles now match the picture, and it does not change the original relative
   timing inside a display set; display sets that fall at/before time 0 are dropped as a
   whole (no half display set is kept)
+· The SUP HDR palette conversion (--sup-hdr) only rewrites palette colours, not the bitmap:
+  as in SubtitleEdit, alpha is not linear-light compensated (semi-transparent AA edges mix in
+  PQ space and look slightly brighter than in linear light); the reference white / peak are
+  authoring parameters (retail UHD discs have been measured around a 150-nit reference white,
+  use --ref-white to match a specific disc); the source matrix is inferred from the PCS height
+  (<720 → BT.601), and BT.709 is assumed when no PCS is present
 · Online update only replaces top-level files of the install directory: subdirectories the
   user added (tools/ etc.) are not deleted, but unrelated top-level files are treated as old
   version files and replaced
@@ -587,6 +632,8 @@ src/Engine/
   PgsReader.cs      SUP parsing
   SupFile.cs        SUP information
   SupShift.cs       SUP timeline shift (PCS…END display-set grouping, whole-set shift/drop, read-back self-check)
+  PgsHdrPalette.cs  --sup-hdr: SDR palette → BT.2020 + PQ (ST 2084) palette, only PDS Y/Cr/Cb bytes change;
+                    reference-white/peak clamping, transparent-entry preservation, byte-level structural self-check
   EpScan.cs         EP_map scan (H.264 + HEVC, cross-packet AU state machine)
   ClpiRebuild.cs    CLPI rebuild
   ClpiAdjust.cs     CLPI fine-tuning

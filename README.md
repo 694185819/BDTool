@@ -26,7 +26,7 @@
 |---|---|
 | `--help` | 分类命令速查，退出码 0 |
 | `--version` | 程序版本、编译时间、运行时 |
-| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / **TrueHD 注入后校验闭环（major sync CRC / 参数一致性 / AU 逐字节 / ffprobe）** / SUP 时间轴偏移 / PGS 边界规则 / 在线更新纯逻辑 / 静音 AC-3 合成 / SSIF 重新交织 / 结构修复（MPLS 2.1 STN_table_SS 同步与拒绝、二级引用重编号、index·MovieObject·BDJO）（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
+| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / **TrueHD 注入后校验闭环（major sync CRC / 参数一致性 / AU 逐字节 / ffprobe）** / SUP 时间轴偏移 / PGS 边界规则 / PGS HDR 调色板 / 在线更新纯逻辑 / 静音 AC-3 合成 / SSIF 重新交织 / 结构修复（MPLS 2.1 STN_table_SS 同步与拒绝、二级引用重编号、index·MovieObject·BDJO）（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
 | `--dump <作业文件>` | 扫描盘结构，列出所有播放列表与其流（作业文件两行：BDMV 路径、报告路径） |
 | `--diag <BDMV> <报告>` | 盘类型诊断：单片盘 / 肉酱盘 / 3D 盘，附播放列表明细与 clip 复用统计 |
 | `--verify <BDMV> <报告>` | 完整性检查：每个 clip 实际包数 vs CLPI 声明，发现截断或替换 |
@@ -41,6 +41,7 @@
 | `--mkac3silent <输出AC3> <时长毫秒> <码率kbps> <声道数> <报告>` | 直接合成**静音 AC-3 伴轨**（不依赖 ffmpeg）：帧头 CRC 正确、1/2/6 声道、码率 32~640 kbps；内容为纯静音，仅供兼容占位（详见 `docs/silent-ac3.md`） |
 | `--sup <作业文件>` | SUP 字幕文件信息（作业文件两行：SUP 路径、报告路径） |
 | `--sup-shift <输入SUP> <输出SUP> <偏移毫秒> <报告>` | SUP（PGS）字幕时间轴整体偏移：按显示集整组平移 PTS/DTS（负数 = 提前），整组时间 ≤ 0 的显示集连 PCS/ODS 一起丢弃；写完自检段字节与单调性 |
+| `--sup-hdr <输入SUP> <输出SUP> <报告> [--ref-white 203] [--peak 1000] [--bt709]` | 把 SDR 字幕调色板转成 UHD/HDR 用的 **BT.2020 + PQ** 调色板：只改 PDS 段里的 Y/Cr/Cb（alpha / 段结构 / PTS / ODS 原样），写完做字节级结构不变性自检；默认参考白 203 nits、容器峰值 1000 nits，`--bt709` 保持 BT.709 矩阵只做 PQ |
 | `--pidscan <m2ts> <报告>` | PID 包数统计 |
 | `--refs <BDMV> <报告>` | 引用检查：index 标题 → 影片对象 / BDJO → 播放列表（自动识别 BD-J 盘；MovieObject 里 PlayPL 的立即数与 GPR 数据流都会解析，动态目标单独标注） |
 | `--mplsx <mpls> <报告>` | MPLS 扩展段结构 dump：2.1 STN_table_SS（逐 PlayItem 的 PG/IG 项与 3D 标志）、2.2 SubPath（type 8/9 与 clip）、3.5 UHD 静态元数据（HDR 类型 / maxCLL / maxFALL）；无扩展段时明确指出 |
@@ -244,7 +245,39 @@ BDTool.exe --sup sup_job.txt
 - 偏移量非数字 / 输入文件不存在 / 输出路径与输入相同 → 退出码 2，且不产出输出文件（先写临时文件，自检通过才改名）。
 - 合成数据自检覆盖该能力（`--selftest` 的 I 组）。
 
-### 7. 版本检测 / 在线更新
+### 7. UHD 字幕 HDR 调色板转换（`--sup-hdr`）
+
+UHD HDR 盘（HDR10）的字幕调色板要按 **BT.2020 + PQ（SMPTE ST 2084）** 编码，参考白约 203 nits；
+把 SDR（BT.709/601）字幕直接塞进 UHD 盘，播放机按 PQ 解读后字幕会偏暗/偏色。`--sup-hdr` 只重写
+PDS 段里的 Y/Cr/Cb，位图、alpha、PTS/DTS、ODS 与段结构全部原样保留：
+
+```
+# 默认：参考白 203 nits、容器峰值 1000 nits、BT.2020 原色矩阵
+BDTool.exe --sup-hdr "C:\subs\中文.sup" "C:\subs\中文_hdr.sup" hdr.txt
+
+# 可选参数：改参考白 / 峰值；--bt709 = 不做原色矩阵转换、只做 PQ
+BDTool.exe --sup-hdr in.sup out.sup hdr.txt --ref-white 203 --peak 1000 --bt709
+```
+
+转换数学（与 SubtitleEdit 的 `BluRaySupPalette.Rgb2YCbCrHdr / PqEncode` 一致，Apache-2.0）：
+
+1. 受限范围 YCbCr → R'G'B'（0..1）。源矩阵按 SubtitleEdit 规则判定：PCS 高度 < 720 用 BT.601，否则 BT.709；
+2. `linear = R'^gamma`（BT.1886 近似，默认 2.4）；
+3. BT.709 原色 → BT.2020 原色（0.6274/0.3293/0.0433 …），乘参考白 nits；
+4. 每个分量做 PQ 逆 EOTF（`m1=2610/16384`、`m2=2523/32`、`c1=3424/4096`、`c2=2413/128`、`c3=2392/128`），
+   再按 BT.2020 NCL 矩阵得到 YCbCr（0.2627/0.6780/0.0593，Cb/1.8814、Cr/1.4746）；
+5. `Y = 16 + y*219`、`Cb/Cr = 128 + c*224` 量化；线性光超过 `--peak` 的部分限幅并计数。
+   `--bt709` 时保持 BT.709 矩阵（0.2126/0.7152/0.0722，Cb/1.8556、Cr/1.5748），只把输出换成 PQ。
+
+- 透明项（索引 `0xFF` 或 `T < 14`）原样保留；同一 epoch 内多次 PDS 全部转换，同一索引在不同 PDS 里颜色不同也各自转换。
+- 写完做**字节级结构不变性自检**：文件长度、段数、段头（PTS/DTS/type/len）、ODS 字节、alpha/索引/T 必须一致，
+  只允许非透明项的 Y/Cr/Cb 变化；报告给出调色板项数 / 转换数 / 限幅数、白点与转换后 Y 分布。
+- 实测：1080p 中文 SUP（1,165 显示集 / 834 PDS / 123,992 项）→ 转换 118,010 项、0 限幅；ODS 载荷
+  20,552,326 字节逐字节相同、调色板以外变化 0 字节。零售 UHD「魔女宅急便」日文字幕白色 Y=136（0x88，≈148 nits）；
+  203 nits 默认输出 Y=143（0x8F，≈201 nits），`--ref-white 150` 时输出 Y=136 与零售盘白点一致。
+- 自检覆盖：`--selftest` 的 Q 组（Q1 PQ 白点 / Q2 往返色差 / Q3 透明项不变 / Q4 灰阶单调 / Q5 限幅）。
+
+### 8. 版本检测 / 在线更新
 
 ```
 # 只查（不下载、不碰安装目录）：退出码 0 无更新 / 1 有更新 / 3 检查失败
@@ -326,7 +359,7 @@ BDTool.exe --update --yes
 **安装目录建议**：更新只删除目标目录的**顶层旧文件**（子目录保留不碰），但顶层无关文件会被当作旧版本文件替换掉，
 所以请把 BDTool 装在独立目录（默认 `C:\BDTool`），不要把别的程序 / 素材直接堆在它的顶层。
 
-### 8. 盘结构检查（`--refs`）与 3D 扩展诊断（`--mplsx`）
+### 9. 盘结构检查（`--refs`）与 3D 扩展诊断（`--mplsx`）
 
 ```
 BDTool.exe --refs "X:\盘\BDMV" refs.txt     # index 标题 → 影片对象/BDJO → 播放列表
@@ -413,6 +446,7 @@ type|playitem|time|pid|duration
 | 视频 | H.264 / HEVC（含 UHD HDR10、杜比视界增强层仅透传） |
 | 音轨注入 | AC-3 / E-AC-3 / DTS / DTS-HD MA（`.dtshd` 容器自动剥头） / TrueHD（`.thd` `.truehd` `.mlp`） / TrueHD + AC-3 伴轨（`AUDPAIR`，同一 PID 双子流） |
 | 字幕注入 | SUP（PGS） |
+| 字幕 HDR 调色板 | `--sup-hdr`：SDR（BT.709/601）→ BT.2020 + PQ（只改 PDS 的 Y/Cr/Cb，参考白默认 203 nits；见“典型流程 §7”） |
 | 字幕转换 | 通过 `C:\BDTool\sub2sup`（需 `PYTHONPATH=src`） |
 | 3D | SSIF（MVC）可注入：2D 路径注入 m2ts，3D 路径用"新 m2ts + 原 dependent 视图"重新交织 SSIF（同一组新 PID；base 视图与 m2ts 逐包一致、dep 视图原样保留） |
 
@@ -441,6 +475,9 @@ type|playitem|time|pid|duration
 · 菜单（IG）修改能力已移除
 · SUP 时间轴偏移（--sup-shift）只整体平移 PTS/DTS：不做画面内容对位检查，也不改变显示集内部的原始相对时序；
   平移后整组 ≤ 0 的显示集是整组丢弃（不保留半个显示集）
+· SUP HDR 调色板（--sup-hdr）只换调色板颜色、不改位图：与 SubtitleEdit 一致，alpha 不做线性光补偿
+  （半透明 AA 边缘在 PQ 域混合会比线性光略亮）；参考白/峰值是作者参数（零售 UHD 盘实测有 ~150 nits 量级
+  的参考白，需要对齐特定盘时用 --ref-white）；源矩阵按 PCS 高度推断（<720 用 BT.601），没有 PCS 时按 BT.709
 · 在线更新只替换安装目录的顶层文件：用户自己放进去的子目录（tools/ 等）不删除，但顶层无关文件会被当作旧版本文件替换
 · v0.4.2 及更早 Release 的二进制是版本注入加入前构建的，程序集版本仍是 0.2.0；升级到 v0.4.3 后版本号与 tag 一致
 · 自动更新需要 GitHub Release 提供 `*-win-x64.zip` 资产；没有该资产的 Release 只能手动下载
@@ -465,6 +502,8 @@ src/Engine/
   PgsReader.cs      SUP 解析
   SupFile.cs        SUP 信息
   SupShift.cs       SUP 时间轴整体偏移（按 PCS…END 切显示集、整组平移/丢弃、回读自检）
+  PgsHdrPalette.cs  --sup-hdr：SDR 调色板 → BT.2020 + PQ（ST 2084）调色板，只改 PDS 的 Y/Cr/Cb；
+                    参考白/峰值限幅、透明项保留、写完字节级结构不变性自检
   EpScan.cs         EP_map 扫描（H.264 + HEVC，跨包 AU 状态机）
   ClpiRebuild.cs    CLPI 重建
   ClpiAdjust.cs     CLPI 微调

@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -13,7 +13,7 @@ public partial class App : Application
     /// <summary>已实现的命令名（用于区分“未知命令”和“参数不足”，与 --help 列表一致）。</summary>
     private static readonly HashSet<string> KnownCommands = new(StringComparer.Ordinal)
     {
-        "--dump", "--diag", "--verify", "--ssifcheck", "--ssifrebuild", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--thdverify", "--mkac3", "--mkac3silent", "--sup", "--sup-shift", "--pidscan", "--refs", "--mplsx",
+        "--dump", "--diag", "--verify", "--ssifcheck", "--ssifrebuild", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--thdverify", "--mkac3", "--mkac3silent", "--sup", "--sup-shift", "--sup-hdr", "--pidscan", "--refs", "--mplsx",
         "--apply2", "--iso", "--guibuild", "--plan", "--split", "--injectclips", "--finish", "--mplsall",
         "--inject3d", "--selftest", "--marks", "--marks-set",
         "--check-update", "--update", "--apply-update",
@@ -129,6 +129,7 @@ public partial class App : Application
             L.T("help.cmdMkAc3Silent"),
             L.T("help.cmdSup"),
             L.T("help.cmdSupShift"),
+            L.T("help.cmdSupHdr"),
             L.T("help.cmdPidScan"),
             L.T("help.cmdRefs"),
             L.T("help.cmdMplsX"),
@@ -599,6 +600,144 @@ public partial class App : Application
             try { Console.OutputEncoding = Encoding.UTF8; } catch { }
             Console.Write(text);
             WriteReport(e.Args[4], text);
+            Shutdown(exit);
+            return;
+        }
+
+        // SDR → UHD(HDR) 字幕调色板： BDTool.exe --sup-hdr <输入SUP> <输出SUP> <报告> [--ref-white 203] [--peak 1000] [--bt709]
+        // 只改 PDS 段里的 Y/Cr/Cb（BT.2020 + PQ，参考白默认 203 nits）；T / 索引 / 段结构 / PTS / ODS 一律原样。
+        // 数学与 SubtitleEdit 的 BluRaySupPalette.Rgb2YCbCrHdr / PqEncode 一致（Apache-2.0，见 Engine/PgsHdrPalette.cs）。
+        if (e.Args.Length >= 4 && e.Args[0] == "--sup-hdr")
+        {
+            var sb = new StringBuilder();
+            int exit = 0;
+            try
+            {
+                var src = e.Args[1];
+                var dst = e.Args[2];
+                var reportPath = e.Args[3];
+
+                static double ParseNum(string name, string text)
+                {
+                    if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
+                        throw new InvalidDataException($"{name} 的值 \"{text}\" 不是数字");
+                    return v;
+                }
+
+                double refWhite = 203, peak = 1000;
+                bool bt709 = false;
+                for (int i = 4; i < e.Args.Length; i++)
+                {
+                    var a = e.Args[i];
+                    string? val = null;
+                    int eq = a.IndexOf('=');
+                    if (eq > 0)
+                    {
+                        val = a[(eq + 1)..];
+                        a = a[..eq];
+                    }
+
+                    switch (a.ToLowerInvariant())
+                    {
+                        case "--bt709":
+                            if (val != null) throw new InvalidDataException("--bt709 是开关，不接受取值");
+                            bt709 = true;
+                            break;
+                        case "--ref-white":
+                        case "--peak":
+                        {
+                            if (val == null)
+                            {
+                                if (i + 1 >= e.Args.Length)
+                                    throw new InvalidDataException($"{a} 缺少取值（nits）");
+                                val = e.Args[++i];
+                            }
+                            if (a.Equals("--ref-white", StringComparison.OrdinalIgnoreCase)) refWhite = ParseNum("--ref-white", val);
+                            else peak = ParseNum("--peak", val);
+                            break;
+                        }
+                        default:
+                            throw new InvalidDataException(
+                                $"无法识别的参数：{e.Args[i]}（可用：--ref-white N / --peak N / --bt709）");
+                    }
+                }
+
+                var opt = new HdrPaletteOptions { ReferenceWhiteNits = refWhite, PeakNits = peak, UseBt2020 = !bt709 };
+                opt.Validate();
+
+                // 输入结构统计（只读；与转换结果报告对照）
+                var doc = PgsReader.Read(src);
+                int pdsSegments = doc.Segments.Count(s => s.Type == PgsReader.TypePds);
+                int epochs = doc.DisplaySets.Count(s => s.IsEpochStart);
+                int paletteOnly = doc.DisplaySets.Count(s => s.IsPaletteUpdateOnly);
+
+                var logLines = new List<string>();
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var r = PgsHdrPalette.Convert(src, dst, opt, line => logLines.Add(line));
+                sw.Stop();
+
+                long srcLen = new FileInfo(src).Length;
+                long dstLen = new FileInfo(dst).Length;
+                var srcBytes = File.ReadAllBytes(src);
+                var dstBytes = File.ReadAllBytes(dst);
+                var diff = PgsHdrPalette.CompareStructure(srcBytes, dstBytes);
+                int height = PgsHdrPalette.FindFirstVideoHeight(srcBytes);
+                bool use601 = PgsHdrPalette.UsesBt601(height);
+
+                sb.AppendLine("SUP（PGS）字幕调色板转换：SDR（BT.709/601）→ UHD/HDR（BT.2020 + PQ）");
+                sb.AppendLine($"输入：{Path.GetFileName(src)}  {srcLen:N0} 字节 / {doc.Segments.Count:N0} 段 / "
+                              + $"{doc.DisplaySets.Count:N0} 显示集 / EpochStart {epochs:N0} / PDS {pdsSegments:N0}"
+                              + (paletteOnly > 0 ? $" / 纯调色板更新 {paletteOnly:N0}" : ""));
+                sb.AppendLine($"输出：{Path.GetFileName(dst)}  {dstLen:N0} 字节"
+                              + (srcLen == dstLen ? "（与输入长度相同）" : "  ⚠ 长度不同"));
+                sb.AppendLine($"参数：参考白 {opt.ReferenceWhiteNits:0.##} nits / 容器峰值 {opt.PeakNits:0.##} nits / "
+                              + $"输出矩阵 {(opt.UseBt2020 ? "BT.2020" : "BT.709")} + PQ / SDR 反 gamma {opt.Gamma:0.##}");
+                sb.AppendLine($"源矩阵：{(use601 ? "BT.601" : "BT.709")}"
+                              + $"（{(height > 0 ? $"PCS 高度 {height}" : "未找到 PCS，按 BT.709 兜底")}；"
+                              + "SubtitleEdit 规则：高度 < 720 → BT.601）");
+                sb.AppendLine($"统计：调色板项 {r.Entries:N0} / 转换 {r.Converted:N0} / 透明保留 {r.Entries - r.Converted:N0}"
+                              + $" / 限幅 {r.Clamped:N0}");
+                foreach (var line in PgsHdrPalette.DescribePaletteChange(srcBytes, dstBytes)) sb.AppendLine(line);
+
+                sb.AppendLine("结构不变性（字节级对比）：");
+                sb.AppendLine($"  长度：{srcLen:N0} → {dstLen:N0}  {(diff.SameLength ? "✓" : "✗")}");
+                sb.AppendLine($"  段数：{diff.SourceSegments:N0} → {diff.OutputSegments:N0}"
+                              + $"  {(diff.SourceSegments == diff.OutputSegments ? "✓" : "✗")}"
+                              + "（段头 PTS/DTS/type/len 逐字节一致）");
+                sb.AppendLine($"  PDS：{diff.PdsSegments:N0} 个 / 条目 {diff.PaletteEntries:N0}  "
+                              + $"调色板以外变化 {diff.ChangedOtherBytes:N0} 字节 {(diff.ChangedOtherBytes == 0 ? "✓" : "✗")}");
+                sb.AppendLine($"  ODS 载荷：{diff.OdsPayloadBytes:N0} 字节逐字节相同 ✓");
+                sb.AppendLine($"  变化：{diff.ChangedEntries:N0} 个条目 / {diff.ChangedColorBytes:N0} 个颜色字节（仅 Y/Cr/Cb）");
+                sb.AppendLine($"  结论：{(diff.Ok ? "只改调色板颜色字节，结构 / PTS / ODS / alpha 全部未变 ✓" : "✗ 结构被破坏")}");
+
+                if (doc.Warnings.Count > 0)
+                {
+                    sb.AppendLine($"输入解析警告（{doc.Warnings.Count:N0}）：");
+                    foreach (var w in doc.Warnings.Take(10)) sb.AppendLine("  ⚠ " + w);
+                }
+                if (r.Warnings.Count > 0)
+                {
+                    sb.AppendLine("转换警告：");
+                    foreach (var w in r.Warnings) sb.AppendLine("  ⚠ " + w);
+                }
+
+                if (logLines.Count > 0)
+                {
+                    sb.AppendLine("过程：");
+                    foreach (var line in logLines) sb.AppendLine("  " + line);
+                }
+                sb.AppendLine($"用时 {sw.Elapsed.TotalSeconds:F2}s");
+            }
+            catch (Exception ex)
+            {
+                sb.AppendLine("ERROR: " + ex.Message);
+                exit = 2;
+            }
+
+            var text = sb.ToString();
+            try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+            Console.Write(text);
+            WriteReport(e.Args[3], text);
             Shutdown(exit);
             return;
         }

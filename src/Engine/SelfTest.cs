@@ -30,6 +30,8 @@ namespace BDTool.Engine;
 ///      原盘回归逐字节复现、注入后 base 视图 = 新 m2ts / dep 视图 = 原 SSIF / 块结构保持、--ssifcheck 的 dep 比对
 ///   N. 结构修复 —— MPLS 扩展段 2.1（STN_table_SS）解析与追加同步/拒绝、删轨时二级引用重编号、
 ///      3D 盘删流保护、index.bdmv / MovieObject.bdmv / BDJO 正确偏移与 BD-J 识别、--mplsx 文本
+///   Q. UHD 字幕 HDR 调色板（PgsHdrPalette）—— PQ 编码（ST 2084）白点、往返色差、透明项保留、
+///      灰阶单调、容器峰值限幅与结构不变性（只改 PDS 的 Y/Cr/Cb）
 ///   P. TrueHD 注入后校验闭环 —— major sync 16-bit checksum 算法、每个 major sync 都解析/校验、
 ///      参数不一致（采样率 / AU 时长）警告、注入后 TrueHdVerify（PES 结构 / CRC / 源 AU 逐字节 /
 ///      PTS 步进 / ffprobe JSON 解析），以及“篡改 CRC 字节必报失败”的负向用例
@@ -93,6 +95,7 @@ public static partial class SelfTest
             RunAudioPair(c, tempDir);
             RunSupShift(c, tempDir);
             RunPgsRules(c, tempDir);
+            RunPgsHdr(c, tempDir);
             RunUpdate(c, tempDir);
             RunSilentAc3(c, tempDir);
             RunSsifRebuild(c, tempDir);
@@ -2052,6 +2055,284 @@ public static partial class SelfTest
             Must(sets.Count == 1, $"显示集数 {sets.Count} ≠ 1");
             Must(sets[0].Objects.Count == 0, $"不完整对象不应进入结果（实际 {sets[0].Objects.Count} 个）");
             Must(warns.Any(w => w.Contains("不完整")), "缺少对象不完整的 warning：" + string.Join("；", warns));
+        });
+    }
+
+    // ================================================================ Q. UHD 字幕 HDR 调色板（SDR → BT.2020 + PQ）
+
+    /// <summary>
+    /// Q 组：SDR 调色板 → UHD（BT.2020 + PQ）调色板的数学与结构回归。
+    /// 参考：SubtitleEdit BluRaySupPalette.cs 的 Rgb2YCbCrHdr / PqEncode（Apache-2.0）。
+    /// </summary>
+    private static void RunPgsHdr(Checklist c, string tempDir)
+    {
+        c.Line("");
+        c.Line("【Q】UHD 字幕 HDR 调色板：SDR(BT.709/601) YCbCr → BT.2020 + PQ（ST 2084），参考白 203 nits");
+
+        // 与 RunPgsRules 相同的最小显示集构件（Q 组自包含，避免改动既有 K 组）
+        static byte[] Pcs(int width, int height, int paletteId, bool paletteUpdate, int objectId = -1,
+            PgsCompositionState state = PgsCompositionState.Normal)
+        {
+            var d = new byte[11 + (objectId >= 0 ? 8 : 0)];
+            d[0] = (byte)(width >> 8); d[1] = (byte)width;
+            d[2] = (byte)(height >> 8); d[3] = (byte)height;
+            d[4] = 0x10;
+            d[5] = 0x00; d[6] = 0x01;
+            d[7] = (byte)state;
+            d[8] = (byte)(paletteUpdate ? 0x80 : 0x00);
+            d[9] = (byte)paletteId;
+            d[10] = (byte)(objectId >= 0 ? 1 : 0);
+            if (objectId >= 0) { d[11] = (byte)(objectId >> 8); d[12] = (byte)objectId; }
+            return d;
+        }
+
+        static byte[] Pds(int paletteId, int version, params (byte Index, byte Y, byte Cr, byte Cb, byte T)[] entries)
+        {
+            var d = new byte[2 + entries.Length * 5];
+            d[0] = (byte)paletteId;
+            d[1] = (byte)version;
+            for (int i = 0; i < entries.Length; i++)
+            {
+                int o = 2 + i * 5;
+                d[o] = entries[i].Index;
+                d[o + 1] = entries[i].Y;
+                d[o + 2] = entries[i].Cr;
+                d[o + 3] = entries[i].Cb;
+                d[o + 4] = entries[i].T;
+            }
+            return d;
+        }
+
+        static byte[] Ods(int objectId, byte[] data)
+        {
+            var d = new byte[11 + data.Length];
+            d[0] = (byte)(objectId >> 8); d[1] = (byte)objectId;
+            d[2] = 0x00;
+            d[3] = 0xC0;                              // first_in_seq + last_in_seq
+            d[4] = (byte)(data.Length >> 16); d[5] = (byte)(data.Length >> 8); d[6] = (byte)data.Length;
+            d[7] = 0x00; d[8] = 0x04;                 // 4×2
+            d[9] = 0x00; d[10] = 0x02;
+            Buffer.BlockCopy(data, 0, d, 11, data.Length);
+            return d;
+        }
+
+        static byte[] Sup(params (long Pts, byte Type, byte[] Data)[] records)
+        {
+            var all = new List<byte>();
+            foreach (var (pts, type, data) in records)
+            {
+                void Be32(long v)
+                {
+                    all.Add((byte)(v >> 24)); all.Add((byte)(v >> 16));
+                    all.Add((byte)(v >> 8)); all.Add((byte)v);
+                }
+                all.Add(0x50); all.Add(0x47);
+                Be32(pts); Be32(pts); all.Add(type);
+                all.Add((byte)(data.Length >> 8)); all.Add((byte)data.Length);
+                all.AddRange(data);
+            }
+            return all.ToArray();
+        }
+
+        // 取第 ordinal 个 PDS 的条目（Q3 直接核对透明项字节）
+        static List<(byte Index, byte Y, byte Cr, byte Cb, byte T)> PdsEntries(byte[] sup, int ordinal)
+        {
+            var list = new List<(byte, byte, byte, byte, byte)>();
+            int p = 0, seen = 0;
+            while (p + 13 <= sup.Length)
+            {
+                byte type = sup[p + 10];
+                int size = (sup[p + 11] << 8) | sup[p + 12];
+                int data = p + 13;
+                if (data + size > sup.Length) break;
+                if (type == 0x14)
+                {
+                    if (seen++ != ordinal) { p = data + size; continue; }
+                    int n = Math.Max(0, (size - 2) / 5);
+                    for (int i = 0; i < n; i++)
+                    {
+                        int o = data + 2 + i * 5;
+                        list.Add((sup[o], sup[o + 1], sup[o + 2], sup[o + 3], sup[o + 4]));
+                    }
+                    return list;
+                }
+                p = data + size;
+            }
+            return list;
+        }
+
+        // SE BluRaySupPalette.Rgb2YCbCr（BT.709）→ 给 Q2 造“原始 SDR 颜色”
+        static (int Y, int Cb, int Cr) Rgb2Sdr(int r, int g, int b)
+        {
+            static int Rnd(double v) => (int)Math.Round(v, MidpointRounding.AwayFromZero);
+            double y = 16 + (0.2126 * r + 0.7152 * g + 0.0722 * b) * 219.0 / 255.0;
+            double cb = 128 + (-0.1146 * r - 0.3854 * g + 0.5000 * b) * 224.0 / 255.0;
+            double cr = 128 + (0.5000 * r - 0.4542 * g - 0.0458 * b) * 224.0 / 255.0;
+            return (Rnd(y), Rnd(cb), Rnd(cr));
+        }
+
+        var defaultOpt = new HdrPaletteOptions();
+
+        c.Item("Q1 PQ 编码：白色（Y=235, CbCr=128）→ 203 nits 参考白，Y 应为 143（±1）", () =>
+        {
+            var (y, cr, cb) = PgsHdrPalette.ConvertYcbcr(235, 128, 128, useBt601: false, defaultOpt, out bool clamped);
+            Must(!clamped, "默认参数下白色不应被限幅");
+            Must(y == 143, $"白色（203 nits）转换后 Y={y}，应为 143（PQ(203 nits)=0.5807 → 16+0.5807×219=143.2）");
+
+            int expected = (int)Math.Round(16 + PgsHdrPalette.PqEncode(203.0) * 219.0, MidpointRounding.AwayFromZero);
+            Must(Math.Abs(y - expected) <= 1, $"输出 Y={y} 与公式预期 {expected} 相差超过 1");
+            Must(cr == 128 && cb == 128, $"白色 Cb/Cr 应保持 128，实际 Cr={cr} Cb={cb}");
+
+            // PQ 编码本身（ST 2084 逆 EOTF）：203 nits → 0.5807
+            double pq = PgsHdrPalette.PqEncode(203.0);
+            Must(Math.Abs(pq - 0.580689) < 0.001, $"PQ(203 nits)={pq:F6}，应约 0.580689");
+            Must(PgsHdrPalette.PqEncode(10000.0) > 0.999 && PgsHdrPalette.PqEncode(0.0) < 0.001,
+                "PQ 端点（0 / 10000 nits）不在 0..1 内");
+
+            // BT.709 输出矩阵（--bt709）只换矩阵，不改变白点
+            var bt709 = new HdrPaletteOptions { UseBt2020 = false };
+            var (y2, _, _) = PgsHdrPalette.ConvertYcbcr(235, 128, 128, useBt601: false, bt709, out _);
+            Must(Math.Abs(y2 - 143) <= 1, $"--bt709 模式白色 Y={y2}，应仍为 143±1");
+        });
+
+        c.Item("Q2 往返一致性：转换后反 PQ + 反矩阵 + 反 gamma 解回 SDR，与原始色差 < 5%", () =>
+        {
+            var colors = new (int R, int G, int B)[]
+            {
+                (255, 255, 255), (0, 0, 0), (128, 128, 128), (200, 40, 30), (30, 180, 60),
+                (40, 70, 200), (180, 160, 60), (64, 128, 192), (220, 180, 150), (96, 32, 16),
+            };
+
+            double worst = 0;
+            string worstText = "";
+            foreach (var (r, g, b) in colors)
+            {
+                var (sy, scb, scr) = Rgb2Sdr(r, g, b);
+                var (hy, hcr, hcb) = PgsHdrPalette.ConvertYcbcr(sy, scr, scb, useBt601: false, defaultOpt, out _);
+                var (rr, gg, bb) = PgsHdrPalette.DecodeToSdr(hy, hcr, hcb, useBt601: false, defaultOpt);
+
+                // ΔE 简化版：R'G'B'（0..1）三通道均方根差
+                double dr = (rr - r) / 255.0, dg = (gg - g) / 255.0, db = (bb - b) / 255.0;
+                double delta = Math.Sqrt((dr * dr + dg * dg + db * db) / 3.0);
+                if (delta > worst) { worst = delta; worstText = $"({r},{g},{b}) → ({rr},{gg},{bb})，色差 {delta:P1}"; }
+                Must(delta < 0.05,
+                    $"颜色 ({r},{g},{b}) 往返后 ({rr},{gg},{bb})，ΔE={delta:P1} ≥ 5%（SDR YCbCr {sy},{scb},{scr} → HDR {hy},{hcr},{hcb}）");
+            }
+            c.Line($"   往返最差：{worstText}（阈值 5%）");
+
+            // 纯黑必须回到 0（PQ 零点无漂移）
+            var (by, bcr, bcb) = PgsHdrPalette.ConvertYcbcr(16, 128, 128, useBt601: false, defaultOpt, out _);
+            var (br, bg, bb2) = PgsHdrPalette.DecodeToSdr(by, bcr, bcb, useBt601: false, defaultOpt);
+            Must(by == 16 && br == 0 && bg == 0 && bb2 == 0,
+                $"纯黑往返异常：HDR Y={by}，解回 RGB=({br},{bg},{bb2})");
+        });
+
+        c.Item("Q3 透明项不变：索引 0xFF / T<14 原样保留，只改非透明项的 Y/Cr/Cb", () =>
+        {
+            var eps = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 };
+            var src = Sup(
+                (90000, 0x16, Pcs(1920, 1080, 0, paletteUpdate: false, objectId: 0, state: PgsCompositionState.EpochStart)),
+                (90000, 0x14, Pds(0, 0,
+                    (0xFF, 250, 90, 60, 255),          // 必须恒透明，原样
+                    (1, 235, 128, 128, 255),           // 正常白 → 转换
+                    (2, 30, 200, 100, 13),             // T<14 → 原样
+                    (3, 30, 200, 100, 0),              // T=0 → 原样
+                    (4, 128, 128, 128, 14))),          // T=14 正常灰 → 转换
+                (90000, 0x15, Ods(0, eps)),
+                (90000, 0x80, Array.Empty<byte>()),
+                (180000, 0x16, Pcs(1920, 1080, 0, paletteUpdate: true, objectId: 0)),
+                (180000, 0x14, Pds(0, 1, (1, 180, 100, 50, 255))),   // 同一索引、不同颜色 → 各自转换
+                (180000, 0x80, Array.Empty<byte>()));
+
+            var srcPath = Path.Combine(tempDir, "Q_transparent_src.sup");
+            var dstPath = Path.Combine(tempDir, "Q_transparent_dst.sup");
+            File.WriteAllBytes(srcPath, src);
+            var result = PgsHdrPalette.Convert(srcPath, dstPath, defaultOpt, null);
+            var dst = File.ReadAllBytes(dstPath);
+
+            Must(result.Entries == 6, $"调色板条目累计 {result.Entries} ≠ 6（PDS1 5 项 + PDS2 1 项）");
+            Must(result.Converted == 3, $"转换项数 {result.Converted} ≠ 3（白 / T=14 灰 / PDS2 索引 1）");
+            Must(result.Clamped == 0, $"默认参数不应限幅，实际 {result.Clamped} 项");
+
+            var before0 = PdsEntries(src, 0);
+            var after0 = PdsEntries(dst, 0);
+            Must(before0.Count == 5 && after0.Count == 5, "PDS1 条目数被改动");
+            Must(after0[0] == before0[0], $"索引 0xFF 透明项被改动：{before0[0]} → {after0[0]}");
+            Must(after0[2] == before0[2], $"T=13 项被改动：{before0[2]} → {after0[2]}");
+            Must(after0[3] == before0[3], $"T=0 项被改动：{before0[3]} → {after0[3]}");
+            Must(after0[1].Y != before0[1].Y, "索引 1（白）没有转换（Y 未变化）");
+            Must(after0[1].T == before0[1].T, "转换项的 T（alpha）被改动");
+            Must(after0[4].Y != before0[4].Y, "T=14 项没有转换（Y 未变化）");
+
+            var before1 = PdsEntries(src, 1);
+            var after1 = PdsEntries(dst, 1);
+            Must(after1.Count == 1 && after1[0].Y != before1[0].Y,
+                "同一调色板索引在第二个 PDS 里的颜色没有各自转换");
+
+            var diff = PgsHdrPalette.CompareStructure(src, dst);
+            Must(diff.Ok, "结构被破坏：" + diff.Detail);
+            Must(diff.PdsSegments == 2, $"PDS 段数 {diff.PdsSegments} ≠ 2");
+            Must(diff.PaletteEntries == 6, $"结构对比条目数 {diff.PaletteEntries} ≠ 6");
+            Must(diff.ChangedOtherBytes == 0, $"调色板颜色以外的字节变化了 {diff.ChangedOtherBytes} 个");
+            Must(diff.ChangedEntries == 3, $"颜色变化条目 {diff.ChangedEntries} ≠ 3");
+            Must(diff.SourceSegments == 7 && diff.OutputSegments == 7,
+                $"段数 {diff.SourceSegments} → {diff.OutputSegments}，应保持不变（PCS/PDS/ODS/END + PCS/PDS/END = 7）");
+        });
+
+        c.Item("Q4 灰阶单调：输入 Y 递增 → 输出 Y 仍严格递增（暗部无反转/平台）", () =>
+        {
+            int prev = int.MinValue;
+            var outs = new List<int>();
+            for (int y = 16; y < 235; y += 11)
+            {
+                var (ny, ncr, ncb) = PgsHdrPalette.ConvertYcbcr(y, 128, 128, useBt601: false, defaultOpt, out _);
+                Must(ncr == 128 && ncb == 128, $"灰阶 Y={y} 的 Cb/Cr 应保持 128，实际 Cr={ncr} Cb={ncb}");
+                if (prev != int.MinValue)
+                    Must(ny > prev, $"灰阶不单调：输入 Y={y} 输出 {ny} ≤ 前一项 {prev}");
+                prev = ny;
+                outs.Add(ny);
+            }
+
+            // 白点端点单独补上（235 不在 16+11k 序列里）
+            var (wy, _, _) = PgsHdrPalette.ConvertYcbcr(235, 128, 128, useBt601: false, defaultOpt, out _);
+            Must(wy > prev, $"灰阶端点不单调：Y=235 输出 {wy} ≤ 前一项 {prev}");
+            outs.Add(wy);
+
+            Must(outs.Count >= 20, $"灰阶采样数 {outs.Count} 过少");
+            Must(outs[0] == 16, $"SDR 黑（Y=16）转换后应仍为 16，实际 {outs[0]}");
+            Must(outs[^1] == 143, $"SDR 白（Y=235）转换后应为 143，实际 {outs[^1]}");
+            c.Line($"   灰阶输出 Y：{string.Join(" ", outs)}");
+        });
+
+        c.Item("Q5 限幅：参考白 1200 / 峰值 1000 时，超出峰值的项被限幅并计数", () =>
+        {
+            var opt = new HdrPaletteOptions { ReferenceWhiteNits = 1200, PeakNits = 1000 };
+
+            var (y, cr, cb) = PgsHdrPalette.ConvertYcbcr(235, 128, 128, useBt601: false, opt, out bool clamped);
+            Must(clamped, "参考白 1200 nits > 峰值 1000 nits 时白色应被限幅");
+            int expected = (int)Math.Round(16 + PgsHdrPalette.PqEncode(1000.0) * 219.0, MidpointRounding.AwayFromZero);
+            Must(y == expected, $"限幅后白色 Y={y}，应为 PQ(1000 nits) 的 {expected}");
+            Must(cr == 128 && cb == 128, "限幅不应改变中性色的 Cb/Cr");
+
+            var src = Sup(
+                (90000, 0x16, Pcs(1920, 1080, 0, paletteUpdate: false, state: PgsCompositionState.EpochStart)),
+                (90000, 0x14, Pds(0, 0, (1, 235, 128, 128, 255), (2, 128, 128, 128, 255))),
+                (90000, 0x80, Array.Empty<byte>()),
+                (180000, 0x16, Pcs(1920, 1080, 0, paletteUpdate: false)),
+                (180000, 0x14, Pds(0, 1, (1, 235, 128, 128, 255))),
+                (180000, 0x80, Array.Empty<byte>()));
+            var srcPath = Path.Combine(tempDir, "Q_clamp_src.sup");
+            var dstPath = Path.Combine(tempDir, "Q_clamp_dst.sup");
+            File.WriteAllBytes(srcPath, src);
+
+            var r = PgsHdrPalette.Convert(srcPath, dstPath, opt, null);
+            Must(r.Entries == 3 && r.Converted == 3, $"条目/转换数 {r.Entries}/{r.Converted} ≠ 3/3");
+            Must(r.Clamped == 2, $"限幅项数 {r.Clamped} ≠ 2（两个 PDS 各一个白项）");
+            Must(r.Warnings.Any(w => w.Contains("高于容器峰值")), "缺少“参考白高于峰值”的警告");
+
+            // 同一份输入用默认参数：不应限幅
+            var r2 = PgsHdrPalette.Convert(srcPath, Path.Combine(tempDir, "Q_clamp_dst2.sup"), defaultOpt, null);
+            Must(r2.Clamped == 0, $"默认参数不应限幅，实际 {r2.Clamped} 项");
         });
     }
 
