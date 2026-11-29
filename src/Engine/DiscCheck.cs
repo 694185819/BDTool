@@ -196,6 +196,13 @@ public static class DiscCheck
         RunItem(result, opt, log, "BACKUP", b => CheckBackup(ctx, b));
         RunItem(result, opt, log, "CERTIFICATE", b => CheckCertificate(ctx, b));
         RunItem(result, opt, log, "TrueHD", b => CheckTrueHd(ctx, b));
+        // 12. 杜比视界：只有盘级/流内检测到 DV 迹象时才跑（HDR10/SDR 盘不新增空项，保持逐项清单稳定）；
+        //     快速模式只读 3.5 标记 + 抽样 RPU，--deep 才整段全量扫描。
+        if (DvCheck.LooksLikeDv(ctx.Playlists, out var dvWhy))
+        {
+            SafeLog(log, "[盘体检] 检测到 Dolby Vision 迹象：" + dvWhy);
+            RunItem(result, opt, log, "杜比视界", b => CheckDolbyVision(ctx, b));
+        }
 
         result.BdmvPath = ctx.Bdmv;
         result.DiscTitle = MakeTitle(ctx);
@@ -1312,6 +1319,42 @@ public static class DiscCheck
             || f.Contains("没有 TrueHD 子流", StringComparison.Ordinal)
             || f.Contains("未逐条列出", StringComparison.Ordinal);
         return vr.Failures.Count > 0 && vr.Failures.All(Known);
+    }
+
+    // ================================================================ 12. 杜比视界
+
+    /// <summary>
+    /// 杜比视界（Dolby Vision）：直接复用 <see cref="DvCheck"/>，把「盘级标记 / RPU 覆盖 / RPU 参数 /
+    /// 增强层 / 一致性」逐项折算成一行结论。只在 <see cref="DvCheck.LooksLikeDv"/> 为真时才会被调用；
+    /// 快速模式只读 3.5 标记 + 抽样 RPU（16 MB），--deep 才整段全量扫描。
+    /// </summary>
+    private static void CheckDolbyVision(Ctx c, Builder b)
+    {
+        var main = c.MainPlaylist;
+        if (main == null || main.FullPath.Length == 0)
+        {
+            b.Set(CheckStatus.Skipped, "没有含视频流的主播放列表");
+            return;
+        }
+        var dvOpt = new DvCheckOptions
+        {
+            Deep = c.Opt.Deep,
+            SampleBytes = c.Opt.Deep ? 0 : 16L << 20,
+        };
+        var dv = DvCheck.RunPrepared(c.Bdmv, main, main.FullPath, dvOpt, c.Log);
+        foreach (var it in dv.Items)
+            b.Add($"[{it.Symbol}] {it.Category}：{it.Summary}");
+        if (!dv.IsDolbyVision)
+        {
+            b.Set(CheckStatus.Skipped, $"主播放列表 {dv.MplsName} 未检测到 DV（其他播放列表有 DV 标记）");
+            return;
+        }
+        b.Set(dv.Errors > 0 ? CheckStatus.Error : dv.Warnings > 0 ? CheckStatus.Warning : CheckStatus.Ok,
+              dv.Verdict);
+        if (dv.Errors > 0)
+            b.Rec($"杜比视界有 {dv.Errors} 处错误：用 --dvcheck {dv.MplsName} 看逐项明细（RPU/EL 缺失或标记不一致）");
+        else if (dv.Warnings > 0)
+            b.Rec($"杜比视界有 {dv.Warnings} 处提示：用 --dvcheck 复核（可播，不影响刻盘）");
     }
 
     // ================================================================ 上下文

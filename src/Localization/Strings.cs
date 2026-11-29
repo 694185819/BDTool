@@ -832,6 +832,9 @@ public static class Strings
         ["help.cmdMplsX"] = (
             "  --mplsx <mpls> <报告>  MPLS 扩展段结构 dump（2.1 STN_table_SS / 2.2 SubPath / 3.5 HDR），用于诊断 3D / UHD 盘",
             "  --mplsx <mpls> <report>  Dump MPLS ExtensionData blocks (2.1 STN_table_SS / 2.2 SubPath / 3.5 HDR) for 3D/UHD diagnosis"),
+        ["help.cmdDvCheck"] = (
+            "  --dvcheck <BDMV目录> <报告> [--mpls 00001.mpls] [--deep] [--sample MB] [--at MB]  Dolby Vision 体检：盘级标记（STN 的 DV 流条目 / dynamic_range_type / 3.5 静态元数据 / PMT 的 DOVI 描述符）+ 流内 RPU（HEVC NAL 62）解析 + 增强层（EL）一致性；默认只抽主播放列表开头 32 MB，--deep 整片全量（退出码 0 = 无错误，2 = 发现问题）",
+            "  --dvcheck <BDMV dir> <report> [--mpls 00001.mpls] [--deep] [--sample MB] [--at MB]  Dolby Vision health check: disc-level markers (STN DV stream entries / dynamic_range_type / 3.5 static metadata / PMT DOVI descriptor) + in-stream RPU (HEVC NAL 62) parsing + enhancement-layer (EL) consistency; samples the first 32 MB of the main playlist by default, --deep scans the whole clip (exit 0 = no errors, 2 = problems found)"),
         ["help.cmdApply2"] = (
             "  --apply2 <作业文件>  核心：单段注入（字幕 / 音轨 / 删轨 + 重建 CLPI / MPLS）",
             "  --apply2 <job file>  Core: single-segment injection (subtitle / audio / remove tracks + rebuild CLPI / MPLS)"),

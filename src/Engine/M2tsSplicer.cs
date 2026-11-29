@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 
 namespace BDTool.Engine;
 
@@ -94,7 +94,7 @@ public sealed class M2tsSplicer
         public byte ExtPrefix = 0x0F;
         public byte CodingType = 0x81;
         public byte StreamId = 0xFD;
-        /// <summary>PES 头的 flags1（'10' + 加密/优先级/对齐等标志）。AC-3/TrueHD 0x80，普通 DTS 零售盘 0x84。</summary>
+        /// <summary>PES 头的 flags1（'10' + 加密/优先级/对齐等标志）。AC-3/TrueHD 0x80，普通 DTS 与 LPCM 零售盘 0x84（data_alignment_indicator=1）。</summary>
         public byte Flags1 = 0x80;
         public FileStream? Fs;
         /// <summary>DTS-HD 轨：按 AU 封装（核心 0x71 / 扩展 0x72 两个 PES）。</summary>
@@ -258,15 +258,18 @@ public sealed class M2tsSplicer
                 }
                 else if (LpcmFile.LooksLikeLpcm(t.Path))
                 {
-                    // 零售蓝光 LPCM（stream_type 0x80；实测 K: 00007.m2ts PID 0x1100 24bit/48k/2ch）：
+                    // 零售蓝光 LPCM（stream_type 0x80；实测 24bit/48k/2ch、6ch 的 16/24bit 零售盘）：
                     //   · 一个 PES 正好一个 5 ms 帧：4 字节 LPCM 帧头 + 音频数据；
-                    //   · PES：stream_id 0xBD、flags 0x80/0x80、header_len 5（仅 PTS）、无 PES 扩展、PTS 步进 450；
+                    //   · PES：stream_id 0xBD、flags1 0x84（data_alignment_indicator=1，11 个零售样本里 9 个是
+                    //     0x84，只有 K: 00007 与 UHD 魔女宅急便 00005 是 0x80）、flags2 0x80、header_len 5
+                    //     （仅 PTS）、无 PES 扩展、PTS 步进 450；
                     //   · PMT：stream_type 0x80 + 10 字节 ES_info（05 08 'HDMV' FF 80 xx yy）。
                     var lp = LpcmFile.Load(t.Path);
                     st.Lpcm = lp;
                     st.SamplesPerPes = 1;
                     st.Step = LpcmFile.Step90k;
                     st.StreamId = 0xBD;
+                    st.Flags1 = 0x84;
                     st.CodingType = 0x80;
                     st.PmtEsInfo = LpcmFile.BuildEsInfo(lp.Channels, lp.SampleRate, lp.BitDepth);
                     result.Message += $"LPCM {t.Pid:X4}: {lp.FrameCount:N0} 个 5ms 帧（{lp.FormatText}，"

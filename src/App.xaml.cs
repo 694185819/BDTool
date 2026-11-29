@@ -13,7 +13,7 @@ public partial class App : Application
     /// <summary>已实现的命令名（用于区分“未知命令”和“参数不足”，与 --help 列表一致）。</summary>
     private static readonly HashSet<string> KnownCommands = new(StringComparer.Ordinal)
     {
-        "--dump", "--diag", "--verify", "--ssifcheck", "--ssifrebuild", "--clpi3d", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--thdverify", "--mkac3", "--mkac3silent", "--sup", "--sup-shift", "--sup-hdr", "--pidscan", "--refs", "--mplsx",
+        "--dump", "--diag", "--verify", "--ssifcheck", "--ssifrebuild", "--clpi3d", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--thdverify", "--mkac3", "--mkac3silent", "--sup", "--sup-shift", "--sup-hdr", "--pidscan", "--refs", "--mplsx", "--dvcheck",
         "--apply2", "--iso", "--guibuild", "--plan", "--split", "--injectclips", "--finish", "--mplsall",
         "--inject3d", "--selftest", "--marks", "--marks-set",
         "--autochapters", "--autochapters-apply",
@@ -140,6 +140,7 @@ public partial class App : Application
             L.T("help.cmdPidScan"),
             L.T("help.cmdRefs"),
             L.T("help.cmdMplsX"),
+            L.T("help.cmdDvCheck"),
             L.T("help.cmdApply2"),
             L.T("help.cmdInject3d"),
             L.T("help.cmdIso"),
@@ -1583,6 +1584,50 @@ public partial class App : Application
             catch (Exception ex) { text = "ERROR: " + ex; }
             WriteReport(e.Args[2], text.EndsWith('\n') ? text : text + Environment.NewLine);
             Shutdown(0);
+            return;
+        }
+
+        // Dolby Vision 体检： BDTool.exe --dvcheck <BDMV目录> <报告> [--mpls 00001.mpls] [--deep] [--sample MB] [--at MB]
+        // 盘级标记（MPLS STN 的 DV 流条目 / 视频属性 dynamic_range_type / 3.5 静态元数据 / PMT 的 DOVI descriptor）
+        // + 流内 RPU（HEVC NAL 62）扫描 + 增强层（EL）一致性校验。只读；默认只抽主播放列表对应 clip 的开头
+        // 32 MB（网盘/大盘友好），--deep 才整片全量。退出码：0 = 没有问题（含“无 DV”），2 = 发现错误。
+        if (e.Args.Length >= 3 && e.Args[0] == "--dvcheck")
+        {
+            var dvOpt = new DvCheckOptions
+            {
+                Deep = e.Args.Skip(3).Any(a => a.Equals("--deep", StringComparison.OrdinalIgnoreCase)),
+            };
+            for (int i = 3; i < e.Args.Length; i++)
+            {
+                var a = e.Args[i];
+                if (a.Equals("--mpls", StringComparison.OrdinalIgnoreCase) && i + 1 < e.Args.Length)
+                    dvOpt.PlaylistPath = e.Args[++i];
+                else if (a.StartsWith("--mpls=", StringComparison.OrdinalIgnoreCase))
+                    dvOpt.PlaylistPath = a["--mpls=".Length..];
+                else if (a.Equals("--sample", StringComparison.OrdinalIgnoreCase) && i + 1 < e.Args.Length
+                         && long.TryParse(e.Args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out var mb))
+                    dvOpt.SampleBytes = Math.Max(1, mb) << 20;
+                else if (a.Equals("--at", StringComparison.OrdinalIgnoreCase) && i + 1 < e.Args.Length
+                         && long.TryParse(e.Args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out var atMb))
+                    dvOpt.StartBytes = Math.Max(0, atMb) << 20;
+            }
+            string textDv;
+            int exitDv = 0;
+            try
+            {
+                var dvr = DvCheck.Run(e.Args[1], dvOpt, s => Console.WriteLine(s));
+                textDv = DvCheck.Format(dvr);
+                if (dvr.Errors > 0 || dvr.FatalError != null) exitDv = 2;
+            }
+            catch (Exception ex)
+            {
+                textDv = "ERROR: " + ex;
+                exitDv = 2;
+            }
+            try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+            Console.Write(textDv);
+            WriteReport(e.Args[2], textDv.EndsWith('\n') ? textDv : textDv + Environment.NewLine);
+            Shutdown(exitDv);
             return;
         }
 

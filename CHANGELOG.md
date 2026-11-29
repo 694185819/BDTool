@@ -1,4 +1,37 @@
-﻿## v0.11.0
+﻿## v0.12.0
+
+新增 **Dolby Vision 体检**（`--dvcheck`），纯自写 RPU 解析，不依赖 libdovi。
+
+### 为什么需要
+
+UHD 的 DV 盘在视频流里带逐帧 RPU 元数据（HEVC NAL 62）。我们注入字幕/音轨会重写 m2ts，
+如果 RPU 顺序被打乱，**盘能播但杜比视界颜色会悄悄出错**，而 `--verify` 查不出来。
+
+### 实现
+
+- `DoviRpu.cs`：RPU 位流解析（头 / 映射 / NLQ / MEL-FEL 判据 / CRC32），字段顺序按 dovi_tool 与 FFmpeg 的实现逐项核对
+- `DvCheck.cs`：盘级标记（STN 的 DV 流条目 + 3.5 静态元数据 + PMT 的 0xB0 描述符）+ 流内 RPU 抽样扫描 + 增强层一致性
+- 接入 `--check` 作为「杜比视界」类别（仅检测到 DV 时出现）
+
+### 实测：两个重要发现
+
+1. **零售 UHD BD 的 profile 7 盘，RPU 在增强层（PID 0x1015），不在基础层（0x1011）**
+2. **魔女宅急便 UHD 其实是 DV profile 7 FEL，不是普通 HDR10**
+   （之前只看到 3.5 块的 dynamic_range_type=1，那只是基础层的 HDR10 元数据）
+
+`
+星河战队动画 UHD：profile 7 FEL，RPU 覆盖 156/156 帧（CRC 全过）
+                  但 EL 抽样码率仅 0.12 Mbps（FEL 常见 1-10 Mbps）→ 提示复核
+魔女宅急便 UHD：  profile 7 FEL，EL 12.19 Mbps，RPU 85/85 → 元数据完整
+同盘 4K 花絮：    正确报"未检测到 Dolby Vision"
+`
+
+RPU 字段与 ffprobe 的 DOVI 元数据逐项一致（rpu_type / bl_bit_depth / pivots / nlq_offset 等）。
+
+### 自检
+
+167 → **175 项**（新增 AA 组 8 项：RPU 解析、CRC 篡改、合成 DV/HDR10 盘、标记不一致、0xB0 描述符）
+## v0.11.0
 
 计划链 P12：兼容收尾 + 两个新功能。
 
@@ -6,7 +39,7 @@
 
 - `--epscan` 不再硬编码 PID 0x1011：从 CLPI ProgramInfo 自动识别视频 PID（UHD 的 DV 增强层也能列出），可用第 5 个参数覆盖
 - **PGS 的 DTS 语义修正**：实测零售盘 PDS/END 只写 PTS、PCS/WDS/ODS 写 DTS 且早于 PTS（我们此前对 DTS=0 的 SUP 处理不一致），现已对齐
-- **LPCM 20bit 与 6/7/8 声道重排**：补上 20bit 位打包与 BD 声道顺序映射，用 ffmpeg 回环验证
+- **LPCM 20bit 与 >2ch**：20bit 位打包与 6/7/8 声道重排用合成数据 + ffmpeg 回环验证；并在 J: 云盘找到 6ch 16/24bit 真盘样本，实测注入后 PES 头/负载与零售逐字节一致（顺带把 LPCM PES flags1 从 0x80 修正为零售多数写法 0x84）
 
 ### 新功能：`--subsync` 字幕自动对齐
 
@@ -31,8 +64,8 @@
 
 ### 自检
 
-147 → **167 项**（X 组字幕对齐 4 项、Y 组盘体检 5 项、Z 组兼容收尾 10 项）
-## 未发布
+147 → **167 项**（X 组字幕对齐 4 项、Y 组盘体检 5 项、Z 组兼容收尾 11 项：--epscan PID 自动识别/覆盖/报错/真实盘/多视频 PID、PGS DTS 规则/保留零售 DTS/真实盘实测、LPCM 20bit/6ch 多声道/ffmpeg 回环）
+### 兼容尾巴明细（第四次摸排最后三项）
 
 第四次摸排（`docs/compat-survey.md`）的最后三项收尾。详细数据与样本见 `docs/compat-tail.md`。
 
@@ -70,21 +103,25 @@ PDS/END 只写 PTS（PTS 标记 0x21）。`PgsReader.ReadSegments` 同步补读 
 （PDS 183 + END 210 各少 5 字节 PES 头）；PCS/WDS/ODS 仅 DTS 5 字节变化（保留零售解码时间），
 PES 长度/负载/PTS 不变；CLPI 172 字节差异全部是 `number_of_source_packets` 与 EP_map SPN 的连带前移。
 
-### 核实：LPCM 20bit / >2ch（本机无真盘样本）
+### 修复/核实：LPCM 20bit 与 >2ch（找到 6ch 真盘样本，20bit 仍无）
 
-- I: 20 个 BDMV + K:/L: 挂载 ISO + J: 云盘 43+ BDMV 扫描：LPCM 全部是 2ch / 48 kHz（帧头实测 16bit 与
-  24bit 都有，**没有 20bit，也没有 >2ch**）；
+- 扫描范围：I: 20 个 BDMV + K:/L: 挂载 ISO + J: 云盘 116 个 BDMV（117 个枚举，1 个 UHD 盘读取超时）。
+  J: 上 93 / 116 个盘含 LPCM、共 5,748 条 LPCM 条目，其中 **173 条“多声道 / 48 kHz”**分布在 4 个盘
+  （中二病、空之境界 未来福音 ×2、生化危机），帧头实测 **6ch 16bit** 与 **6ch 24bit**；
+  **20bit 真盘样本仍然没有**（所有抽查帧头 bits_code 只有 1/3），7/8ch 真盘样本也没有；
 - 代码审查（对照 tsMuxeR `lpcmStreamReader.cpp` 与 FFmpeg `pcm-bluray.c`）：20bit 位打包/帧头尺寸、
   16/24bit、6/7/8ch 重排表、奇数声道补零、PMT ES_info 全部一致；仅“普通 3ch WAV 的 LFE 假设”与
   tsMuxeR 默认不同（我们的 3.0 vs tsMuxeR 的 2.1），属声道掩码缺失时的合理差异，未改；
-- 真实样本：把 K: 00007 的零售 24bit/2ch LPCM 解码成 WAV 再注入，产物 36,036 个 PES 的头（含 PTS）与
-  负载与零售 **逐字节相同**；
+- **真实 6ch 样本实测**（ffmpeg `pcm_bluray` 解码零售轨 → WAV → `--apply2` 注入 → 反抽 PES 与零售逐字节比）：
+  6ch/24bit（J: 空之境界 extra chorus）1,276/1,276 个 PES 的**头部字段 + 负载全部相同**；
+  6ch/16bit（J: 生化危机）8,225/8,225 相同；16bit/2ch（L: 00026）8,492/8,492 相同；首 PTS 也相同；
+- 顺带发现 LPCM PES 的 `flags1`：零售 11 个 LPCM 流里 **9 个是 0x84**（data_alignment_indicator=1，
+  L:/I:/J: 多张盘）、2 个是 0x80（K: 00007、UHD 魔女宅急便 00005）。旧实现写 0x80，只匹配离群样本，
+  已改为 **0x84**；改后 6ch/6ch/2ch 三例与零售逐字节一致（K: 00007 仅剩 flags1 与离群盘不同 1 bit）；
 - 合成 20bit/6ch：注入后 PES 头 `payload_size=4320 / ch=0x91 / bits_code=2`，用 ffmpeg `s24be` 解码
   28,800 个样本 0 不符、BD 声道顺序逐样本正确（FFmpeg 的 `pcm_bluray` 本身不认 20bit，故按容器口径解码）。
 
-### 自检
-
-新增 **Z 组 11 项**（--epscan PID 自动识别/覆盖/报错/真实盘/多视频 PID、PGS DTS 规则/保留零售 DTS/真实盘实测、LPCM 20bit/多声道/ffmpeg 回环）。当前树 `--selftest` 共 167 项全过（147 基线 + Z 组 11 项 + 并行改动新增的 Y 组 5 项 / 字幕自动对齐 4 项），`dotnet build -c Release` 0 错误。
+构建/自检明细：`dotnet build -c Release` 0 错误；`--selftest` 167 项全过（见本节开头“自检”）。
 
 ## v0.10.0
 
@@ -337,7 +374,7 @@ BD-J 盘的播放列表引用在 BDJO 的 accessible_playlists，不在 MovieObj
 ### 自检
 
 59 → **68 项**（新增 N 组：2.1 同步与拒绝、二级引用重编号、index/MovieObject/BDJO 偏移、BD-J 识别）
-## 未发布（结构修复）
+## 未发布
 
 本轮修复三处结构性缺陷（依据 `docs/deep-bluray-repos.md` 的调研结论，并用真实盘逐字节验证）。
 

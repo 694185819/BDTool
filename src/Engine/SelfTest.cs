@@ -60,6 +60,11 @@ namespace BDTool.Engine;
 ///      SupShift 落盘后 PTS 精确平移与回读、重新对齐回到 ≈0（合成数据，不调用 ffmpeg）
 ///   Y. 盘体检（DiscCheck）—— 合成 BDMV 全 Ok / 缺文件 Error / STN 声明 PMT 没有的 PID（注入没生效）Error /
 ///      BACKUP 不一致可检出 / 单项异常不影响其它项；报告格式与"可刻盘"判定（纯合成数据，秒级）
+///   AA. 杜比视界体检（DvCheck）—— 合成 RPU（HEVC NAL 62，按 dovi_tool 的 RPU 头/映射/NLQ 结构构造并算
+///      CRC32）→ 识别 profile 7 / MEL；RPU 头/映射字段与 pivot、CRC 失败必报；合成 DV 盘（STN 的 DV 流条目 +
+///      3.5 静态元数据 + EL 流内 RPU）→ --dvcheck 报 profile 7 与 100% RPU 覆盖；无 RPU 的 HDR10 盘 → "无 DV"；
+///      标记 el_present=1 但盘上没有 EL → 报不一致；3.5 块 / DOVI descriptor 字段级解析；--dvcheck CLI 集成
+///      （纯合成数据，不读真实盘）
 ///
 /// 输出约定：每项一行 "✓ 名称" 或 "✗ 名称 — 原因"；素材缺失的检查记 "⚠ 跳过 名称 — 原因"；
 /// 末尾汇总 "通过 X / 失败 Y"。临时文件全部放在 %TEMP%\bdtool_selftest\ 下，结束时删除。
@@ -133,6 +138,7 @@ public static partial class SelfTest
             RunAutoChapters(c, tempDir);
             RunCompat3(c, tempDir);
             RunDiscCheck(c, tempDir);
+            RunDolbyVision(c, tempDir);
             RunSubtitleAlign(c, tempDir);
         }
         catch (Exception ex)

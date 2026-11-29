@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -487,7 +487,7 @@ public static partial class SelfTest
                 Must(pes[3] == 0xBD, $"PES#{i} stream_id=0x{pes[3]:X2}，零售 LPCM 是 0xBD");
                 int plen = (pes[4] << 8) | pes[5];
                 Must(plen == wantLen, $"PES#{i} PES_packet_length={plen}，应为 {wantLen}");
-                Must(pes[6] == 0x80, $"PES#{i} flags1=0x{pes[6]:X2}，零售盘是 0x80");
+                Must(pes[6] == 0x84, $"PES#{i} flags1=0x{pes[6]:X2}，零售盘 LPCM 是 0x84（data_alignment_indicator）");
                 Must(pes[7] == 0x80, $"PES#{i} flags2=0x{pes[7]:X2}，零售盘是 0x80（仅 PTS）");
                 Must(pes[8] == 0x05, $"PES#{i} header_data_length={pes[8]}，零售盘是 5");
                 long pts = ((long)((pes[9] >> 1) & 0x07) << 30)

@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Text;
 
 namespace BDTool.Engine;
@@ -14,7 +14,7 @@ namespace BDTool.Engine;
 ///       byte3    = bits_per_sample_code(2bit) &lt;&lt; 6 | first_frame(1bit) &lt;&lt; 5 | stuffing(5bit)
 ///                  （bits_per_sample_code = (bits-12)/4；零售盘 first_frame 恒 0）
 ///     实测：24bit/48k/2ch → 帧头 <c>05 A0 31 C0</c>（payload 1440）、16bit → <c>03 C0 31 40</c>（payload 960）。
-///   · PES：stream_id 0xBD、flags1 0x80、flags2 0x80（仅 PTS）、header_data_length 5、无 PES 扩展；
+///   · PES：stream_id 0xBD、flags1 0x84（data_alignment_indicator=1；11 个零售 LPCM 样本里 9 个为 0x84）、flags2 0x80（仅 PTS）、header_data_length 5、无 PES 扩展;
 ///     一个 PES 正好一帧（PES_packet_length = 3 + 5 + 4 + payload），PTS 步进 450 tick（5 ms@90kHz）。
 ///   · 采样顺序：多声道按 Blu-ray 顺序重排（tsMuxeR convertWavToPCM 的 channel remap），
 ///     奇数声道补一个全零声道凑成偶数；样本由 WAV 的小端转成大端。

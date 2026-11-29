@@ -1,4 +1,4 @@
-﻿# 兼容性收尾报告（第四轮 · 最后三项）
+# 兼容性收尾报告（第四轮 · 最后三项）
 
 > 编写时间：2026-11-29
 > 代码基线：`C:\BDTool\src`（本轮修改了 `App.xaml.cs` 的 `--epscan`、`Engine/M2tsSplicer.cs` 的 PGS PES、
@@ -179,11 +179,20 @@ PID 0x0000=2253, 0x001F=201, 0x0100=9002, 0x1001=2002, 0x1011=2,206,277,
   - 天官赐福 00001.m2ts、转校先 00002.m2ts、UHD 魔女宅急便 00005.m2ts → `05 A0 31 C0` = **24bit/48k/2ch**；
   - 柯南 00006.m2ts（0x1101–0x1103）→ `03 C0 31 40` = **16bit/48k/2ch**；
   - 意大利版犬夜叉 00004.m2ts → `03 C0 31 40` = **16bit/48k/2ch**。
-- **J:**（云盘，枚举到 43 BDMV，`--dump` 全量扫描）：LPCM 条目同样全部是“立体声 / 48 kHz”
-  （见 §3.5 的统计），没有一条“多声道 LPCM”。
+- **J:**（云盘，9 个根目录枚举到 **117 个 BDMV**，`--dump` 全量扫描 116 个；1 个 UHD 盘因云盘读取慢超时）：
+  其中 **93 个盘含 LPCM**，共 5,748 条 LPCM 条目（playlist 出现次数）。绝大多数是“立体声 / 48 kHz”，
+  但发现 **173 条“多声道 / 48 kHz”**，分布在 4 个盘上：
+  - 中二病也要谈恋爱 Take On Me（日亚初回限定版）：`00000.mpls` → clip 00011, PID 0x1101 → 帧头 `10 E0 91 C0` =
+    **24bit / 48kHz / 6ch（5.1）**；
+  - 空之境界 未来福音（DIY）与 空之境界 未来福音 extra chorus（日版原盘）：`00003.mpls` → clip 00006/00007 等，
+    PID 0x1100 → 同样的 **24bit/48k/6ch**（extra chorus 的 `00001.m2ts` 只有 10.7 MB，是最小样本）；
+  - 生化危机：无尽黑暗（美版原盘）：`00098.mpls`/`00099.mpls` → clip 00098/00099，PID 0x1100 →
+    帧头 `0B 40 91 40` = **16bit / 48kHz / 6ch（5.1）**。
+- 20bit：所有抽查到的 LPCM 帧头 bits_code 只有 1（16bit）和 3（24bit），**仍然没有 20bit 真盘样本**；
+  7ch / 8ch 真盘样本也仍然没有（6ch 已找到）。20bit 按 §3.4 用合成数据验证。
 
-**结论：本机没有 20bit 真盘样本，也没有 >2ch 的真盘 LPCM 样本**（MPLS 属性里没有一条“多声道 LPCM”，
-逐帧头抽查也没有 bits_code=2 的帧）。20bit/多声道路径用合成数据 + ffmpeg 解码验证。
+**结论：>2ch 的真盘样本找到了（6ch 16bit / 24bit，4 个盘），20bit 真盘样本仍然没有。**
+6ch 的“解码 → 再注入 → 与零售逐字节比对”结果见 §3.3（另发现并修复了 LPCM PES flags1 与零售多数的 1 bit 差异）。
 
 ### 3.2 代码审查（`Engine/LpcmFile.cs`）
 
@@ -199,26 +208,32 @@ PID 0x0000=2253, 0x001F=201, 0x0100=9002, 0x1001=2002, 0x1011=2,206,277,
 | 8ch 重排 | FL FR FC **SL BL BR SR LFE**（源下标 {0,1,2,6,4,5,7,3}） | tsMuxeR 8ch 搬运；FFmpeg 7POINT1 分支 `L R C LSide LBack RBack RSide LF` | **一致** |
 | 奇数声道补零 | 1→2、3→4、5→6、7→8 个声道，最后补全零 | tsMuxeR 同 | 一致 |
 | PMT ES_info | `05 08 'HDMV' FF 80 (pres<<4|sr) ((bits−12)<<4|0x3F)` | tsMuxeR `getTSDescriptor` 完全同式；24bit→`0x C0|3F=FF`、16bit→`0x40|3F=7F` | 一致 |
-| PES | 0xBD、flags 0x80/0x80、header 5、仅 PTS、5 ms 一帧 | 零售盘实测（K: 00007 全 36,036 个 PES 都是 `84 80 05`+PTS，PTS 步进 450） | 一致（§3.3 逐字节证明） |
+| PES | 0xBD、**flags1 0x84**（data_alignment_indicator=1）、flags2 0x80、header 5、仅 PTS、5 ms 一帧 | 零售盘实测 11 个 LPCM 流：**9 个 flags1=0x84**（L:/I:/J: 共 9 张盘）、2 个 0x80（K: 00007、UHD 魔女宅急便 00005）；payload 全部 `84 80 05`+PTS、PTS 步进 450 | 已修正为 0x84（原 0x80 只匹配 2 个离群样本，见 §3.3） |
 
 发现的一个**语义差异（非错误，未改）**：普通 PCM WAV（formatTag=1、无 channelMask）的 3ch 输入，我们的
 `LfeExists=false` → 3.0（L R C），tsMuxeR 的默认假设是 L R **LFE**（2.1）。两种都合理（WAV 无声道掩码时
 本来就不确定），且要求用户用 WAVE_FORMAT_EXTENSIBLE 才能明确；因此保持现状，在文档记录。
 
-### 3.3 真实样本验证：零售 LPCM 24bit/2ch 的“解码 → 再注入 → 与零售逐字节比对”
+### 3.3 真实样本验证：“零售 LPCM 解码 → WAV → 再注入 → 与零售逐字节比对”
 
-1. `ffmpeg -i K:\BDMV\STREAM\00007.m2ts -map 0:a:0 -c:a pcm_s24le` 把零售 PID 0x1100（36,036 帧，
-   24bit/48k/2ch）解成 WAV；
-2. 用 `--apply2` 把该 WAV 当新轨注入同一 clip（PID 0x1103）；
-3. 从产物反抽 0x1103 的 PES，与零售 0x1100 的 PES 比对：
+做法（`lpcm_mc_check.py`，只读零售盘）：用 ffmpeg 的 `pcm_bluray` 把零售 LPCM 轨解成 WAV（按帧头位深选
+`pcm_s16le`/`pcm_s24le`）→ 用 `--apply2` 把该 WAV 作为新轨注入同一 clip → 从产物反抽新 PID 的 PES，
+与零售原 PID 的 PES 逐个比“头部字段形状 + 负载字节”，并要求 PES 数相同：
 
-```
-retail PES: 36036  new PES: 36036
-first PES: len=1458, flags2=0x80, header_len=5, PTS=180000（两者相同）
-same payload 36036/36036    same header 36036/36036
-```
+| 样本 | 配置 | PES 数 | 负载逐字节相同 | PES 头形状相同 | 首 PTS |
+|---|---|---|---|---|---|
+| J: 空之境界 extra chorus clip 00001（PID 0x1100→新 0x1105） | 6ch **24bit**/48k | 1,276 | **1,276/1,276** | **1,276/1,276** | 856,046,250（两者相同） |
+| J: 生化危机 clip 00098（0x1100→0x1105） | 6ch **16bit**/48k | 8,225 | **8,225/8,225** | **8,225/8,225** | 1,048,560（相同） |
+| L: 00026.m2ts（0x1100→0x1101） | 2ch 16bit/48k | 8,492 | **8,492/8,492** | **8,492/8,492** | 1,048,560（相同） |
+| K: 00007.m2ts（0x1100→0x1103） | 2ch 24bit/48k | 36,036 | **36,036/36,036** | 头部仅 flags1 1 bit 不同¹ | 180,000（相同） |
 
-即**逐 PES 头（含 PTS 起点）+ 逐字节负载与零售完全相同**——24bit/2ch 的 LPCM 封装/帧边界/字节序已实测对齐零售。
+¹ K: 00007 的零售 PES flags1 是 0x80（11 个零售 LPCM 流里的 2 个离群样本之一），我们的 LPCM 现在写
+0x84（对齐 9 个多数样本）。除此之外头字段/长度/PTS/payload 全部相同。修正前我们写 0x80，在 J:/L:/I:
+的 9 个多数样本上会差这 1 bit —— 本轮按“与零售多数一致 + data_alignment_indicator 语义”改成 0x84。
+
+多声道 6ch 的字节级结论：**逐字节相同** —— 帧头（payload_size/ch/sr/bits）、5 ms 帧边界、
+小端→大端转换、6ch 重排（FL FR FC BL BR LFE）、PES 分片与 PTS 起点全部与零售一致；这是“>2ch 实测注入”
+的直接证据。
 
 ### 3.4 20bit / 6ch 合成数据 + ffmpeg 解码验证
 
@@ -237,15 +252,16 @@ same payload 36036/36036    same header 36036/36036
 
 ### 3.5 J: 云盘扫描结果
 
-`J:\115open\盘`、`电影`、`动画`、`剧`、`音乐`、`综艺` 等目录递归枚举到 **43 个 BDMV**（115 云盘，
-`CloudDrive2` 挂载），逐个跑 `BDTool --dump`：
+`J:\115open` 下 9 个根目录（盘 / 电影 / 动画 / 剧 / 音乐 / 综艺 / 最后可以 / 炎之刻印 / 星河战队动画电影）
+递归枚举到 **117 个 BDMV**，逐个跑 `BDTool --dump`（116 个成功；1 个 UHD 盘 115 云盘读取过慢，102.9 s 后
+被外部超时终止）：
 
-- 含 LPCM 的 playlists：天官赐福 S1/S2（6 张盘，与 I: 同源）、魔道祖师系列等；
-- 所有 LPCM 条目的 MPLS 属性统计：**立体声 / 48 kHz**（无“多声道”），与 I:/K:/L: 一致；
-- 单盘平均 `--dump` 3–9 s（云盘随机读慢），未做逐帧头全量扫描；按 MPLS 属性 + I:/K:/L: 帧头抽查的结论：
-  **无 20bit、无 >2ch 真盘样本**。
+- 93 / 116 个盘含 LPCM，LPCM 条目共 **5,748 条**；
+- 声道/采样率属性：立体声 / 48 kHz 为主；**173 条“多声道 / 48 kHz”**，全部落在 4 个盘上
+  （中二病、空之境界 未来福音 ×2、生化危机），帧头实测为 6ch 16bit / 24bit（见 §3.1）；
+- 单盘 `--dump` 3–9 s（UHD/大 playlist 更慢），全部为只读操作。
 
-（逐盘结果日志：`--dump` 报告在收尾验证时位于 `I:\BDTest\_tail_tmp\jdumps\`，验证完已按约束删除。）
+（逐盘 `--dump` 报告在验证期间位于 `I:\BDTest\_tail_tmp\jdumps\`，按约束已删除。）
 
 ---
 
@@ -280,9 +296,11 @@ Z 组清单：
 | 文件 | 改动 |
 |---|---|
 | `src/App.xaml.cs` | `--epscan` 视频 PID 自动识别 / 第 5 参数覆盖 / 明确报错 / 报告三行 / 退出码 2 |
-| `src/Engine/M2tsSplicer.cs` | `BuildPgsPes` 的 DTS/PES 头规则（`PgsDecodeLead=5832`、`ResolvePgsDts`） |
+| `src/Engine/M2tsSplicer.cs` | `BuildPgsPes` 的 DTS/PES 头规则（`PgsDecodeLead=5832`、`ResolvePgsDts`）；LPCM 的 PES `flags1` 由 0x80 改为零售多数 0x84 |
 | `src/Engine/PgsReader.cs` | `ReadSegments` 读取 SUP 记录头的 DTS（注入时保留零售解码时间） |
+| `src/Engine/LpcmFile.cs` | 只改注释里的 PES flags1 说明（0x84）；20bit/多声道代码经审查未发现错误，未改逻辑 |
 | `src/Engine/SelfTest.Compat3.cs` | 新增 Z 组 11 项 |
+| `src/Engine/SelfTest.Compat2.cs` | U9 的 LPCM `flags1` 断言 0x80→0x84（与零售多数一致） |
 | `src/Engine/SelfTest.cs` | 注册 `RunCompat3`、补文件头说明 |
 | `src/Localization/Strings.cs` | `--help` 的 `--epscan` 用法（中英） |
 | `README.md` / `README.en.md` | `--epscan` 行说明 |
