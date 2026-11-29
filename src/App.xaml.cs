@@ -16,6 +16,7 @@ public partial class App : Application
         "--dump", "--diag", "--verify", "--ssifcheck", "--ssifrebuild", "--clpi3d", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--thdverify", "--mkac3", "--mkac3silent", "--sup", "--sup-shift", "--sup-hdr", "--pidscan", "--refs", "--mplsx",
         "--apply2", "--iso", "--guibuild", "--plan", "--split", "--injectclips", "--finish", "--mplsall",
         "--inject3d", "--selftest", "--marks", "--marks-set",
+        "--trim",
         "--check-update", "--update", "--apply-update",
     };
 
@@ -148,6 +149,9 @@ public partial class App : Application
             L.T("help.groupMarks"),
             L.T("help.cmdMarks"),
             L.T("help.cmdMarksSet"),
+            "",
+            L.T("help.groupTrim"),
+            L.T("help.cmdTrim"),
             "",
             L.T("help.groupBranching"),
             L.T("help.cmdPlan"),
@@ -804,7 +808,7 @@ public partial class App : Application
                 sb.AppendLine("== EP_map 扫描对拍 ==");
                 sb.AppendLine($"m2ts : {e.Args[1]}");
                 sb.AppendLine($"clpi : {e.Args[2]}");
-                sb.AppendLine($"扫描 : 入口点 {idrs.Count:N0} 条（H.264：IDR + 非 IDR I 帧；HEVC：IRAP），耗时 {scanSec:F1}s");
+                sb.AppendLine($"扫描 : 入口点 {idrs.Count:N0} 条（H.264：IDR + 非 IDR I 帧；HEVC：IRAP；MPEG-2：I 帧；VC-1：I 帧），耗时 {scanSec:F1}s");
                 if (idrs.Count > 0)
                 {
                     sb.AppendLine($"首条 : PTS={idrs[0].Pts}（{idrs[0].Pts / 90000.0:F3}s）SPN={idrs[0].Spn}");
@@ -934,6 +938,26 @@ public partial class App : Application
                 void Abort(string s) { Say("✗ " + s); throw new InjectGuard.GuardAbortException(s); }
                 string Signed(long v) => v >= 0 ? "+" + v.ToString("N0") : v.ToString("N0");
 
+                // TrueHD 的 PMT ES_info 形态：THD_ATMOS=1 强制 12 字节（Atmos 盘实测形态）、=auto 按 major sync
+                // 的 substream 数自动判定（tsMuxer：substreams==4 → Atmos）、缺省/0 保持 11 字节（既有行为）。
+                // 只对 TrueHD / TrueHD+AC-3 轨生效。
+                int thdAtmosMode = 0;
+                if (kv.TryGetValue("THD_ATMOS", out var thdAtmosVal))
+                {
+                    var tv = thdAtmosVal.Trim();
+                    if (tv == "1" || tv.Equals("true", StringComparison.OrdinalIgnoreCase)
+                        || tv.Equals("atmos", StringComparison.OrdinalIgnoreCase))
+                        thdAtmosMode = 1;
+                    else if (tv.Equals("auto", StringComparison.OrdinalIgnoreCase))
+                        thdAtmosMode = 2;
+                    else if (tv == "0" || tv.Equals("false", StringComparison.OrdinalIgnoreCase))
+                        thdAtmosMode = 0;
+                    else
+                        Abort($"[预检] THD_ATMOS 的值 \"{thdAtmosVal}\" 非法（只能是 1 / 0 / auto）");
+                }
+                if (thdAtmosMode != 0)
+                    Say($"[预检] TrueHD PMT ES_info：{(thdAtmosMode == 1 ? "强制 12 字节（Atmos）" : "按 substream 数自动判定（auto）")}");
+
                 // 必需字段 + OVERWRITE（缺字段不再落到 KeyNotFoundException，直接给明确中止原因）
                 foreach (var key in new[] { "SRC_M2TS", "DST_M2TS", "SRC_MPLS", "DST_MPLS", "SRC_CLPI", "DST_CLPI" })
                     if (!kv.TryGetValue(key, out var kvv) || string.IsNullOrWhiteSpace(kvv))
@@ -979,6 +1003,7 @@ public partial class App : Application
                         Language = f.Length > 1 ? f[1] : "zho",
                         DelayMs = f.Length > 2 && int.TryParse(f[2], out var d) ? d : 0,
                         Path = f.Length > 3 ? f[3] : "",
+                        ThdAtmosMode = thdAtmosMode,
                     });
                 }
                 foreach (var s in audPairs)
@@ -1157,6 +1182,15 @@ public partial class App : Application
                             // DTS-HD MA / HRA 在 STN、ProgramInfo 里都用独立 coding type（0x86 / 0x85）
                             coding = d.IsDtsHd ? (d.HasXll ? (byte)0x86 : (byte)0x85) : (byte)0x82;
                         }
+                        else if (LpcmFile.LooksLikeLpcm(t.Path))
+                        {
+                            // LPCM（stream_type 0x80）：WAV → 5ms 帧 + 4 字节帧头，PES 0xBD
+                            var lp = LpcmFile.Load(t.Path);
+                            ch = lp.Channels;
+                            sr = lp.SampleRate;
+                            coding = 0x80;
+                            sb.AppendLine($"  LPCM: {lp.FrameCount:N0} 个 5ms 帧（{lp.FormatText}，{lp.DurationText}）");
+                        }
                         else if (Eac3File.LooksLikeEac3(t.Path)) { var ea = Eac3File.Load(t.Path); ch = ea.Channels; sr = ea.SampleRate; coding = 0x84; }
                         else { var a = Ac3File.Load(t.Path); ch = a.Channels; sr = a.SampleRate; coding = 0x81; }
 
@@ -1294,6 +1328,23 @@ public partial class App : Application
                     if (!kv.TryGetValue(key, out var v) || string.IsNullOrWhiteSpace(v))
                         throw new InvalidDataException($"作业文件缺少 {key}");
 
+                // TrueHD PMT ES_info 形态（与 --apply2 的 THD_ATMOS 同义）：1 = 12 字节（Atmos），auto = 按
+                // major sync 的 substream 数判定，缺省 / 0 = 11 字节（既有行为）。
+                int thdAtmosMode = 0;
+                if (kv.TryGetValue("THD_ATMOS", out var thdAtmosVal))
+                {
+                    var tv = thdAtmosVal.Trim();
+                    if (tv == "1" || tv.Equals("true", StringComparison.OrdinalIgnoreCase)
+                        || tv.Equals("atmos", StringComparison.OrdinalIgnoreCase))
+                        thdAtmosMode = 1;
+                    else if (tv.Equals("auto", StringComparison.OrdinalIgnoreCase))
+                        thdAtmosMode = 2;
+                    else if (tv == "0" || tv.Equals("false", StringComparison.OrdinalIgnoreCase))
+                        thdAtmosMode = 0;
+                    else
+                        throw new InvalidDataException($"THD_ATMOS 的值 \"{thdAtmosVal}\" 非法（只能是 1 / 0 / auto）");
+                }
+
                 ushort defaultPid = 0;
                 if (kv.TryGetValue("PID", out var pidText) && !string.IsNullOrWhiteSpace(pidText))
                     defaultPid = Convert.ToUInt16(pidText.Trim(), 16);
@@ -1320,6 +1371,7 @@ public partial class App : Application
                             Language = f.Length > 1 && f[1].Trim().Length > 0 ? f[1].Trim() : "zho",
                             DelayMs = f.Length > 2 && int.TryParse(f[2].Trim(), out var d) ? d : 0,
                             Path = f.Length > 3 ? f[3].Trim() : "",
+                            ThdAtmosMode = thdAtmosMode,
                         });
                     }
                 }
@@ -1344,6 +1396,7 @@ public partial class App : Application
                         DelayMs = int.TryParse(f[2].Trim(), out var pd) ? pd : 0,
                         Path = f[3].Trim(),
                         Path2 = f[4].Trim(),
+                        ThdAtmosMode = thdAtmosMode,
                     });
                 }
 
@@ -1469,6 +1522,15 @@ public partial class App : Application
         if (e.Args.Length >= 5 && e.Args[0] == "--marks-set")
         {
             RunMarksSet(e.Args[1], e.Args[2], e.Args[3], e.Args[4]);
+            return;
+        }
+
+        // MPLS 级无损裁切： BDTool.exe --trim <mpls> <clpi目录> <输出mpls> <片头毫秒> <片尾毫秒> <报告>
+        // 只改 PlayItem 的 in_time/out_time 与 PlayListMark（不重编码、不动 CLPI/M2TS）；
+        // 入点吸附到 CLPI EP_map 的 IRAP，多角度盘拒绝，写完回读自检，自检不过不落成品。
+        if (e.Args.Length >= 7 && e.Args[0] == "--trim")
+        {
+            RunTrim(e.Args[1], e.Args[2], e.Args[3], e.Args[4], e.Args[5], e.Args[6]);
             return;
         }
 
@@ -2260,6 +2322,119 @@ public partial class App : Application
         }
         catch (Exception ex)
         {
+            sb.AppendLine("ERROR: " + ex.Message);
+            exit = 2;
+        }
+
+        var text = sb.ToString();
+        try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+        Console.Write(text);
+        WriteReport(reportPath, text);
+        Shutdown(exit);
+    }
+
+    /// <summary>
+    /// `--trim &lt;mpls&gt; &lt;clpi目录&gt; &lt;输出mpls&gt; &lt;片头毫秒&gt; &lt;片尾毫秒&gt; &lt;报告&gt;`：
+    /// MPLS 级无损裁切（去片头 / 片尾）。只改 PlayItem 的 in_time / out_time 与 PlayListMark，
+    /// 入点吸附到 CLPI EP_map 的 IRAP；多角度盘拒绝；写完回读自检，自检不过不落成品。
+    /// 退出码：0 = 成功；2 = 参数 / 结构错误（不产出输出文件）。
+    /// </summary>
+    private void RunTrim(string mplsPath, string clpiDir, string outPath,
+                         string startText, string endText, string reportPath)
+    {
+        var sb = new StringBuilder();
+        int exit = 0;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            if (!long.TryParse(startText.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var startMs))
+                throw new InvalidDataException($"片头毫秒参数不是整数：{startText}");
+            if (!long.TryParse(endText.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var endMs))
+                throw new InvalidDataException($"片尾毫秒参数不是整数：{endText}");
+
+            sb.AppendLine("== MPLS 级无损裁切（只改播放列表 in/out 与 mark；不重编码、不动 CLPI / M2TS）==");
+            sb.AppendLine($"源 MPLS  : {mplsPath}");
+            sb.AppendLine($"CLPI 目录: {clpiDir}");
+            sb.AppendLine($"输出 MPLS: {outPath}");
+            sb.AppendLine($"裁切     : 片头 {startMs} ms / 片尾 {endMs} ms（0 = 不裁）");
+            sb.AppendLine();
+            var r = MplsTrim.Trim(mplsPath, outPath, clpiDir, startMs, endMs,
+                                  s => { sb.AppendLine(s); RunLog.Append(s); });
+            sw.Stop();
+
+            // ---- 裁切前后对照（关键验收数据） ----
+            sb.AppendLine();
+            sb.AppendLine("== 对照：PlayItem 裁切前后（45kHz；括号内为播放列表时间轴） ==");
+            foreach (var pi in r.PlayItems)
+            {
+                bool dropped = pi.NewIndex < 0;
+                sb.AppendLine($"  PI#{pi.OldIndex + 1} → {(dropped ? "（裁掉）" : "PI#" + (pi.NewIndex + 1))}"
+                              + $"  clip {pi.Clip}  conn={pi.ConnectionCondition}"
+                              + (pi.Snapped ? $"  吸附损失 {pi.SnapLoss45k / 45.0:F1} ms" : "")
+                              + (pi.ConnectionNormalized ? "  connection→1" : ""));
+                sb.AppendLine($"      in : {pi.OldInTime,12} → {(dropped ? "—" : pi.NewInTime.ToString()),12}"
+                              + $"  （{MplsTrim.FormatTime(pi.OldInTime)} → {(dropped ? "—" : MplsTrim.FormatTime(pi.NewInTime))}）");
+                sb.AppendLine($"      out: {pi.OldOutTime,12} → {(dropped ? "—" : pi.NewOutTime.ToString()),12}"
+                              + $"  （{MplsTrim.FormatTime(pi.OldOutTime)} → {(dropped ? "—" : MplsTrim.FormatTime(pi.NewOutTime))}）");
+            }
+            sb.AppendLine();
+            sb.AppendLine("  口径：MPLS 的 in_time / out_time 是 45kHz；EP_map / PTS 是 90kHz（×2 对应）。"
+                          + "裁掉片头后新 in_time*2 必定落在 EP_map 的入口点上。");
+            if (r.HeadSnapped)
+                sb.AppendLine($"  入点吸附：新首 PI in_time = {r.NewFirstInTime90k / 2}（45kHz），in_time*2 = {r.NewFirstInTime90k}（90kHz，EP_map 入口点）");
+            if (r.EpMapNote.Length > 0) sb.AppendLine("  " + r.EpMapNote);
+
+            // ---- marks ----
+            sb.AppendLine();
+            sb.AppendLine($"== PlayListMark（mark 时间戳是 clip 内 PTS，不随裁切改写；播放列表时间整体前移 InShift） ==");
+            sb.AppendLine($"  保留 {r.MarksKept} / 删除 {r.MarksDropped} / 位置前移 {r.MarksShifted}（InShift={r.InShift45k} ticks@45kHz）");
+            foreach (var m in r.Marks)
+            {
+                string oldT = m.OldPlaylistTicks is long o ? PlaylistMarks.FormatTime(o) : "—";
+                if (m.Dropped)
+                {
+                    sb.AppendLine($"  - PI#{m.OldPiIndex + 1} {oldT}  type={m.Type} 删除：{m.Reason}");
+                }
+                else
+                {
+                    string newT = m.NewPlaylistTicks is long n ? PlaylistMarks.FormatTime(n) : "—";
+                    sb.AppendLine($"  ✓ PI#{m.OldPiIndex + 1}→#{m.NewPiIndex + 1}  {oldT} → {newT}  type={m.Type}"
+                                  + (m.Duration90k != 0 ? $"  dur={m.Duration90k}@90kHz" : ""));
+                }
+            }
+
+            // ---- 结构保护信息 ----
+            sb.AppendLine();
+            sb.AppendLine("== 结构保护 ==");
+            sb.AppendLine($"  PlayItem: {r.OldPlayItemCount} → {r.NewPlayItemCount}"
+                          + $"（片头裁掉 {r.DroppedHeadPlayItems} / 片尾裁掉 {r.DroppedTailPlayItems}）");
+            sb.AppendLine($"  SubPath : {r.SubPathCount} 个（"
+                          + (r.DroppedHeadPlayItems + r.DroppedTailPlayItems > 0
+                                ? "sync_PlayItem_id 已随 PI 序号重编号"
+                                : "未改，字节原样保留")
+                          + "）");
+            if (r.ExtensionBlocks.Count > 0)
+                sb.AppendLine("  扩展块  : " + string.Join("；", r.ExtensionBlocks) + "（原样保留）");
+
+            // ---- 结论 ----
+            sb.AppendLine();
+            sb.AppendLine("== 结论 ==");
+            sb.AppendLine($"  旧总长 {MplsTrim.FormatTime(r.OldDuration45k)} → 新总长 {MplsTrim.FormatTime(r.NewDuration45k)}"
+                          + $"（{r.OldDuration45k} → {r.NewDuration45k} ticks@45kHz）");
+            sb.AppendLine($"  片头实际裁掉 {r.InShift45k / 45.0:F1} ms（请求 {startMs} ms）"
+                          + $" / 片尾裁掉 {r.OutShift45k / 45.0:F1} ms（请求 {endMs} ms）");
+            sb.AppendLine($"  文件 {r.SourceFileBytes:N0} → {r.OutputFileBytes:N0} 字节");
+            sb.AppendLine($"  耗时 {sw.Elapsed.TotalSeconds:F2}s");
+            if (r.Warnings.Count > 0)
+            {
+                sb.AppendLine("  警告：");
+                foreach (var w in r.Warnings) sb.AppendLine("    ⚠ " + w);
+            }
+            sb.AppendLine("  自检：重读 PlayItem in/out、mark 字段、时间轴总长、扩展段/SubPath 字节一致（任一项不过不会落成品）");
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine();
             sb.AppendLine("ERROR: " + ex.Message);
             exit = 2;
         }

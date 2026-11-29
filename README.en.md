@@ -33,7 +33,7 @@ discs (SSIF/MVC), plus version checks and online self-update.
 |---|---|
 | `--help` | Categorized command reference; exit code 0 |
 | `--version` | Program version, build time, runtime |
-| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / **post-injection TrueHD verification loop (major sync CRC / parameter consistency / per-AU bytes / ffprobe)** / SUP timeline shift / PGS boundary rules / PGS HDR palette / online-update pure logic / silent AC-3 synthesis / SSIF re-interleave / structural fixes (MPLS 2.1 STN_table_SS sync & refusal, secondary-reference renumbering, index·MovieObject·BDJO) (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
+| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / **post-injection TrueHD verification loop (major sync CRC / parameter consistency / per-AU bytes / ffprobe)** / SUP timeline shift / PGS boundary rules / PGS HDR palette / online-update pure logic / silent AC-3 synthesis / SSIF re-interleave / structural fixes (MPLS 2.1 STN_table_SS sync & refusal, secondary-reference renumbering, index·MovieObject·BDJO) / **lossless MPLS trim (group V: in/out & duration, IRAP snapping, mark drop/shift, branching across PlayItems, out-of-range, multi-angle, SubPath/extension guards)** (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
 | `--dump <job file>` | Scan the disc structure and list every playlist with its streams (job file: two lines — BDMV path, report path) |
 | `--diag <BDMV> <report>` | Disc-type diagnosis: single-segment / seamless-branching / 3D, with playlist details and clip-reuse statistics |
 | `--verify <BDMV> <report>` | Integrity check: actual packet count per clip vs. the count declared in CLPI; detects truncation or replacement |
@@ -81,6 +81,12 @@ Playlist marks (PlayListMark):
 |---|---|
 | `--marks <mpls> <report>` | List the playlist's chapter / link marks (type, PlayItem, playlist-timeline time, duration; the report ends with a ready-to-reuse job-file block) |
 | `--marks-set <mpls> <job file> <output mpls> <report>` | Rewrite the PlayListMark section from a job file: playlist time is mapped to `(PlayItem, in-PI time)`, only that section and the header addresses change, then the result is self-checked |
+
+MPLS-level lossless trimming (head / tail):
+
+| Command | Purpose |
+|---|---|
+| `--trim <mpls> <clpi dir> <output mpls> <head ms> <tail ms> <report>` | Change only PlayItem `in_time`/`out_time` and PlayListMark — **no re-encode, CLPI/M2TS untouched** (video/audio/subtitles/3D are trimmed together; menus and multi-track are preserved); the in-point snaps to an EP_map IRAP, seamless-branching discs are mapped on the playlist timeline, multi-angle discs are refused, and the result is re-read and verified (0 = no trim) |
 
 ---
 
@@ -271,7 +277,42 @@ BDTool.exe --marks "Y:\build\BDMV\PLAYLIST\00001.mpls" check.txt
 - Entries are forced into ascending `(PlayItem, time)` order (unsorted input is sorted with a
   note); an empty pid or 0 is written as `0xFFFF` ("no specific elementary stream").
 
-### 2.6 Whole-timeline subtitle shift (SUP / PGS)
+### 2.6 MPLS-level lossless trim (head / tail, `--trim`)
+
+When you only want to drop an opening logo / distributor card / end credits, there is no need to re-encode:
+th Blu-ray players start and stop by each PlayItem's `in_time` / `out_time`, so changing **only the playlist**
+trims video, audio and subtitles (including the two SSIF views of a 3D disc) together while menus, multi-track
+and multi-subtitle structure stay untouched:
+
+```
+# cut 5 minutes from the head and 2 minutes from the tail; write to another folder (source is read-only)
+BDTool.exe --trim "X:\disc\BDMV\PLAYLIST\00001.mpls" "X:\disc\BDMV\CLIPINF" ^
+           "Y:\build\BDMV\PLAYLIST\00001.mpls" 300000 120000 trim.txt
+
+# re-read to confirm the new duration / chapter times
+BDTool.exe --marks "Y:\build\BDMV\PLAYLIST\00001.mpls" check.txt
+```
+
+- **In-point snapping**: `in_time` must be an EP_map entry point (IRAP), otherwise playback may show
+  artifacts or stutter. The target in-point is snapped to the closest EP_map entry that is not later than
+  the requested time; the report shows both times and the snap loss. If no entry exists, the tool stops with
+  an error and lists the candidates instead of guessing. EP_map PTS is quantised to 512 ticks, so the in-point
+  is exact to 5.69 ms and may be up to one keyframe interval earlier than requested.
+- **Seamless branching**: head/tail cuts are mapped on the playlist timeline and may fall into any PlayItem;
+  fully trimmed PlayItems are removed from the PlayList section, boundary PlayItems get their in/out adjusted,
+  and a new first PlayItem that had `connection_condition=5/6` (seamless with the removed predecessor) is
+  normalised to 1.
+- **Chapter marks**: marks outside the kept range are dropped, kept ones move earlier (`mark_time_stamp` is a
+  clip-internal PTS and is not rewritten) and PlayItem references are renumbered; the report lists every mark.
+- **Guards**: multi-angle discs are refused. When the playlist carries SubPath or PlayItem-indexed extension
+  blocks (2.1/2.2 of 3D, 1.1/3.1 of PiP, ...), trimming is only allowed inside the boundary PlayItems (no PI is
+  removed), where SubPath/extension bytes stay byte-identical; only 3.5 (HDR static metadata, index-independent)
+  may be kept while PlayItems are removed.
+- **Self-check**: the result is written to a temporary file first and re-read (PlayItem count/in/out, timeline
+  duration, mark fields, SubPath/extension bytes, header addresses); on any mismatch the temporary file is
+  deleted and nothing is produced (exit code 2).
+
+### 2.7 Whole-timeline subtitle shift (SUP / PGS)
 
 When subtitles are half a second to a few seconds off, `--sup-shift` moves every
 timestamp of an existing SUP forward or backward — no subtitle rebuild needed:
@@ -306,7 +347,7 @@ BDTool.exe --sup sup_job.txt
   self-check passes).
 - Synthetic-data self-test coverage: `--selftest` group I.
 
-### 2.7 UHD subtitle HDR palette conversion (`--sup-hdr`)
+### 2.8 UHD subtitle HDR palette conversion (`--sup-hdr`)
 
 HDR10 UHD discs expect subtitle palettes encoded in **BT.2020 + PQ (SMPTE ST 2084)** with a reference white
 around 203 nits. Putting an SDR (BT.709/601) palette into a UHD disc makes players interpret it as PQ, so
@@ -343,7 +384,7 @@ Conversion math (same as SubtitleEdit's `BluRaySupPalette.Rgb2YCbCrHdr / PqEncod
 - Self-test coverage: `--selftest` group Q (Q1 PQ white point / Q2 round-trip ΔE / Q3 transparent entries /
   Q4 grayscale monotonicity / Q5 peak clamping).
 
-### 2.8 Version check / online self-update
+### 2.9 Version check / online self-update
 
 ```
 # Check only (no download, does not touch the installation): exit 0 = up to date,
@@ -455,7 +496,7 @@ left alone), but unrelated top-level files are replaced as old version files, so
 BDTool in a dedicated directory (the default `C:\BDTool`) and do not pile other programs or
 assets directly into its top level.
 
-### 2.9 Disc-structure check (`--refs`) and 3D extension diagnosis (`--mplsx`)
+### 2.10 Disc-structure check (`--refs`) and 3D extension diagnosis (`--mplsx`)
 
 ```
 BDTool.exe --refs "X:\disc\BDMV" refs.txt     # index titles → movie objects/BDJO → playlists
@@ -585,6 +626,17 @@ falls back to `und` when written.
   STN append/remove is always refused when PiP subtitles are present
   (number_of_PiP_PG_textST_stream_entries_plus > 0)
 · Playlist marks (--marks-set) only rewrite the PlayListMark section; references to
+· Lossless trimming (--trim) changes only the playlist: CLPI / EP_map / M2TS are never rebuilt. The in-point is
+  snapped to the CLPI EP_map entry quantised to 512 ticks (5.69 ms), so the actual in-point may be up to one keyframe
+  interval earlier than requested (the report shows the snap loss); when there is no EP_map entry before the requested
+  time, the tool stops with an error instead of guessing
+· --trim refuses multi-angle discs. Playlists carrying SubPath or PlayItem-indexed extension blocks (3D 2.1/2.2, PiP
+  1.1/3.1, ...) may only be trimmed inside the boundary PlayItems (no PI removal; SubPath/extension bytes unchanged);
+  only 3.5 (PlayItem-index independent) is kept while PlayItems are removed. If a SubPlayItem syncs to a removed PI the
+  trim is refused (no guessing of SubPath semantics)
+· When --trim removes whole PlayItems it renumbers sync_PlayItem_id in SubPaths and normalises the new first PlayItem
+  connection_condition to 1. Chapter / PlayListMark numbering moves earlier; references in index.bdmv / MovieObject /
+  IG menus are neither checked nor rewritten, so chapter numbers should be reviewed manually
   chapter numbers inside menus (IG) or MovieObject are not checked or rebuilt
 · Multi-entry seamless-branching discs: each entry playlist has to be split
   separately (--mplsall only handles playlists that reference clips which were
@@ -645,6 +697,8 @@ src/Engine/
   ReferenceScan.cs  --refs: title → movie object/BDJO → playlist, clip → playlist references
   BdmvWriter.cs     MPLS/CLPI writing (STN append/remove; 2.1 sync, secondary-reference renumbering,
                     pre/post-write self-checks)
+  MplsTrim.cs       MPLS-level lossless trim (--trim): PlayItem in/out + mark shift/drop; in-point snapping to CLPI EP_map IRAP;
+                    branching across PlayItems with PI removal; SubPath sync id renumbering / extension guards; re-read verification
   PlaylistMarks.cs  PlayListMark (chapters) read/write: 14 bytes per entry, only the mark
                     section + header addresses change, everything outside is byte-verified
   BuildRunner.cs    build flow orchestration

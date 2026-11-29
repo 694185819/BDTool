@@ -41,7 +41,7 @@ public static class EpScan
     private const int MaxAuBytes = 64 * 1024;
 
     /// <summary>视频编码类型，按 NAL/起始码判定一次后固定。</summary>
-    private enum Codec { Unknown, Hevc, Avc, Mpeg2, Mvc }
+    private enum Codec { Unknown, Hevc, Avc, Mpeg2, Mvc, Vc1 }
 
     /// <summary>一个视频 PID 的跨包状态机：从 PES 头开始累积整个 AU 的 ES 负载，边累积边找第一个 VCL NAL。</summary>
     private sealed class AuScanner
@@ -57,6 +57,14 @@ public static class EpScan
         public Codec Codec;
         public long LastPkt = -1; // 本 AU 目前见到的最后一个包序号（用于算 AU 跨度）
         public Entry? Entry;      // 本 AU 若被判为入口点，指向已登记的那条 Entry
+        /// <summary>
+        /// VC-1 序列头状态：-1 = 尚未解析到 SEQHDR（无法判定 interlace，遇到帧头时明确报错）；1 = 已知。
+        /// VC-1 Advanced Profile 的帧头只有 fcm 字段依赖序列头的 interlace 标志（tsMuxer
+        /// vc1Parser.cpp VC1Frame::vc1_parse_frame_header_adv 首行）。
+        /// </summary>
+        public int Vc1SeqState = -1;
+        /// <summary>VC-1 序列头的 interlace（0 = progressive，1 = interlaced）。</summary>
+        public bool Vc1Interlace;
         public long MinPts = long.MaxValue;   // 本 PID 见过的最小 PTS
         public long MaxPts = long.MinValue;   // 本 PID 见过的最大 PTS
         public long SecondMaxPts = long.MinValue; // 本 PID 第二大的 PTS（末帧时长 = MaxPts - SecondMaxPts）
@@ -135,6 +143,18 @@ public static class EpScan
         // 关闭最后一批 AU（AU 跨度用文件末尾补齐）
         for (int i = 0; i < states.Length; i++)
             CloseAu(states[i], totalPackets);
+
+        // VC-1：起始码认出来了、却一个入口点都没解析出来 → 必须明确报错。
+        // 不能返回空列表：ClpiRebuild 只会给出“EP_map 条目在 m2ts 里找不到精确对应的 IRAP（扫描结果为空）”，
+        // 用户看不出根因是“VC-1 入口点扫描未支持”。
+        for (int i = 0; i < states.Length; i++)
+        {
+            if (states[i].Codec == Codec.Vc1 && flat[i]!.Count == 0)
+                throw new InvalidDataException(
+                    $"VC-1 入口点扫描未支持：PID 0x{pids[i]:X4} 已识别为 VC-1（起始码 0x0A..0x0F/0x1B..0x1F），"
+                    + "但没有解析出任何 I 帧入口点，拒绝返回空列表让后续 CLPI 重建报出误导性错误"
+                    + $"（素材：{m2tsPath}）。可能原因：帧头不属于 Advanced Profile / 序列头与帧头不匹配");
+        }
 
         // 汇总 PTS 范围（多 PID 取并集；末帧步长取全局最大 PTS 与全局第二大 PTS 之差）
         long firstPts = long.MaxValue, lastPts = long.MinValue, fallbackStep = long.MaxValue;
@@ -332,6 +352,9 @@ public static class EpScan
             if (st.Codec == Codec.Unknown) return false;
         }
 
+        if (st.Codec == Codec.Vc1)
+            return ClassifyVc1(st, buf, i, out isVcl, out isI, out needMore);
+
         if (st.Codec == Codec.Hevc)
         {
             int type = (b0 >> 1) & 0x3F;    // forbidden(1) + type(6) + layer_id(6) + tid(3)
@@ -445,6 +468,185 @@ public static class EpScan
         return sliceType % 5 == 2;                 // 2 = I, 7 = I（其余 4/9 = SI）
     }
 
+    /// <summary>
+    /// VC-1（stream_coding_type 0xEA）的入口点判定。参考 tsMuxer：
+    ///   · <c>tsMuxer/vc1Parser.h</c> VC1Code：0x0A ENDOFSEQ / 0x0B SLICE / 0x0C FIELD / 0x0D FRAME /
+    ///     0x0E ENTRYPOINT / 0x0F SEQHDR，以及 0x1B..0x1F 的 user-defined 同名起始码；
+    ///   · <c>tsMuxer/vc1Parser.cpp</c> VC1SequenceHeader::decode_sequence_header_adv（profile=3、
+    ///     尺寸之后是 pulldown/interlace/tfcntrflag/finterpflag/psf）；
+    ///     VC1Frame::vc1_parse_frame_header_adv（interlace 时先 decode012 得 fcm，fcm==2 是
+    ///     编码场 → 3 bit 画面类型；否则读一元码：0=P、1=B、2=I、3=BI、4=跳过的 P）。
+    /// VC-1 没有 NAL/AUD：每个 AU 的第一帧就是入口点判定的对象，PES PTS 即该帧 PTS。
+    /// </summary>
+    private static bool ClassifyVc1(AuScanner st, byte[] buf, int i, out bool isVcl, out bool isI, out bool needMore)
+    {
+        isVcl = false;
+        isI = false;
+        needMore = false;
+        int code = buf[i + 3];
+
+        if (code is 0x0F or 0x1F)                    // SEQHDR / USER_SEQHDR：只是元数据，非 VCL
+        {
+            // Advanced Profile 头部到 interlace 为止最多 42 bit（含 profile/level/尺寸）→ 6 字节足够；
+            // 取 32 字节原始数据并去掉 VC-1 的防竞争字节（00 00 03 → 00 00）再按位解析。
+            if (!TryVc1Unescape(buf, i + 4, Math.Min(st.Len, i + 4 + 32), 8, out var tmp, out int tmpLen))
+            {
+                needMore = true;
+                return true;
+            }
+            var br = new Vc1BitReader(tmp, tmpLen);
+            if (!br.TryRead(2, out int profile))
+            {
+                needMore = true;
+                return true;
+            }
+            if (profile != 3)
+                throw new InvalidDataException(
+                    $"VC-1 入口点扫描未支持：序列头 profile={profile}（非 Advanced Profile）。"
+                    + "Blu-ray 的 VC-1 只使用 Advanced Profile，Simple/Main/Complex 需要额外素材才能验证，"
+                    + "这里明确报错而不是返回空入口点列表");
+            // level(3) + chromaformat/quant(11) + coded_width(12) + coded_height(12) + pulldown(1)
+            if (!br.TrySkip(3 + 11 + 12 + 12) || !br.TryRead(1, out _))
+            {
+                needMore = true;
+                return true;
+            }
+            if (!br.TryRead(1, out int interlace))
+            {
+                needMore = true;
+                return true;
+            }
+            st.Vc1SeqState = 1;
+            st.Vc1Interlace = interlace != 0;
+            return true;                              // 序列头不是 VCL
+        }
+
+        if (code is 0x0D or 0x1D)                     // FRAME / USER_FRAME：VC-1 的“访问单元”
+        {
+            if (st.Vc1SeqState < 0)
+                throw new InvalidDataException(
+                    "VC-1 入口点扫描未支持：在序列头（SEQHDR 0x0F）之前遇到帧头（0x0D），"
+                    + "无法判定 interlace / fcm 编码方式，拒绝按猜测定 I 帧");
+            if (!TryVc1Unescape(buf, i + 4, Math.Min(st.Len, i + 4 + 16), 6, out var tmp, out int tmpLen))
+            {
+                needMore = true;
+                return true;
+            }
+            var br = new Vc1BitReader(tmp, tmpLen);
+            int pict;
+            if (st.Vc1Interlace)
+            {
+                // decode012：首 bit=0 → fcm=0；否则再读 1 bit，fcm = bit + 1（1=帧间行，2=编码场）
+                if (!br.TryRead(1, out int b0))
+                {
+                    needMore = true;
+                    return true;
+                }
+                int fcm = 0;
+                if (b0 != 0)
+                {
+                    if (!br.TryRead(1, out int b1)) { needMore = true; return true; }
+                    fcm = b1 + 1;
+                }
+                if (fcm == 2)
+                {
+                    if (!br.TryRead(3, out int v)) { needMore = true; return true; }
+                    pict = v <= 1 ? 0 : v <= 3 ? 1 : v <= 5 ? 2 : 3;
+                }
+                else if (!TryVc1ProgressivePictType(br, out pict))
+                {
+                    needMore = true;
+                    return true;
+                }
+            }
+            else if (!TryVc1ProgressivePictType(br, out pict))
+            {
+                needMore = true;
+                return true;
+            }
+            isVcl = true;
+            isI = pict == 0;                          // 0 = I_TYPE（见 VC1PictType 枚举）
+            return true;
+        }
+
+        return true;                                  // 其余起始码（entry point / slice / end of seq）：非 VCL
+    }
+
+    /// <summary>帧头里 fcm != 2 时的画面类型：一元码 0=P、1=B、2=I、3=BI、4=跳过的 P。</summary>
+    private static bool TryVc1ProgressivePictType(Vc1BitReader br, out int pict)
+    {
+        pict = 1;
+        if (!br.TryUnary(4, out int u)) return false;
+        pict = u switch { 0 => 1, 1 => 2, 2 => 0, 3 => 3, _ => 1 };   // P / B / I / BI / skipped-P
+        return true;
+    }
+
+    /// <summary>VC-1 的防竞争字节：00 00 03 xx（xx &lt; 4）还原为 00 00 xx。解码后的长度不足 <paramref name="need"/> 返回 false。</summary>
+    private static bool TryVc1Unescape(byte[] src, int start, int end, int need, out byte[] dst, out int len)
+    {
+        var tmp = new byte[Math.Max(need, end - start)];
+        len = 0;
+        for (int i = start; i < end; i++)
+        {
+            if (i + 3 < end && src[i] == 0 && src[i + 1] == 0 && src[i + 2] == 3 && src[i + 3] < 4)
+            {
+                tmp[len++] = 0;
+                tmp[len++] = 0;
+                i += 2;                                    // 跳过 03，下一轮再取 xx
+                continue;
+            }
+            tmp[len++] = src[i];
+        }
+        dst = tmp;
+        return len >= need;
+    }
+
+    /// <summary>VC-1 位读取器（带越界检测；数据不够时调用方要保留扫描位置等下一个包）。</summary>
+    private sealed class Vc1BitReader
+    {
+        private readonly byte[] _b;
+        private readonly int _bits;
+        private int _pos;
+
+        public Vc1BitReader(byte[] b, int len)
+        {
+            _b = b;
+            _bits = len * 8;
+        }
+
+        public bool TryRead(int n, out int value)
+        {
+            value = 0;
+            if (_pos + n > _bits) return false;
+            for (int i = 0; i < n; i++)
+            {
+                value = (value << 1) | ((_b[_pos >> 3] >> (7 - (_pos & 7))) & 1);
+                _pos++;
+            }
+            return true;
+        }
+
+        public bool TrySkip(int n)
+        {
+            if (_pos + n > _bits) return false;
+            _pos += n;
+            return true;
+        }
+
+        /// <summary>读一元码（数连续 1 直到遇到 0，最多 <paramref name="max"/> 个；到 max 后不再消费）。</summary>
+        public bool TryUnary(int max, out int count)
+        {
+            count = 0;
+            while (count < max)
+            {
+                if (!TryRead(1, out int bit)) return false;
+                if (bit == 0) return true;
+                count++;
+            }
+            return true;
+        }
+    }
+
     /// <summary>从 AU 开头的 NAL 判定编码类型（BDAV 每个 AU 以 AUD 开头；也兼容 SPS/PPS 打头）。</summary>
     private static Codec DetectCodec(int b0, int b1)
     {
@@ -453,6 +655,11 @@ public static class EpScan
         if (b0 == 0x67 || b0 == 0x68) return Codec.Avc;                  // H.264 SPS / PPS
         if ((b0 == 0x40 || b0 == 0x42 || b0 == 0x44) && (b1 & 0x07) != 0)
             return Codec.Hevc;                                          // HEVC VPS / SPS / PPS
+        // VC-1（stream_coding_type = 0xEA）：起始码后缀 0x0A..0x0F / 0x1B..0x1F（tsMuxer vc1Parser.h VC1Code）。
+        // 零售 VC-1 clip 的首个 AU 以 SEQHDR(0x0F) 打头、后续 AU 直接以 FRAME(0x0D) 打头。
+        // 必须放在 MVC 判定之前：0x0F 也落在 MVC 的 subset SPS 取值上，但 MVC 流的 AU 以 nuDRD(0x18) 打头，
+        // 而 AVC 的 0x0D/0x0E/0x0F（NAL type 13/14/15）不会成为 BDAV 的 AU 首 NAL（AUD 0x09 在前），所以不冲突。
+        if ((b0 >= 0x0A && b0 <= 0x0F) || (b0 >= 0x1B && b0 <= 0x1F)) return Codec.Vc1;
         // MVC dependent view（stream_coding_type = 0x20）：AU 以 nuDRD=24 分隔符打头，或先见 subset SPS(15)/
         // coded slice extension(20/21)。这些都只出现在 MVC 依赖视图流里，不会与 AVC/HEVC/MPEG-2 混淆。
         int mvcType = b0 & 0x1F;

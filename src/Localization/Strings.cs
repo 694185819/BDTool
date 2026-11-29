@@ -861,6 +861,10 @@ public static class Strings
         ["help.cmdMarksSet"] = (
             "  --marks-set <mpls> <作业文件> <输出mpls> <报告>  按作业文件重写 PlayListMark 段（整片时间自动换算到 PlayItem；只改该段与头部地址）",
             "  --marks-set <mpls> <job file> <output mpls> <report>  Rewrite the PlayListMark section from a job file (playlist time is mapped to PlayItem automatically; only that section and header addresses change)"),
+        ["help.groupTrim"] = ("【无损裁切】", "[Lossless trimming]"),
+        ["help.cmdTrim"] = (
+            "  --trim <mpls> <clpi目录> <输出mpls> <片头毫秒> <片尾毫秒> <报告>  MPLS 级无损裁切（去片头/片尾）：只改 PlayItem 的 in/out 与章节标记，不重编码、不动 CLPI/M2TS（视频/音轨/字幕/3D 一起裁，保留菜单与多音轨）；入点自动吸附 EP_map 的 IRAP，肉酱盘按时间轴换算，多角度盘拒绝，写完回读自检",
+            "  --trim <mpls> <clpi dir> <output mpls> <head ms> <tail ms> <report>  Lossless MPLS-level trim (cut head/tail): only PlayItem in/out and playlist marks change; no re-encode, CLPI/M2TS untouched (video/audio/subtitles/3D trimmed together, menus and multi-track preserved); the in-point snaps to an EP_map IRAP, seamless-branching discs are mapped on the playlist timeline, multi-angle discs are refused, and the result is re-read and verified"),
         ["help.groupBranching"] = ("【肉酱盘专用】", "[Seamless-branching discs]"),
         ["help.cmdPlan"] = (
             "  --plan <mpls> <sup> <报告>  分段计划：字幕在播放列表时间轴上的分布，映射到各 clip 的 clip 内时间",

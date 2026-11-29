@@ -42,6 +42,11 @@ namespace BDTool.Engine;
 ///   P. TrueHD 注入后校验闭环 —— major sync 16-bit checksum 算法、每个 major sync 都解析/校验、
 ///      参数不一致（采样率 / AU 时长）警告、注入后 TrueHdVerify（PES 结构 / CRC / 源 AU 逐字节 /
 ///      PTS 步进 / ffprobe JSON 解析），以及“篡改 CRC 字节必报失败”的负向用例
+///   V. MPLS 级无损裁切（MplsTrim）—— 合成 MPLS（PlayItem / PlayListMark / SubPath / 扩展段）+
+///      合成 CLPI（EP_map）：单 PI 裁切与时长、入点吸附到前一个 IRAP（含无入口点报错）、mark 删除
+///      与整体前移、肉酱盘跨 PI 裁切（PI 删除 / connection_condition 归一 / 3.5 扩展块保留）、
+///      越界报错、多角度拒绝、SubPath sync_PlayItem_id 重编号 / 引用已删 PI 时拒绝、
+///      按 PI 编号组织的扩展块（2.1）保护、0/0 裁切逐字节不变
 ///
 /// 输出约定：每项一行 "✓ 名称" 或 "✗ 名称 — 原因"；素材缺失的检查记 "⚠ 跳过 名称 — 原因"；
 /// 末尾汇总 "通过 X / 失败 Y"。临时文件全部放在 %TEMP%\bdtool_selftest\ 下，结束时删除。
@@ -110,6 +115,8 @@ public static partial class SelfTest
             RunStructure(c, tempDir, kiki);
             RunUdf(c, tempDir);
             RunCompat(c, tempDir, kiki);
+            RunCompat2(c, tempDir);
+            RunTrim(c, tempDir);
         }
         catch (Exception ex)
         {

@@ -16,6 +16,12 @@ public sealed class TrackSpec
     public ushort Pid;
     public string Language = "und";
     public int DelayMs;
+    /// <summary>
+    /// TrueHD 轨在 PMT 里的 ES_info 形态（只影响 TrueHD / TrueHD+AC-3 双子流）：
+    /// 0 = 保持 11 字节（默认，与既有行为逐字节一致）；1 = 强制 12 字节（Atmos 盘实测形态）；
+    /// 2 = 按 major sync 的 substream 数自动判定（tsMuxer mlpStreamReader.h: substreams==4 → Atmos）。
+    /// </summary>
+    public int ThdAtmosMode;
 }
 
 /// <summary>
@@ -84,13 +90,19 @@ public sealed class M2tsSplicer
         public long AudioDelayTicks;
         public int SamplesPerPes = 1;
         public byte ExtByte = 0x71;
+        /// <summary>PES 扩展前 3 字节的首字节：AC-3/TrueHD/DTS-HD 用 0x0F，普通 DTS 零售盘实测用 0x01。</summary>
+        public byte ExtPrefix = 0x0F;
         public byte CodingType = 0x81;
         public byte StreamId = 0xFD;
+        /// <summary>PES 头的 flags1（'10' + 加密/优先级/对齐等标志）。AC-3/TrueHD 0x80，普通 DTS 零售盘 0x84。</summary>
+        public byte Flags1 = 0x80;
         public FileStream? Fs;
         /// <summary>DTS-HD 轨：按 AU 封装（核心 0x71 / 扩展 0x72 两个 PES）。</summary>
         public DtsFile? Dts;
         /// <summary>TrueHD/MLP 轨：每帧一个 PES（零售蓝光实测封装）。</summary>
         public TrueHdFile? Thd;
+        /// <summary>LPCM 轨（WAV → 5 ms 帧 + 4 字节帧头，stream_type 0x80 / PES 0xBD）。</summary>
+        public LpcmFile? Lpcm;
         /// <summary>TrueHD + AC-3 伴轨（同一 PID 双子流）：AC-3 那条流的帧表。</summary>
         public Ac3File? PairAc3;
         public int PairFrameIdx;
@@ -117,7 +129,7 @@ public sealed class M2tsSplicer
 
     public static Result Splice(string srcPath, string dstPath, ushort pmtPid,
                                 HashSet<ushort> remove, List<TrackSpec> tracks, long audioBasePts,
-                                long dueShiftPts = 0)
+                                long dueShiftPts = 0, bool? thdAtmos = null)
     {
         remove ??= new HashSet<ushort>();
         var result = new Result();
@@ -172,7 +184,7 @@ public sealed class M2tsSplicer
                     st.PairStep = (long)1536 * 90000 / a.SampleRate;
                     st.StreamId = 0xFD;
                     st.CodingType = 0x83;
-                    st.PmtEsInfo = BuildTrueHdEsInfo(h.Channels);
+                    st.PmtEsInfo = BuildTrueHdEsInfo(h.Channels, ResolveThdAtmos(st.Spec.ThdAtmosMode, h.Substreams));
                     result.Message += $"TrueHD+AC-3 双子流 {t.Pid:X4}: "
                                     + $"TrueHD {h.Frames.Count:N0} 帧（{h.SampleRate}Hz / {h.Channels}ch / {h.BitDepth}bit，"
                                     + $"PTS 步进 {h.Step90k}，{h.DurationText}）"
@@ -200,7 +212,7 @@ public sealed class M2tsSplicer
                     st.StreamId = 0xFD;
                     st.ExtByte = 0x72;
                     st.CodingType = 0x83;
-                    st.PmtEsInfo = BuildTrueHdEsInfo(h.Channels);
+                    st.PmtEsInfo = BuildTrueHdEsInfo(h.Channels, ResolveThdAtmos(st.Spec.ThdAtmosMode, h.Substreams));
                     result.Message += $"{h.FormatText} {t.Pid:X4}: {h.Frames.Count} 帧（major sync {h.MajorSyncFrames}；"
                                     + $"{h.SampleRate}Hz / {h.Channels}ch / {h.BitDepth}bit，"
                                     + $"PTS 步进 {h.Step90k} tick，{h.DurationText}）; ";
@@ -228,11 +240,37 @@ public sealed class M2tsSplicer
                     }
                     else
                     {
-                        // 普通 DTS 核心流：封装方式保持原样（每 PES 2 帧，stream_id 0xBD）
-                        st.SamplesPerPes = 2;
-                        st.StreamId = 0xBD;
-                        result.Message += $"DTS {t.Pid:X4}: {d.Frames.Count} 帧; ";
+                        // 普通 DTS 核心流：按零售盘实测封装（H: 00037.mpls → clip 00024，STN coding 0x82，
+                        // PID 0x1100 全部 1191 个 PES 都是这个形状）：
+                        //   stream_id 0xFD、flags1 0x84、flags2 0x81、PES 头长度 8、扩展 01 81 71、
+                        //   每 PES 恰好一帧（1024 字节）、PTS 按 512 样本（960 tick@48kHz）步进。
+                        // tsMuxer dtsStreamReader.cpp writePESExtension() 同样写 0x01 0x81 0x71
+                        // （注释 "0f 81 71 - from blu ray DTS-HD"，0x0F 与 0x01 只是同一保留字节的两种写法）。
+                        st.SamplesPerPes = 1;
+                        st.StreamId = 0xFD;
+                        st.ExtByte = 0x71;
+                        st.ExtPrefix = 0x01;
+                        st.Flags1 = 0x84;
+                        st.CodingType = 0x82;          // 零售 PMT 的普通 DTS stream_type（旧实现写成 0x81 = AC-3）
+                        result.Message += $"DTS {t.Pid:X4}: {d.Frames.Count} 帧（每 PES 1 帧，0xFD + 01 81 71，"
+                                        + $"{d.SampleRate}Hz / {d.Channels}ch，PTS 步进 {d.Step90k}）; ";
                     }
+                }
+                else if (LpcmFile.LooksLikeLpcm(t.Path))
+                {
+                    // 零售蓝光 LPCM（stream_type 0x80；实测 K: 00007.m2ts PID 0x1100 24bit/48k/2ch）：
+                    //   · 一个 PES 正好一个 5 ms 帧：4 字节 LPCM 帧头 + 音频数据；
+                    //   · PES：stream_id 0xBD、flags 0x80/0x80、header_len 5（仅 PTS）、无 PES 扩展、PTS 步进 450；
+                    //   · PMT：stream_type 0x80 + 10 字节 ES_info（05 08 'HDMV' FF 80 xx yy）。
+                    var lp = LpcmFile.Load(t.Path);
+                    st.Lpcm = lp;
+                    st.SamplesPerPes = 1;
+                    st.Step = LpcmFile.Step90k;
+                    st.StreamId = 0xBD;
+                    st.CodingType = 0x80;
+                    st.PmtEsInfo = LpcmFile.BuildEsInfo(lp.Channels, lp.SampleRate, lp.BitDepth);
+                    result.Message += $"LPCM {t.Pid:X4}: {lp.FrameCount:N0} 个 5ms 帧（{lp.FormatText}，"
+                                    + $"PES 0xBD，PTS 步进 {LpcmFile.Step90k}，{lp.DurationText}）; ";
                 }
                 else if (Eac3File.LooksLikeEac3(t.Path))
                 {
@@ -502,6 +540,23 @@ public sealed class M2tsSplicer
                             result.InsertedAudioFrames++;
                         }
                     }
+                    else if (st.Lpcm != null && st.Fs != null)
+                    {
+                        // LPCM：一个 5 ms 帧一个 PES（PES 0xBD + 4 字节 LPCM 帧头，PTS 步进 450）。
+                        var lp = st.Lpcm;
+                        while (st.FrameIdx < lp.FrameCount)
+                        {
+                            long pts = st.BasePts + st.AudioDelayTicks + st.FrameIdx * LpcmFile.Step90k;
+                            if (pts * PtcToAts + dueShiftAts - LeadTicks > ext) break;
+
+                            var payload = lp.ReadFrame(st.Fs, st.FrameIdx);
+                            var pes = BuildAudioPes(payload, pts, 0x71, st.StreamId, st.Flags1);
+                            EnqueueGroup(pending, pendingGroups, pts,
+                                         Packetize(pes, st.Spec.Pid, ref st.Cc), 1, 0);
+                            st.FrameIdx++;
+                            result.InsertedAudioFrames++;
+                        }
+                    }
                     else if (st.Fs != null)
                     {
                         while (st.FrameIdx < st.Frames.Count)
@@ -527,7 +582,7 @@ public sealed class M2tsSplicer
                             }
                             if (!ok) break;
 
-                            var pes = BuildAudioPes(buf, pts, st.ExtByte, st.StreamId);
+                            var pes = BuildAudioPes(buf, pts, st.ExtByte, st.StreamId, st.Flags1, st.ExtPrefix);
                             EnqueueGroup(pending, pendingGroups, pts,
                                          Packetize(pes, st.Spec.Pid, ref st.Cc), take, 0);
                             st.FrameIdx += take;
@@ -1041,13 +1096,28 @@ public sealed class M2tsSplicer
     }
 
     /// <summary>
-    /// TrueHD 轨在 PMT 里的 ES_info（零售盘实测 11 字节）：
-    ///   05 04 "AC-3"       —— registration_descriptor，Dolby 音频注册标识
-    ///   81 03 06 48 0x0X   —— Dolby 私有描述符，末字节实测两例：立体声 0x1100 = 05，5.0 的 0x1101 = 0F
-    /// 该私有描述符的语义没有公开文档，这里按“声道数 ≤ 2 用 05、否则用 0F”复刻实测样本。
+    /// TrueHD 轨在 PMT 里的 ES_info：
+    ///   · 11 字节（默认，既有行为，逐字节保持）：
+    ///       05 04 "AC-3"       —— registration_descriptor，Dolby 音频注册标识
+    ///       81 03 06 48 0x0X   —— Dolby 私有描述符，末字节按实测：声道数 ≤ 2 用 05、否则用 0F
+    ///   · 12 字节（Atmos；任务书给的另一张 UHD 零售盘实测形态）：
+    ///       05 04 "AC-3" 81 04 08 48 0E 00
+    /// 实测补充（本机素材，docs/compat-survey.md §A5）：
+    ///   · UHD《魔女宅急便》两条 TrueHD（2ch / 5ch，无 Atmos 扩展）都是 11 字节，末字节 05 / 0F → 与我们的默认写法一致；
+    ///   · 2D《名侦探柯南》5.1 TrueHD 是 12 字节 `05 04 "AC-3" 81 04 06 48 0E 00`（第 3 个数据字节 06，
+    ///     不是任务书 Atmos 样本里的 08）——说明 12 字节形态并非 Atmos 独有、且中间字节的语义尚未完全破译，
+    ///     所以默认保持 11 字节，只有显式 THD_ATMOS=1/auto 时才写 12 字节（见 TrackSpec.ThdAtmosMode）。
     /// </summary>
-    private static byte[] BuildTrueHdEsInfo(int channels)
+    private static byte[] BuildTrueHdEsInfo(int channels, bool atmos)
     {
+        if (atmos)
+        {
+            return new byte[]
+            {
+                0x05, 0x04, 0x41, 0x43, 0x2D, 0x33,   // registration_descriptor "AC-3"
+                0x81, 0x04, 0x08, 0x48, 0x0E, 0x00,   // Atmos 盘实测形态
+            };
+        }
         return new byte[]
         {
             0x05, 0x04, 0x41, 0x43, 0x2D, 0x33,   // registration_descriptor "AC-3"
@@ -1056,7 +1126,20 @@ public sealed class M2tsSplicer
         };
     }
 
-    private static byte[] BuildAudioPes(byte[] frame, long pts, byte extByte, byte streamId, byte flags1 = 0x80)
+    /// <summary>
+    /// TrueHD 的 ES_info 形态：0 = 默认 11 字节；1 = 强制 12 字节；2 = 自动（substream 数 4 → Atmos）。
+    /// tsMuxer mlpStreamReader.cpp getStreamInfo(): <c>if (m_substreams == 4) str &lt;&lt; " + ATMOS"</c>，
+    /// m_substreams 就是 TrueHD major sync 里的 4 bit 字段（mlpCodec.cpp decodeFrame）。
+    /// </summary>
+    private static bool ResolveThdAtmos(int mode, int substreams) => mode switch
+    {
+        1 => true,
+        2 => substreams == 4,
+        _ => false,
+    };
+
+    private static byte[] BuildAudioPes(byte[] frame, long pts, byte extByte, byte streamId, byte flags1 = 0x80,
+                                        byte extPrefix = 0x0F)
     {
         bool withExt = streamId == 0xFD;
         int hdrBytes = withExt ? 8 : 5;
@@ -1078,7 +1161,7 @@ public sealed class M2tsSplicer
 
         if (withExt)
         {
-            pes[b++] = 0x0F;
+            pes[b++] = extPrefix;
             pes[b++] = 0x81;
             pes[b++] = extByte;
         }

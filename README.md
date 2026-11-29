@@ -26,7 +26,7 @@
 |---|---|
 | `--help` | 分类命令速查，退出码 0 |
 | `--version` | 程序版本、编译时间、运行时 |
-| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / **TrueHD 注入后校验闭环（major sync CRC / 参数一致性 / AU 逐字节 / ffprobe）** / SUP 时间轴偏移 / PGS 边界规则 / PGS HDR 调色板 / 在线更新纯逻辑 / 静音 AC-3 合成 / SSIF 重新交织 / 结构修复（MPLS 2.1 STN_table_SS 同步与拒绝、二级引用重编号、index·MovieObject·BDJO）（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
+| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / **TrueHD 注入后校验闭环（major sync CRC / 参数一致性 / AU 逐字节 / ffprobe）** / SUP 时间轴偏移 / PGS 边界规则 / PGS HDR 调色板 / 在线更新纯逻辑 / 静音 AC-3 合成 / SSIF 重新交织 / 结构修复（MPLS 2.1 STN_table_SS 同步与拒绝、二级引用重编号、index·MovieObject·BDJO）/ **MPLS 无损裁切（V 组：in/out 与时长、入点吸附 IRAP、mark 删除/前移、肉酱盘跨 PI、越界、多角度、SubPath/扩展块保护）**（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
 | `--dump <作业文件>` | 扫描盘结构，列出所有播放列表与其流（作业文件两行：BDMV 路径、报告路径） |
 | `--diag <BDMV> <报告>` | 盘类型诊断：单片盘 / 肉酱盘 / 3D 盘，附播放列表明细与 clip 复用统计 |
 | `--verify <BDMV> <报告>` | 完整性检查：每个 clip 实际包数 vs CLPI 声明，发现截断或替换 |
@@ -74,6 +74,12 @@
 |---|---|
 | `--marks <mpls> <报告>` | 列出播放列表的章节 / 链接标记（类型、PlayItem、播放列表时间轴时间、时长；末尾附可直接复用的作业文件块） |
 | `--marks-set <mpls> <作业文件> <输出mpls> <报告>` | 按作业文件重写 PlayListMark 段：整片时间自动换算到 (PlayItem, PI 内时间)，只改该段与头部地址，写完自检 |
+
+MPLS 级无损裁切（去片头 / 片尾）：
+
+| 命令 | 用途 |
+|---|---|
+| `--trim <mpls> <clpi目录> <输出mpls> <片头毫秒> <片尾毫秒> <报告>` | 只改 PlayItem 的 in_time/out_time 与 PlayListMark，**不重编码、不动 CLPI/M2TS**（视频/音轨/字幕/3D 一起裁，保留菜单与多音轨）；入点自动吸附 CLPI EP_map 的 IRAP，肉酱盘按播放列表时间轴换算，多角度盘拒绝，写完回读自检（0 = 不裁） |
 
 ---
 
@@ -221,7 +227,37 @@ BDTool.exe --marks "Y:\build\BDMV\PLAYLIST\00001.mpls" check.txt
   随段长同步更新；写完自动重读比对全部字段，再做段外逐字节核对。
 - 段内顺序强制按 `(PlayItem, 时间)` 升序（输入乱序会自动排序并提示）；pid 留空或写 0 → `0xFFFF`（不指向具体基本流）。
 
-### 6. 字幕时间轴整体偏移（SUP / PGS）
+### 6. MPLS 级无损裁切（去片头 / 片尾，`--trim`）
+
+只想删掉片头 logo / 发行商片头 / 片尾字幕时，不必重编码：蓝光播放器按 MPLS 里每个 PlayItem 的
+`in_time` / `out_time` 决定从哪一帧起播、播到哪一帧，所以**只改播放列表**就能把视频、音轨、字幕
+（3D 盘的 SSIF 双路也一样）一起裁掉，菜单 / 多音轨 / 多字幕 / 3D 结构全部保留：
+
+```
+# 裁掉片头 5 分钟、片尾 2 分钟；输出到另一个目录（源盘只读）
+BDTool.exe --trim "X:\盘\BDMV\PLAYLIST\00001.mpls" "X:\盘\BDMV\CLIPINF" ^
+           "Y:\build\BDMV\PLAYLIST\00001.mpls" 300000 120000 trim.txt
+
+# 回读确认：新总长 / 章节时间
+BDTool.exe --marks "Y:\build\BDMV\PLAYLIST\00001.mpls" check.txt
+```
+
+- **入点吸附**：`in_time` 必须落在 EP_map 的入口点（IRAP）上，否则起播会花屏/卡顿。工具把目标入点
+  吸附到 EP_map 里"不大于目标值的最近一个入口点"，报告给出吸附前后的时间与损失；找不到入口点
+  直接报错并列出候选（**不猜一个时间点写进去**）。EP_map 的 PTS 按 512 tick 量化，
+  所以入点精度是 5.69 ms、并可能比请求早最多一个关键帧间隔。
+- **肉酱盘**：按播放列表时间轴换算，片头/片尾可以裁进第几个 PlayItem 就裁进第几个；
+  被整段裁掉的 PI 从 PlayList 段删除，边界 PI 的 in/out 按剩余区间改；新首 PI 原来是
+  `connection_condition=5/6`（与前一 PI 无缝连接）时归一为 1。
+- **章节标记**：裁切区外的 mark 删除、保留区内的整体前移（`mark_time_stamp` 是 clip 内 PTS，不改写），
+  PI 序号同步重编号；报告逐条列出"保留 / 删除原因 / 旧→新播放列表时间"。
+- **结构保护**：多角度盘直接拒绝；含 SubPath 或按 PlayItem 编号组织的扩展块（3D 的 2.1/2.2、
+  UHD 的 1.1/3.1 等）时，只允许在边界 PI 内部裁切（不删 PI），此时 SubPath/扩展段逐字节不变；
+  只有 3.5（HDR 静态元数据，与 PI 序号无关）允许随 PI 删除原样保留。
+- **自检**：写完先写到临时文件 → 重读核对 PI 数量与 in/out、时间轴总长、mark 字段、SubPath 与
+  扩展段字节、头部地址，任一项不过即删除临时文件、不落成品（退出码 2）。
+
+### 7. 字幕时间轴整体偏移（SUP / PGS）
 
 字幕与画面差半秒到几秒时，用 `--sup-shift` 把整份 SUP 的所有时间戳整体前移 / 后移，不必重新做字幕：
 
@@ -245,7 +281,7 @@ BDTool.exe --sup sup_job.txt
 - 偏移量非数字 / 输入文件不存在 / 输出路径与输入相同 → 退出码 2，且不产出输出文件（先写临时文件，自检通过才改名）。
 - 合成数据自检覆盖该能力（`--selftest` 的 I 组）。
 
-### 7. UHD 字幕 HDR 调色板转换（`--sup-hdr`）
+### 8. UHD 字幕 HDR 调色板转换（`--sup-hdr`）
 
 UHD HDR 盘（HDR10）的字幕调色板要按 **BT.2020 + PQ（SMPTE ST 2084）** 编码，参考白约 203 nits；
 把 SDR（BT.709/601）字幕直接塞进 UHD 盘，播放机按 PQ 解读后字幕会偏暗/偏色。`--sup-hdr` 只重写
@@ -277,7 +313,7 @@ BDTool.exe --sup-hdr in.sup out.sup hdr.txt --ref-white 203 --peak 1000 --bt709
   203 nits 默认输出 Y=143（0x8F，≈201 nits），`--ref-white 150` 时输出 Y=136 与零售盘白点一致。
 - 自检覆盖：`--selftest` 的 Q 组（Q1 PQ 白点 / Q2 往返色差 / Q3 透明项不变 / Q4 灰阶单调 / Q5 限幅）。
 
-### 8. 版本检测 / 在线更新
+### 9. 版本检测 / 在线更新
 
 ```
 # 只查（不下载、不碰安装目录）：退出码 0 无更新 / 1 有更新 / 3 检查失败
@@ -359,7 +395,7 @@ BDTool.exe --update --yes
 **安装目录建议**：更新只删除目标目录的**顶层旧文件**（子目录保留不碰），但顶层无关文件会被当作旧版本文件替换掉，
 所以请把 BDTool 装在独立目录（默认 `C:\BDTool`），不要把别的程序 / 素材直接堆在它的顶层。
 
-### 9. 盘结构检查（`--refs`）与 3D 扩展诊断（`--mplsx`）
+### 10. 盘结构检查（`--refs`）与 3D 扩展诊断（`--mplsx`）
 
 ```
 BDTool.exe --refs "X:\盘\BDMV" refs.txt     # index 标题 → 影片对象/BDJO → 播放列表
@@ -469,6 +505,15 @@ type|playitem|time|pid|duration
   计数与基础 STN 不一致），追加字幕会被拒绝并提示用 --inject3d；含 2.1 的播放列表删除主视频/字幕/菜单/DV
   同样拒绝（只允许删音轨类）。含 PiP 字幕（number_of_PiP_PG_textST_stream_entries_plus>0）的 STN 追加/删除一律拒绝
 · 章节标记（--marks-set）只重写 PlayListMark 段，不检查 / 重建菜单（IG）或 MovieObject 里对章节序号的引用
+· MPLS 级无损裁切（--trim）只改播放列表：不重建 CLPI / EP_map / M2TS，入点吸附使用 CLPI EP_map 里
+  按 512 tick（5.69 ms）量化的入口点，实际入点可能比请求早最多一个关键帧间隔（报告给出吸附损失）；
+  目标入点之前没有任何 EP_map 入口点时直接报错，不会猜时间点
+· --trim 拒绝多角度盘；含 SubPath 或按 PlayItem 编号组织的扩展块（3D 的 2.1/2.2、PiP 的 1.1、3.1 等）
+  的播放列表只允许在边界 PI 内部裁切（不删 PI，SubPath/扩展段逐字节不变）；只有 3.5（与 PI 序号无关）
+  允许随被裁掉的 PI 原样保留。SubPlayItem 同步的 PI 被裁掉时拒绝（不猜 SubPath 语义）
+· --trim 裁掉整个 PI 时会对 SubPath 的 sync_PlayItem_id 重编号并把新首 PI 的 connection_condition
+  5/6 归一为 1；菜单/播放器里"按章节序号""按 mark 序号"的引用（index.bdmv / MovieObject / IG 菜单）
+  不检查也不重写，裁切后章节序号会前移，需要人工复核
 · 肉酱盘多入口：每个入口播放列表需要各自切分一次（--mplsall 只处理"纯引用已注入 clip"的列表）
 · DTS-HD MA 注入已验证无损，但只支持带核心帧的 MA 流
 · 杜比视界增强层（0x1015）只透传，不解析
@@ -515,6 +560,8 @@ src/Engine/
   ReferenceScan.cs  --refs：标题→影片对象/BDJO→播放列表、clip→播放列表引用
   BdmvWriter.cs     MPLS/CLPI 写入（STN 追加/删除；2.1 同步、二级引用重编号、写前写后自检）
   PlaylistMarks.cs  章节标记（PlayListMark）读写：14 字节/项，只改 mark 段 + 头部地址，段外逐字节校验
+  MplsTrim.cs       MPLS 级无损裁切（--trim）：PlayItem in/out + mark 平移/删除；入点吸附 CLPI EP_map 的 IRAP；
+                    肉酱盘跨 PI 换算与 PI 删除；SubPath sync_id 重编号 / 扩展块保护；写完回读自检
   BuildRunner.cs    构建流程编排
   IsoRunner.cs      ISO 封装（调 ImgBurn）
   CompareReport.cs  成品对比
