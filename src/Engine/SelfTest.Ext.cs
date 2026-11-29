@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Text;
 
 namespace BDTool.Engine;
@@ -210,7 +210,7 @@ public static partial class SelfTest
 
         c.Item("N9 真实盘回归：魔女宅急便 00001.mpls（UHD 3.5 扩展）追加字幕仍 +16 字节、3.5 块逐字节不变", () =>
         {
-            if (kiki == null) throw new CheckFailed("找不到魔女宅急便 BDMV 素材（I: 盘或路径变化）");
+            if (kiki == null) { c.Skip("N9 真实盘回归（魔女宅急便 UHD 3.5 扩展）", "找不到魔女宅急便 BDMV 素材"); return; }
             var srcMpls = Path.Combine(kiki, "PLAYLIST", "00001.mpls");
             Must(File.Exists(srcMpls), "素材不存在：" + srcMpls);
             var copy = Path.Combine(tempDir, "N9_kiki.mpls");

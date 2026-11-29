@@ -1,4 +1,81 @@
-﻿## v0.12.2
+﻿## v1.0.0
+
+首个正式版。下面是完整的功能与修复清单。
+
+### 一、新增功能
+
+**字幕**
+- 字幕注入（PGS/SUP），按显示集整组处理，不产生半组
+- `--sup-shift`：整条字幕时间轴平移 ±N 毫秒
+- `--sup-hdr`：SDR 调色板转 UHD 的 BT.2020 + PQ（参考白可调，与零售盘白点吻合）
+- `--subsync`：字幕自动对齐（语音活动 vs 字幕事件的 FFT 互相关，输出偏移/帧率比/置信度）
+- PGS 边界规则：0xFF 恒透明、alpha<14 黑化、EpochStart 清表、纯调色板更新、ODS 分片拼接
+
+**音轨**
+- 注入：AC-3 / E-AC-3 / DTS / DTS-HD MA / TrueHD / MLP / LPCM（WAV）
+- TrueHD + AC-3 伴轨同 PID 交织（`AUDPAIR`），复刻零售盘 0x72/0x76 子流结构
+- `--mkac3` 用 ffmpeg 生成伴轨；`--mkac3silent` 纯代码合成静音 AC-3（零依赖）
+- `--thdinfo` / `--dtsinfo`：裸流解析信息
+- `--thdverify`：注入后校验（PES 结构 / major sync CRC / 参数一致性 / 与源逐字节 / ffprobe）
+- 封装与零售对齐：普通 DTS 用 `0xFD`+`01 81 71` 一帧/PES、LPCM 用 `0x84` flags、TrueHD 的 11/12 字节 ES_info
+
+**盘结构**
+- 删轨、增轨，MPLS STN / CLPI ProgramInfo 原地更新
+- EP_map 重建（IRAP 扫描 → 512 tick 量化 → 严格 PTS 匹配）
+- `--marks` / `--marks-set`：章节标记读写
+- `--autochapters` / `--autochapters-apply`：黑场/静音/场景检测自动生成章节
+- `--trim`：MPLS 级无损裁切（只改 IN/OUT，不重编码）
+- `--mplsx`：MPLS 扩展段（2.1 STN_table_SS / 2.2 SubPath / 3.5 HDR 元数据）查看
+- `--clpi3d`：3D CLPI 的三个扩展块（Extent_Start_Point / ProgramInfo_SS / CPI_SS）
+- `--ssifrebuild` / `--ssifcheck`：SSIF 重新交织与校验
+- `--dvcheck`：Dolby Vision 体检（盘级标记 + 流内 RPU + 增强层一致性）
+- `--check`：盘体检（11 项检查 + 可执行建议）
+- `--refs`：index / MovieObject / BDJO 引用关系（含 BD-J 识别）
+- `--dump` / `--diag` / `--verify` / `--epscan` / `--pidscan` / `--compare`
+
+**肉酱盘与 3D**
+- 肉酱盘分段注入（`--plan` / `--split` / `--injectclips` / `--finish`）
+- 3D 双路注入（`--inject3d`），base 与 dependent 视图分别处理
+
+**ISO 与交付**
+- 自写 UDF 2.50 镜像（`--iso`，默认后端），可复现、支持大文件；ImgBurn 保留为回退
+- 在线更新（`--check-update` / `--update`）：API 失败自动退 Atom 源，6 小时缓存，失败分类提示
+- GUI（WPF）：轨道表、章节编辑、字幕偏移、肉酱盘向导、TrueHD+AC3 伴轨、中英双语
+- `--selftest`：178 项核心算法自检
+
+### 二、修复清单
+
+**静默坏盘类**
+- 跨多个 TS 包的 PMT 不重写（UHD 盘轨多时必现，注入看似成功但不生效）
+- 3D 注入破坏 SSIF 交织结构（ATS 被改写、字幕包插进 dependent 块）
+- 肉酱盘/单片盘注入时字幕排期未对齐 ATS 回绕周期（字幕整体错位或全丢）
+- 拼接结束时未排空队列（每条新轨尾部丢约 0.6 秒）
+- 注入后首条记录 ATS 被 +1 tick
+- CLPI 重建的 coarse 分组缺 PTS 条件，导致 EP PTS 被截断
+- CLPI 的 I_end 分档 / EP_stream_type / angle 标志 / SequenceInfo 不符合规范
+
+**崩溃与中断类**
+- VC-1 视频流无法扫描入口点（直接抛异常）
+- 3D dependent CLPI 无基础 CPI（直接报错）
+- clip 末尾 PMT 被边界截断时误判为坏盘（这类盘完全无法注入）
+
+**结构安全类**
+- 3D 盘加字幕未同步 MPLS 的 STN_table_SS
+- 删主音轨时二级引用留悬空
+- 失败残留半成品 → 改为事务式输出，失败自动回滚
+- 多角度盘无守卫（切角度后新轨消失）→ 改为明确拒绝
+
+**解析错误类**
+- `--refs` 的 index / MovieObject 偏移全错（所有盘都报"未被引用"）
+- E-AC-3 / DTS-HD / TrueHD 的解析健壮性
+
+### 三、已知限制
+
+- 多角度盘、BD-J 菜单、DV 双层重制、菜单编辑明确不支持（拒绝或只读）
+- 20bit 与 7/8 声道 LPCM 无零售真盘样本（已用独立解码器交叉验证）
+- 章节自动生成是启发式，需人工复核预览表
+- 注入的 TrueHD 不含 AC-3 伴轨（可用 `--mkac3` + `AUDPAIR` 补齐）
+## v0.12.2
 
 LPCM 20bit 与 7/8 声道的交叉验证（自造样本 + 独立解码器），并加"未验证规格"提示。
 
