@@ -47,6 +47,9 @@ namespace BDTool.Engine;
 ///      与整体前移、肉酱盘跨 PI 裁切（PI 删除 / connection_condition 归一 / 3.5 扩展块保留）、
 ///      越界报错、多角度拒绝、SubPath sync_PlayItem_id 重编号 / 引用已删 PI 时拒绝、
 ///      按 PI 编号组织的扩展块（2.1）保护、0/0 裁切逐字节不变
+///   W. 章节自动生成 —— ffmpeg blackdetect / silencedetect / scene 输出解析与"黑场结束 + 静音结束"配对、
+///      最小间隔合并、吸附 CLPI EP_map 入口点与同一入口点去重、作业文件经 PlaylistMarks 写入/回读闭环、
+///      首章 00:00:00 与偏移（全部合成数据，不调用 ffmpeg）
 ///
 /// 输出约定：每项一行 "✓ 名称" 或 "✗ 名称 — 原因"；素材缺失的检查记 "⚠ 跳过 名称 — 原因"；
 /// 末尾汇总 "通过 X / 失败 Y"。临时文件全部放在 %TEMP%\bdtool_selftest\ 下，结束时删除。
@@ -117,6 +120,7 @@ public static partial class SelfTest
             RunCompat(c, tempDir, kiki);
             RunCompat2(c, tempDir);
             RunTrim(c, tempDir);
+            RunAutoChapters(c, tempDir);
         }
         catch (Exception ex)
         {

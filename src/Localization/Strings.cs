@@ -861,6 +861,12 @@ public static class Strings
         ["help.cmdMarksSet"] = (
             "  --marks-set <mpls> <作业文件> <输出mpls> <报告>  按作业文件重写 PlayListMark 段（整片时间自动换算到 PlayItem；只改该段与头部地址）",
             "  --marks-set <mpls> <job file> <output mpls> <report>  Rewrite the PlayListMark section from a job file (playlist time is mapped to PlayItem automatically; only that section and header addresses change)"),
+        ["help.cmdAutoChapters"] = (
+            "  --autochapters <m2ts> <clpi目录> <输出作业文件> <报告> [选项]  章节自动生成（只检测、不改盘）：ffmpeg blackdetect / silencedetect（可选 scene）→ 候选章节点，吸附 CLPI EP_map 入口点、去重 + 最小间隔合并，输出预览表（时间 / 来源 / 吸附损失）与 --marks-set 兼容的作业文件；选项 --min-gap 60 --first-offset 0 --black-d 0.5 --black-pix 0.1 --black-ratio 0.98 --silence-d 0.5 --silence-n -50 --silence-only-min 2 --scene --scene-th 0.4 --snap-max 2 --mpls <mpls>（给 mpls 时时间换算到真实播放列表时间轴并带 PI 序号）",
+            "  --autochapters <m2ts> <clpi dir> <output job file> <report> [options]  Auto chapters (detect only, never touches the disc): ffmpeg blackdetect / silencedetect (optional scene) → candidate chapter points, snapped to CLPI EP_map entry points, de-duplicated and merged by minimum gap; prints a preview table (time / source / snap loss) plus a --marks-set-compatible job file; options --min-gap 60 --first-offset 0 --black-d 0.5 --black-pix 0.1 --black-ratio 0.98 --silence-d 0.5 --silence-n -50 --silence-only-min 2 --scene --scene-th 0.4 --snap-max 2 --mpls <mpls> (with an mpls the times map onto the real playlist timeline and PI numbers are included)"),
+        ["help.cmdAutoChaptersApply"] = (
+            "  --autochapters-apply <mpls> <m2ts> <clpi目录> <报告> [选项]  章节自动生成并直接写回：先把原 MPLS 备份成 .bak，只改 PlayListMark 段，写完用 --marks 同路径回读逐条核对时间；选项同 --autochapters",
+            "  --autochapters-apply <mpls> <m2ts> <clpi dir> <report> [options]  Auto chapters and write them back in place: backs up the MPLS to .bak first, changes only the PlayListMark section, then re-reads it like --marks and verifies every time entry; same options as --autochapters"),
         ["help.groupTrim"] = ("【无损裁切】", "[Lossless trimming]"),
         ["help.cmdTrim"] = (
             "  --trim <mpls> <clpi目录> <输出mpls> <片头毫秒> <片尾毫秒> <报告>  MPLS 级无损裁切（去片头/片尾）：只改 PlayItem 的 in/out 与章节标记，不重编码、不动 CLPI/M2TS（视频/音轨/字幕/3D 一起裁，保留菜单与多音轨）；入点自动吸附 EP_map 的 IRAP，肉酱盘按时间轴换算，多角度盘拒绝，写完回读自检",

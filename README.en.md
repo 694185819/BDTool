@@ -81,6 +81,8 @@ Playlist marks (PlayListMark):
 |---|---|
 | `--marks <mpls> <report>` | List the playlist's chapter / link marks (type, PlayItem, playlist-timeline time, duration; the report ends with a ready-to-reuse job-file block) |
 | `--marks-set <mpls> <job file> <output mpls> <report>` | Rewrite the PlayListMark section from a job file: playlist time is mapped to `(PlayItem, in-PI time)`, only that section and the header addresses change, then the result is self-checked |
+| `--autochapters <m2ts> <clpi dir> <output job file> <report> [options]` | **Auto chapters (detect only, disc untouched)**: ffmpeg blackdetect / silencedetect (optional scene) → candidate chapter points, snapped to CLPI EP_map entry points, de-duplicated and merged by minimum gap; prints a preview table (time / source / snap loss) and a `--marks-set`-compatible job file; with `--mpls <mpls>` the times map onto the real playlist timeline |
+| `--autochapters-apply <mpls> <m2ts> <clpi dir> <report> [options]` | Auto chapters written **directly** into the MPLS: backs up `<mpls>.bak` first, changes only the PlayListMark section, then re-reads it like `--marks` and verifies every time entry (nothing is produced on failure) |
 
 MPLS-level lossless trimming (head / tail):
 
@@ -312,7 +314,50 @@ BDTool.exe --marks "Y:\build\BDMV\PLAYLIST\00001.mpls" check.txt
   duration, mark fields, SubPath/extension bytes, header addresses); on any mismatch the temporary file is
   deleted and nothing is produced (exit code 2).
 
-### 2.7 Whole-timeline subtitle shift (SUP / PGS)
+### 2.7 Auto chapters (black / silence → chapters, `--autochapters` / `--autochapters-apply`)
+
+Self-made, merged or trimmed discs often have no chapters; retail discs can be checked with the same tool
+("are the chapters on story beats?"). It scans black frames (`blackdetect`) and silence (`silencedetect`,
+optionally scene cuts), snaps candidate points to CLPI EP_map entry points and writes PlayListMark:
+
+```
+# 1) Detect only: preview table + a --marks-set-compatible job file (the disc is not touched)
+#    Pass --mpls to map the times onto the real playlist timeline (PI numbers included)
+BDTool.exe --autochapters "X:\disc\BDMV\STREAM\00006.m2ts" "X:\disc\BDMV\CLIPINF" ^
+           auto_job.txt auto_report.txt --mpls "X:\disc\BDMV\PLAYLIST\00001.mpls"
+
+# 2) Write into a copy (source disc read-only): either --marks-set, or --autochapters-apply in place
+BDTool.exe --autochapters-apply "Y:\build\BDMV\PLAYLIST\00001.mpls" ^
+           "X:\disc\BDMV\STREAM\00006.m2ts" "X:\disc\BDMV\CLIPINF" auto_apply.txt
+
+# 3) Re-read to confirm
+BDTool.exe --marks "Y:\build\BDMV\PLAYLIST\00001.mpls" check.txt
+```
+
+- **Candidates**: the point after a black interval (`black_end`, where the picture returns) is a candidate;
+  it gets the highest confidence when a silence ends within 2 s; unpaired black ends are candidates too;
+  silence-only candidates default to ≥2 s (`--silence-only-min`, short dialogue gaps are not scene boundaries);
+  `--scene` adds scene-cut candidates (points within 0.75 s are de-duplicated).
+- **EP_map snapping**: each candidate snaps to the nearest entry point (earlier one on ties); if that is farther
+  than `--snap-max` (2 s), the previous entry is used when within `--snap-fallback` (10 s). Candidates with no
+  entry point nearby are dropped and listed — **the tool never writes a non-IRAP time**. The report gives the
+  snap loss per chapter in milliseconds.
+- **Minimum gap / first chapter**: the first chapter is always 00:00:00 (`--first-offset` shifts it later, e.g.
+  to skip an intro), adjacent chapters are ≥60 s apart (`--min-gap`), closer ones are merged by confidence, and
+  candidates snapping to the same entry point are de-duplicated. A preview table (time / source / snap loss) and
+  the list of dropped candidates are printed.
+- **Two ways to write back**: `--autochapters` only writes the job file (`type|playitem|time|pid|duration`, the
+  same format as `--marks-set`); `--autochapters-apply` backs up `<mpls>.bak` (`.bak2`… if taken), lets
+  `PlaylistMarks.Write` verify every byte outside the mark section, then re-reads all times like `--marks` and
+  compares them with the generated plan.
+- **Works with `--trim`**: a trimmed playlist starts later inside the clip; when `--mpls` /
+  `--autochapters-apply` is used, candidates before the new PI in-point are dropped, the first chapter still
+  starts at the new 00:00:00 and the other times are shifted onto the new timeline.
+- Speed: a 1h49m / 24 GB 1080p feature takes ~3–4 min for the black pass plus ~1.5 min for silence
+  (CPU decode at ~40× realtime); only the mark section is written, M2TS/CLPI are untouched.
+- Limitations: see "5. Known limitations".
+
+### 2.8 Whole-timeline subtitle shift (SUP / PGS)
 
 When subtitles are half a second to a few seconds off, `--sup-shift` moves every
 timestamp of an existing SUP forward or backward — no subtitle rebuild needed:
@@ -347,7 +392,7 @@ BDTool.exe --sup sup_job.txt
   self-check passes).
 - Synthetic-data self-test coverage: `--selftest` group I.
 
-### 2.8 UHD subtitle HDR palette conversion (`--sup-hdr`)
+### 2.9 UHD subtitle HDR palette conversion (`--sup-hdr`)
 
 HDR10 UHD discs expect subtitle palettes encoded in **BT.2020 + PQ (SMPTE ST 2084)** with a reference white
 around 203 nits. Putting an SDR (BT.709/601) palette into a UHD disc makes players interpret it as PQ, so
@@ -384,7 +429,7 @@ Conversion math (same as SubtitleEdit's `BluRaySupPalette.Rgb2YCbCrHdr / PqEncod
 - Self-test coverage: `--selftest` group Q (Q1 PQ white point / Q2 round-trip ΔE / Q3 transparent entries /
   Q4 grayscale monotonicity / Q5 peak clamping).
 
-### 2.9 Version check / online self-update
+### 2.10 Version check / online self-update
 
 ```
 # Check only (no download, does not touch the installation): exit 0 = up to date,
@@ -496,7 +541,7 @@ left alone), but unrelated top-level files are replaced as old version files, so
 BDTool in a dedicated directory (the default `C:\BDTool`) and do not pile other programs or
 assets directly into its top level.
 
-### 2.10 Disc-structure check (`--refs`) and 3D extension diagnosis (`--mplsx`)
+### 2.11 Disc-structure check (`--refs`) and 3D extension diagnosis (`--mplsx`)
 
 ```
 BDTool.exe --refs "X:\disc\BDMV" refs.txt     # index titles → movie objects/BDJO → playlists
@@ -625,7 +670,8 @@ falls back to `und` when written.
   primary video / subtitles / menus / DV is refused too (only audio-type deletions are allowed).
   STN append/remove is always refused when PiP subtitles are present
   (number_of_PiP_PG_textST_stream_entries_plus > 0)
-· Playlist marks (--marks-set) only rewrite the PlayListMark section; references to
+· Playlist marks (--marks-set) only rewrite the PlayListMark section; references to chapter numbers inside
+  menus (IG) or MovieObject are not checked or rebuilt
 · Lossless trimming (--trim) changes only the playlist: CLPI / EP_map / M2TS are never rebuilt. The in-point is
   snapped to the CLPI EP_map entry quantised to 512 ticks (5.69 ms), so the actual in-point may be up to one keyframe
   interval earlier than requested (the report shows the snap loss); when there is no EP_map entry before the requested
@@ -637,7 +683,21 @@ falls back to `und` when written.
 · When --trim removes whole PlayItems it renumbers sync_PlayItem_id in SubPaths and normalises the new first PlayItem
   connection_condition to 1. Chapter / PlayListMark numbering moves earlier; references in index.bdmv / MovieObject /
   IG menus are neither checked nor rewritten, so chapter numbers should be reviewed manually
-  chapter numbers inside menus (IG) or MovieObject are not checked or rebuilt
+· Auto chapters (--autochapters / --autochapters-apply) are heuristic, not "story understanding": black/silence only
+  captures a subset of scene boundaries (on a 1h49m anime feature, 8 of 20 retail chapters were found within 15 s),
+  and dialogue/action-heavy material produces extra candidates; review the preview table (time / source / snap loss)
+  and tighten with --silence-only-min / --min-gap / --scene before writing back
+· Time mapping: only with --mpls (or the --autochapters-apply positional mpls) are the times mapped onto the real
+  playlist timeline; with just an m2ts + CLPI the job file uses the clip's first EP_map entry point as time 0, which is
+  directly usable only when the playlist is a single PlayItem whose in_time equals exactly that entry point
+· Seamless-branching / multi-PlayItem playlists: chapters are generated only for the PlayItems that reference that
+  m2ts (the report warns about the rest); multi-angle PlayItems are refused. Snapping to EP_map entry points carries
+  the 512-tick (5.69 ms) quantisation error, and the reported snap loss is relative to the detected time
+  (ffmpeg -copyts frame timestamps, usually <100 ms)
+· Auto chapters only change the PlayListMark section: menus (IG), MovieObject and index references to chapter numbers
+  or titles are not rebuilt or checked
+· Detection speed follows decode speed (1080p h264 at ~40× realtime, UHD/HEVC slower); --autochapters-apply re-runs the
+  detection every time, so for batches generate job files with --autochapters first and write them back with --marks-set
 · Multi-entry seamless-branching discs: each entry playlist has to be split
   separately (--mplsall only handles playlists that reference clips which were
   already injected)
@@ -699,6 +759,12 @@ src/Engine/
                     pre/post-write self-checks)
   MplsTrim.cs       MPLS-level lossless trim (--trim): PlayItem in/out + mark shift/drop; in-point snapping to CLPI EP_map IRAP;
                     branching across PlayItems with PI removal; SubPath sync id renumbering / extension guards; re-read verification
+  SceneScan.cs      auto-chapter candidate detection (--autochapters): ffmpeg blackdetect / silencedetect / scene output
+                    parsing, "black end + following silence end" pairing, confidence scoring, near-point de-duplication;
+                    -copyts keeps PTS in the same domain as EP_map
+  ChapterGenerator.cs candidates → PlayListMark: EP_map entry snapping (nearest + previous-entry fallback), minimum-gap
+                    merging, same-entry de-duplication, first chapter 00:00:00 / --first-offset; playlist-timeline
+                    mapping, preview table, job-file read/write
   PlaylistMarks.cs  PlayListMark (chapters) read/write: 14 bytes per entry, only the mark
                     section + header addresses change, everything outside is byte-verified
   BuildRunner.cs    build flow orchestration

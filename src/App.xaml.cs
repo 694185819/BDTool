@@ -16,6 +16,7 @@ public partial class App : Application
         "--dump", "--diag", "--verify", "--ssifcheck", "--ssifrebuild", "--clpi3d", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--thdverify", "--mkac3", "--mkac3silent", "--sup", "--sup-shift", "--sup-hdr", "--pidscan", "--refs", "--mplsx",
         "--apply2", "--iso", "--guibuild", "--plan", "--split", "--injectclips", "--finish", "--mplsall",
         "--inject3d", "--selftest", "--marks", "--marks-set",
+        "--autochapters", "--autochapters-apply",
         "--trim",
         "--check-update", "--update", "--apply-update",
     };
@@ -149,6 +150,8 @@ public partial class App : Application
             L.T("help.groupMarks"),
             L.T("help.cmdMarks"),
             L.T("help.cmdMarksSet"),
+            L.T("help.cmdAutoChapters"),
+            L.T("help.cmdAutoChaptersApply"),
             "",
             L.T("help.groupTrim"),
             L.T("help.cmdTrim"),
@@ -1525,6 +1528,22 @@ public partial class App : Application
             return;
         }
 
+        // 章节自动生成： BDTool.exe --autochapters <m2ts> <clpi目录> <输出作业文件> <报告> [选项]
+        // 黑场/静音/镜头切换 → 候选章节点 → 吸附 CLPI EP_map → 与 --marks-set 兼容的作业文件（不改盘）。
+        if (e.Args.Length >= 5 && e.Args[0] == "--autochapters")
+        {
+            RunAutoChapters(e.Args);
+            return;
+        }
+
+        // 章节自动生成并直接写回： BDTool.exe --autochapters-apply <mpls> <m2ts> <clpi目录> <报告> [选项]
+        // 与 --autochapters 同一套检测/吸附算法，先把原 MPLS 备份成 .bak 再只改 PlayListMark 段，写完 --marks 回读。
+        if (e.Args.Length >= 5 && e.Args[0] == "--autochapters-apply")
+        {
+            RunAutoChaptersApply(e.Args);
+            return;
+        }
+
         // MPLS 级无损裁切： BDTool.exe --trim <mpls> <clpi目录> <输出mpls> <片头毫秒> <片尾毫秒> <报告>
         // 只改 PlayItem 的 in_time/out_time 与 PlayListMark（不重编码、不动 CLPI/M2TS）；
         // 入点吸附到 CLPI EP_map 的 IRAP，多角度盘拒绝，写完回读自检，自检不过不落成品。
@@ -2444,6 +2463,401 @@ public partial class App : Application
         Console.Write(text);
         WriteReport(reportPath, text);
         Shutdown(exit);
+    }
+
+    /// <summary>自动章节的选项解析结果。</summary>
+    private sealed class AutoChapterOptions
+    {
+        public SceneScanOptions Scan = new();
+        public ChapterOptions Gen = new();
+        public string? Mpls;   // --mpls：只有 --autochapters 可用（作业文件时间换算到真实播放列表时间轴）
+    }
+
+    /// <summary>
+    /// 解析 --autochapters / --autochapters-apply 尾部的选项（支持 <c>--x 值</c> 与 <c>--x=值</c>）。
+    /// </summary>
+    private static AutoChapterOptions ParseAutoChapterOptions(string[] args, int start, bool allowMpls)
+    {
+        static double Num(string name, string text)
+        {
+            if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double v))
+                throw new InvalidDataException($"{name} 的值 \"{text}\" 不是数字");
+            return v;
+        }
+
+        var o = new AutoChapterOptions();
+        for (int i = start; i < args.Length; i++)
+        {
+            var original = args[i];
+            var a = original;
+            string? val = null;
+            int eq = a.IndexOf('=');
+            if (eq > 0)
+            {
+                val = a[(eq + 1)..];
+                a = a[..eq];
+            }
+
+            string TakeValue(string name)
+            {
+                if (val != null) return val;
+                if (i + 1 >= args.Length) throw new InvalidDataException($"{name} 缺少取值");
+                return args[++i];
+            }
+
+            switch (a.ToLowerInvariant())
+            {
+                case "--min-gap":
+                    o.Gen.MinGapSec = Num(a, TakeValue(a));
+                    break;
+                case "--first-offset":
+                    o.Gen.FirstChapterOffsetSec = Num(a, TakeValue(a));
+                    break;
+                case "--black-d":
+                    o.Scan.BlackMinDurationSec = Num(a, TakeValue(a));
+                    break;
+                case "--black-pix":
+                    o.Scan.BlackPixelThreshold = Num(a, TakeValue(a));
+                    break;
+                case "--black-ratio":
+                    o.Scan.BlackPictureRatio = Num(a, TakeValue(a));
+                    break;
+                case "--silence-d":
+                    o.Scan.SilenceMinDurationSec = Num(a, TakeValue(a));
+                    break;
+                case "--silence-n":
+                    o.Scan.SilenceNoiseDb = Num(a, TakeValue(a));
+                    break;
+                case "--silence-only-min":
+                    o.Scan.SilenceOnlyMinDurationSec = Num(a, TakeValue(a));
+                    break;
+                case "--scene":
+                    if (val != null) throw new InvalidDataException("--scene 是开关，不接受取值");
+                    o.Scan.UseSceneCut = true;
+                    break;
+                case "--scene-th":
+                    o.Scan.SceneCutThreshold = Num(a, TakeValue(a));
+                    break;
+                case "--pair-window":
+                    o.Scan.PairWindowSec = Num(a, TakeValue(a));
+                    break;
+                case "--merge-window":
+                    o.Scan.MergeWindowSec = Num(a, TakeValue(a));
+                    break;
+                case "--snap-max":
+                    o.Gen.SnapMaxSec = Num(a, TakeValue(a));
+                    break;
+                case "--snap-fallback":
+                    o.Gen.SnapFallbackSec = Num(a, TakeValue(a));
+                    break;
+                case "--mpls":
+                    if (!allowMpls)
+                        throw new InvalidDataException("--autochapters-apply 的 mpls 是位置参数，不接受 --mpls");
+                    o.Mpls = TakeValue(a);
+                    break;
+                default:
+                    throw new InvalidDataException(
+                        $"无法识别的参数：{original}（可用：--min-gap / --first-offset / --black-d / --black-pix / --black-ratio / "
+                        + "--silence-d / --silence-n / --silence-only-min / --scene / --scene-th / --pair-window / --merge-window / --snap-max / --snap-fallback"
+                        + (allowMpls ? " / --mpls" : "") + "）");
+            }
+        }
+        o.Scan.Validate();
+        o.Gen.Validate();
+        return o;
+    }
+
+    /// <summary>报告里的检测统计（候选数量 / 来源 / 10 分钟分布 / 告警；分布时间以 <paramref name="originTicks"/> 为 0 点）。</summary>
+    private static void AppendScanStats(StringBuilder sb, SceneScanResult scan, long originTicks)
+    {
+        sb.AppendLine("== 检测统计 ==");
+        sb.AppendLine($"  黑场：{scan.BlackIntervals.Count} 段，累计 "
+                      + $"{scan.BlackIntervals.Sum(x => x.DurationSec):F1} s（用时 {scan.VideoSeconds:F1} s）");
+        sb.AppendLine(scan.AudioScanned
+            ? $"  静音：{scan.SilenceIntervals.Count} 段，累计 {scan.SilenceIntervals.Sum(x => x.DurationSec):F1} s（用时 {scan.AudioSeconds:F1} s）"
+            : $"  静音：未扫描（用时 {scan.AudioSeconds:F1} s）");
+        sb.AppendLine(scan.SceneScanned
+            ? $"  镜头切换：{scan.SceneCuts.Count} 个（用时 {scan.SceneSeconds:F1} s）"
+            : "  镜头切换：未启用（--scene 开启）");
+        var by = scan.CountByReason();
+        sb.AppendLine($"  候选点：{scan.Candidates.Count} 个"
+                      + (by.Count == 0 ? "" : "（" + string.Join(" / ", by.OrderByDescending(k => k.Value).Select(k => $"{k.Key} {k.Value}")) + "）")
+                      + $"；黑场+静音配对 {scan.PairedCount} 个，去重合并 {scan.MergedCount} 个");
+        sb.AppendLine($"  静音单独成候选门槛：≥ {scan.SilenceOnlyMinDurationSec:0.###} s（黑场配对不受此限）");
+        var dist = ChapterGenerator.Distribution(scan.Candidates, offsetTicks: originTicks);
+        if (dist.Count > 0)
+        {
+            sb.AppendLine("  分布（按 10 分钟分桶，时间从 clip 首个 EP 入口点起算）：");
+            foreach (var (range, count) in dist)
+                sb.AppendLine($"    {range}  {count} 个");
+        }
+        foreach (var w in scan.Warnings) sb.AppendLine("  ⚠ " + w);
+    }
+
+    /// <summary>报告里的参数摘要（复现命令用）。</summary>
+    private static string DescribeAutoChapterOptions(AutoChapterOptions o)
+        => $"黑场 d={o.Scan.BlackMinDurationSec:0.###}s / pix_th={o.Scan.BlackPixelThreshold:0.###} / pic_th={o.Scan.BlackPictureRatio:0.###}；"
+           + $"静音 n={o.Scan.SilenceNoiseDb:0.###}dB / d={o.Scan.SilenceMinDurationSec:0.###}s"
+           + $"（单独成候选 ≥{o.Scan.SilenceOnlyMinDurationSec:0.###}s）；"
+           + $"镜头切换 {(o.Scan.UseSceneCut ? $"开（阈值 {o.Scan.SceneCutThreshold:0.###}）" : "关")}；"
+           + $"最小间隔 {o.Gen.MinGapSec:0.###}s；首章偏移 {o.Gen.FirstChapterOffsetSec:0.###}s；"
+           + $"吸附 ≤{o.Gen.SnapMaxSec:0.###}s（前一个入口点兜底 {o.Gen.SnapFallbackSec:0.###}s）";
+
+    /// <summary>候选点 → Mark 列表（type=1，时间 = clip 内 PTS 90kHz，PID = 不指向基本流）。</summary>
+    private static List<Mark> PlanToMarks(ChapterPlan plan)
+        => plan.Entries.Select(e => new Mark
+        {
+            Type = 1,
+            PlayItemId = e.PlayItemId,
+            TimeTicks = e.ClipPts90k,
+            EsPid = PlaylistMarks.NoPid,
+            Duration = 0,
+        }).ToList();
+
+    /// <summary>
+    /// `--autochapters &lt;m2ts&gt; &lt;clpi目录&gt; &lt;输出作业文件&gt; &lt;报告&gt; [选项]`：
+    /// 检测场景边界 → 吸附 EP_map → 生成与 --marks-set 兼容的作业文件（只写作业文件，不碰盘）。
+    /// 退出码：0 成功；2 参数 / 检测 / 生成错误。
+    /// </summary>
+    private void RunAutoChapters(string[] argv)
+    {
+        var sb = new StringBuilder();
+        int exit = 0;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var m2tsPath = argv[1];
+        var clpiDir = argv[2];
+        var jobPath = argv[3];
+        var reportPath = argv[4];
+
+        try
+        {
+            if (!File.Exists(m2tsPath))
+                throw new InvalidDataException($"m2ts 不存在：{m2tsPath}");
+            if (!Directory.Exists(clpiDir) && !File.Exists(clpiDir))
+                throw new InvalidDataException($"CLPI 目录不存在：{clpiDir}");
+            var o = ParseAutoChapterOptions(argv, 5, allowMpls: true);
+
+            var clip = ChapterGenerator.NormalizeClip(m2tsPath);
+            sb.AppendLine("== 自动章节：场景检测 → 候选点 → 吸附 EP_map → 作业文件（不改盘） ==");
+            sb.AppendLine($"m2ts       : {m2tsPath}（clip {clip}）");
+            sb.AppendLine($"CLPI       : {clpiDir}");
+            sb.AppendLine($"作业文件   : {jobPath}");
+            sb.AppendLine($"播放列表   : {(o.Mpls == null ? "（未给 --mpls：作业时间以 clip 首个 EP_map 入口点为 0 点）" : o.Mpls)}");
+            sb.AppendLine($"参数       : {DescribeAutoChapterOptions(o)}");
+            sb.AppendLine();
+
+            var scan = SceneScan.Scan(m2tsPath, o.Scan, line => { sb.AppendLine(line); RunLog.Append(line); });
+            sb.AppendLine();
+            // 分布图以 clip 首个 EP 入口点为 0 点（与候选的 clip PTS 口径一致）
+            var clpiForOrigin = ChapterGenerator.ResolveClpi(clpiDir, clip);
+            long originTicks = ChapterGenerator.ReadEpMap(clpiForOrigin)[0];
+            AppendScanStats(sb, scan, originTicks);
+            sb.AppendLine();
+
+            ChapterPlan plan = o.Mpls != null
+                ? ChapterGenerator.GenerateForPlaylist(o.Mpls, clip, clpiDir, scan.Candidates, o.Gen,
+                                                       line => { sb.AppendLine(line); RunLog.Append(line); })
+                : ChapterGenerator.Generate(scan.Candidates, clpiDir, o.Gen, clip,
+                                            line => { sb.AppendLine(line); RunLog.Append(line); });
+            sb.AppendLine($"CLPI       : {plan.ClpiPath}（EP_map 入口点 {plan.EpEntries} 个）");
+            if (plan.HasPlaylistContext)
+                sb.AppendLine($"覆盖 PI    : {string.Join("/", plan.CoveredPlayItems.Select(x => "#" + (x + 1)))}"
+                              + $"（共 {MplsParser.Parse(o.Mpls!).PlayItems.Count} 个）");
+            sb.AppendLine();
+            sb.Append(ChapterGenerator.FormatPreview(plan, plan.HasPlaylistContext));
+            sb.AppendLine();
+            sb.Append(ChapterGenerator.FormatDropped(plan));
+            foreach (var w in plan.Warnings) sb.AppendLine("⚠ " + w);
+
+            int written = ChapterGenerator.WriteJobFile(jobPath, plan);
+            sb.AppendLine();
+            sb.AppendLine($"== 作业文件 ==  {jobPath}  共 {written} 条章节点（type=1）");
+            if (!plan.HasPlaylistContext)
+                sb.AppendLine("  说明：未给 --mpls 时 time 是从该 clip 首个 EP_map 入口点起算的时间；"
+                              + "只有播放列表 in_time 正好等于该入口点（单 PI 正片常见）才能直接 --marks-set。"
+                              + "更稳的做法：加 --mpls <mpls> 重新生成，时间会换算成真实播放列表时间轴并带上 PI 序号。");
+
+            // 自检：作业文件回读（条数 / 类型 / 时间），确认 --marks-set 能按同样语义解析
+            var back = ChapterGenerator.ReadJobFile(jobPath);
+            if (back.Count != plan.Entries.Count)
+                throw new InvalidDataException($"自检失败：作业文件回读 {back.Count} 行，期望 {plan.Entries.Count} 行");
+            for (int i = 0; i < back.Count; i++)
+            {
+                if (back[i].Type != 1)
+                    throw new InvalidDataException($"自检失败：作业文件第 {i + 1} 行 type={back[i].Type}，期望 1");
+                if (back[i].PlaylistTicks != plan.Entries[i].PlaylistTicks)
+                    throw new InvalidDataException(
+                        $"自检失败：作业文件第 {i + 1} 行时间 {back[i].PlaylistTicks}，期望 {plan.Entries[i].PlaylistTicks}");
+            }
+            sb.AppendLine($"自检：作业文件回读一致 ✓（{back.Count} 条，类型 / 时间均一致）");
+
+            sb.AppendLine();
+            sb.AppendLine("下一步（写回副本，不动源盘）：");
+            var mplsForExample = o.Mpls ?? @"<播放列表.mpls>";
+            sb.AppendLine($"  BDTool.exe --marks-set \"{mplsForExample}\" \"{jobPath}\" \"<输出.mpls>\" \"<报告>\"");
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine();
+            sb.AppendLine("ERROR: " + ex.Message);
+            exit = 2;
+        }
+
+        sw.Stop();
+        sb.AppendLine();
+        sb.AppendLine($"耗时 {sw.Elapsed.TotalSeconds:F1} s");
+        var text = sb.ToString();
+        try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+        Console.Write(text);
+        WriteReport(reportPath, text);
+        Shutdown(exit);
+    }
+
+    /// <summary>
+    /// `--autochapters-apply &lt;mpls&gt; &lt;m2ts&gt; &lt;clpi目录&gt; &lt;报告&gt; [选项]`：
+    /// 现场检测并直接把章节写回该 MPLS（先备份 &lt;mpls&gt;.bak），只改 PlayListMark 段；写完 --marks 回读校验。
+    /// 退出码：0 成功；2 参数 / 检测 / 写回错误（失败不留半成品、不删备份）。
+    /// </summary>
+    private void RunAutoChaptersApply(string[] argv)
+    {
+        var sb = new StringBuilder();
+        int exit = 0;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var mplsPath = argv[1];
+        var m2tsPath = argv[2];
+        var clpiDir = argv[3];
+        var reportPath = argv[4];
+
+        try
+        {
+            if (!File.Exists(mplsPath))
+                throw new InvalidDataException($"MPLS 不存在：{mplsPath}");
+            if (!File.Exists(m2tsPath))
+                throw new InvalidDataException($"m2ts 不存在：{m2tsPath}");
+            if (!Directory.Exists(clpiDir) && !File.Exists(clpiDir))
+                throw new InvalidDataException($"CLPI 目录不存在：{clpiDir}");
+            var o = ParseAutoChapterOptions(argv, 5, allowMpls: false);
+
+            var clip = ChapterGenerator.NormalizeClip(m2tsPath);
+            var oldSec = PlaylistMarks.ReadSection(mplsPath);
+            int oldChapters = oldSec.Marks.Count(m => m.Type == 1);
+
+            sb.AppendLine("== 自动章节：检测 → 生成 → 写回 MPLS（先备份 .bak，只改 PlayListMark 段） ==");
+            sb.AppendLine($"MPLS       : {mplsPath}");
+            sb.AppendLine($"m2ts       : {m2tsPath}（clip {clip}）");
+            sb.AppendLine($"CLPI       : {clpiDir}");
+            sb.AppendLine($"参数       : {DescribeAutoChapterOptions(o)}");
+            sb.AppendLine($"原章节     : {oldChapters} 个（MPLS 原有 mark {oldSec.Count} 个）");
+            sb.AppendLine();
+
+            var scan = SceneScan.Scan(m2tsPath, o.Scan, line => { sb.AppendLine(line); RunLog.Append(line); });
+            sb.AppendLine();
+            var clpiForOrigin = ChapterGenerator.ResolveClpi(clpiDir, clip);
+            long originTicks = ChapterGenerator.ReadEpMap(clpiForOrigin)[0];
+            AppendScanStats(sb, scan, originTicks);
+            sb.AppendLine();
+
+            var plan = ChapterGenerator.GenerateForPlaylist(mplsPath, clip, clpiDir, scan.Candidates, o.Gen,
+                                                            line => { sb.AppendLine(line); RunLog.Append(line); });
+            sb.AppendLine($"CLPI       : {plan.ClpiPath}（EP_map 入口点 {plan.EpEntries} 个）");
+            sb.AppendLine($"覆盖 PI    : {string.Join("/", plan.CoveredPlayItems.Select(x => "#" + (x + 1)))}");
+            sb.AppendLine();
+            sb.Append(ChapterGenerator.FormatPreview(plan, absolutePlaylist: true));
+            sb.AppendLine();
+            sb.Append(ChapterGenerator.FormatDropped(plan));
+            foreach (var w in plan.Warnings) sb.AppendLine("⚠ " + w);
+
+            if (plan.Entries.Count == 0)
+                throw new InvalidDataException("没有生成任何章节：拒绝写回（避免把原章节清空）");
+            var marks = PlanToMarks(plan);
+
+            // ---- 1. 备份 ----
+            var backup = NextAutoChapterBackupPath(mplsPath);
+            File.Copy(mplsPath, backup, overwrite: false);
+            string srcHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(mplsPath)));
+            string bakHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(backup)));
+            if (!srcHash.Equals(bakHash, StringComparison.Ordinal))
+                throw new InvalidDataException($"备份校验失败：{backup} 与原 MPLS SHA-256 不一致");
+
+            // ---- 2. 写临时文件 → 原子替换（PlaylistMarks.Write 内含段外字节逐字节自检）----
+            var temp = mplsPath + ".autochapters.tmp";
+            var log = new List<string>();
+            string summary;
+            try
+            {
+                summary = PlaylistMarks.Write(mplsPath, temp, marks, log.Add);
+                FileTransaction.MakeWritable(mplsPath);
+                File.Move(temp, mplsPath, overwrite: true);
+            }
+            catch
+            {
+                FileTransaction.TryDelete(temp);
+                throw;
+            }
+
+            // ---- 3. 回读（--marks 同路径）----
+            var backSec = PlaylistMarks.ReadSection(mplsPath);
+            var timeline = PlaylistTimeline.Build(mplsPath);
+            int newChapters = backSec.Marks.Count(m => m.Type == 1);
+            sb.AppendLine();
+            sb.AppendLine("== 写回结果 ==");
+            sb.AppendLine($"  备份：{backup}（SHA-256 已核对）");
+            sb.AppendLine($"  {summary}");
+            long srcLen = new FileInfo(backup).Length;
+            long dstLen = new FileInfo(mplsPath).Length;
+            sb.AppendLine($"  文件：{srcLen} → {dstLen} 字节（{(dstLen >= srcLen ? "+" : "")}{dstLen - srcLen}；"
+                          + $"原 mark {oldSec.Count} → {backSec.Count} 个）");
+            foreach (var l in log) sb.AppendLine("  " + l);
+            if (newChapters != marks.Count)
+                throw new InvalidDataException($"回读失败：{newChapters} 个章节点，期望 {marks.Count}");
+            sb.AppendLine($"  回读：{newChapters} 个章节点 ✓");
+            sb.AppendLine();
+            sb.AppendLine("== --marks 回读（播放列表时间轴） ==");
+            bool timeOk = backSec.Marks.Count == plan.Entries.Count;
+            for (int i = 0; i < backSec.Marks.Count; i++)
+            {
+                var m = backSec.Marks[i];
+                var mapped = PlaylistMarks.ToPlaylistTicks(timeline, m.PlayItemId, m.TimeTicks);
+                string t = mapped is long tt ? PlaylistMarks.FormatTime(tt) : "--:--:--.---";
+                string note = "";
+                if (i < plan.Entries.Count)
+                {
+                    if (mapped is long tt2 && tt2 != plan.Entries[i].PlaylistTicks)
+                    {
+                        timeOk = false;
+                        note = $"  ⚠ 与生成计划 {PlaylistMarks.FormatTime(plan.Entries[i].PlaylistTicks)} 不一致";
+                    }
+                }
+                sb.AppendLine($"  #{i + 1}  PI#{m.PlayItemId + 1}  {t}  type={m.Type}  mark_time_stamp(45kHz)={m.TimeTicks / 2}{note}");
+            }
+            if (!timeOk)
+                throw new InvalidDataException("回读时间与生成计划不一致（写回结果不可信，请用备份还原）");
+            sb.AppendLine("  自检：--marks 回读时间与生成计划逐条一致 ✓");
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine();
+            sb.AppendLine("ERROR: " + ex.Message);
+            exit = 2;
+        }
+
+        sw.Stop();
+        sb.AppendLine();
+        sb.AppendLine($"耗时 {sw.Elapsed.TotalSeconds:F1} s");
+        var text = sb.ToString();
+        try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+        Console.Write(text);
+        WriteReport(reportPath, text);
+        Shutdown(exit);
+    }
+
+    /// <summary>给 &lt;mpls&gt;.bak 找第一个不存在的备份名（.bak / .bak2 / …），不覆盖已有备份。</summary>
+    private static string NextAutoChapterBackupPath(string mplsPath)
+    {
+        var candidate = mplsPath + ".bak";
+        for (int i = 2; File.Exists(candidate) && i <= 99; i++)
+            candidate = mplsPath + $".bak{i}";
+        return candidate;
     }
 
     private static void Dump(string path, string outFile)

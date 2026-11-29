@@ -26,7 +26,7 @@
 |---|---|
 | `--help` | 分类命令速查，退出码 0 |
 | `--version` | 程序版本、编译时间、运行时 |
-| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / **TrueHD 注入后校验闭环（major sync CRC / 参数一致性 / AU 逐字节 / ffprobe）** / SUP 时间轴偏移 / PGS 边界规则 / PGS HDR 调色板 / 在线更新纯逻辑 / 静音 AC-3 合成 / SSIF 重新交织 / 结构修复（MPLS 2.1 STN_table_SS 同步与拒绝、二级引用重编号、index·MovieObject·BDJO）/ **MPLS 无损裁切（V 组：in/out 与时长、入点吸附 IRAP、mark 删除/前移、肉酱盘跨 PI、越界、多角度、SubPath/扩展块保护）**（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
+| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / **TrueHD 注入后校验闭环（major sync CRC / 参数一致性 / AU 逐字节 / ffprobe）** / SUP 时间轴偏移 / PGS 边界规则 / PGS HDR 调色板 / 在线更新纯逻辑 / 静音 AC-3 合成 / SSIF 重新交织 / 结构修复（MPLS 2.1 STN_table_SS 同步与拒绝、二级引用重编号、index·MovieObject·BDJO）/ **MPLS 无损裁切（V 组：in/out 与时长、入点吸附 IRAP、mark 删除/前移、肉酱盘跨 PI、越界、多角度、SubPath/扩展块保护）** / **章节自动生成（W 组：黑场/静音/scene 解析与配对、最小间隔合并、EP_map 吸附与去重、作业文件→PlayListMarks 回读闭环、首章偏移）**（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
 | `--dump <作业文件>` | 扫描盘结构，列出所有播放列表与其流（作业文件两行：BDMV 路径、报告路径） |
 | `--diag <BDMV> <报告>` | 盘类型诊断：单片盘 / 肉酱盘 / 3D 盘，附播放列表明细与 clip 复用统计 |
 | `--verify <BDMV> <报告>` | 完整性检查：每个 clip 实际包数 vs CLPI 声明，发现截断或替换 |
@@ -74,6 +74,8 @@
 |---|---|
 | `--marks <mpls> <报告>` | 列出播放列表的章节 / 链接标记（类型、PlayItem、播放列表时间轴时间、时长；末尾附可直接复用的作业文件块） |
 | `--marks-set <mpls> <作业文件> <输出mpls> <报告>` | 按作业文件重写 PlayListMark 段：整片时间自动换算到 (PlayItem, PI 内时间)，只改该段与头部地址，写完自检 |
+| `--autochapters <m2ts> <clpi目录> <输出作业文件> <报告> [选项]` | **章节自动生成（只检测、不改盘）**：ffmpeg blackdetect / silencedetect（可选 scene）→ 候选章节点，吸附 CLPI EP_map 入口点、去重 + 最小间隔合并，输出预览表（时间 / 来源 / 吸附损失）与 `--marks-set` 兼容的作业文件；`--mpls <mpls>` 时时间换算到真实播放列表时间轴 |
+| `--autochapters-apply <mpls> <m2ts> <clpi目录> <报告> [选项]` | 章节自动生成并**直接写回** MPLS：先备份 `<mpls>.bak`，只改 PlayListMark 段，写完用 `--marks` 同路径回读逐条核对时间（失败不留半成品） |
 
 MPLS 级无损裁切（去片头 / 片尾）：
 
@@ -257,7 +259,45 @@ BDTool.exe --marks "Y:\build\BDMV\PLAYLIST\00001.mpls" check.txt
 - **自检**：写完先写到临时文件 → 重读核对 PI 数量与 in/out、时间轴总长、mark 字段、SubPath 与
   扩展段字节、头部地址，任一项不过即删除临时文件、不落成品（退出码 2）。
 
-### 7. 字幕时间轴整体偏移（SUP / PGS）
+### 7. 章节自动生成（黑场 / 静音 → 章节，`--autochapters` / `--autochapters-apply`）
+
+自制盘、合并盘、裁切后的盘往往没有章节；零售盘也可以用它检查"章节是否卡在剧情点上"。
+工具用 ffmpeg 扫黑场（`blackdetect`）与静音（`silencedetect`，可选镜头切换 `scene`），
+把候选点吸附到 CLPI EP_map 的入口点后写成 MPLS 的 PlayListMark：
+
+```
+# 1) 只生成：输出预览表 + 与 --marks-set 兼容的作业文件（不改盘）
+#    真实播放列表时间轴需要 --mpls（时间会换算成播放列表时间，并带 PI 序号）
+BDTool.exe --autochapters "X:\盘\BDMV\STREAM\00006.m2ts" "X:\盘\BDMV\CLIPINF" ^
+           auto_job.txt auto_report.txt --mpls "X:\盘\BDMV\PLAYLIST\00001.mpls"
+
+# 2) 写回副本（源盘只读）：先 --marks-set 写副本，或直接 --autochapters-apply 写就地副本
+BDTool.exe --autochapters-apply "Y:\build\BDMV\PLAYLIST\00001.mpls" ^
+           "X:\盘\BDMV\STREAM\00006.m2ts" "X:\盘\BDMV\CLIPINF" auto_apply.txt
+
+# 3) 回读确认
+BDTool.exe --marks "Y:\build\BDMV\PLAYLIST\00001.mpls" check.txt
+```
+
+- **检测与候选**：黑场取 `black_end`（画面恢复处）；黑场结束与紧随其后（≤2 s）的静音结束配对，
+  置信度最高；未配对的黑场也作为候选；只有静音时默认要求静音 ≥2 s（`--silence-only-min`，短对话间隙
+  不算场景边界）；`--scene` 可额外用镜头切换补候选（离已有候选 <0.75 s 的自动去重）。
+- **吸附 EP_map**：每个候选吸附到最近入口点（等距取较早），超过 `--snap-max`（默认 2 s）时退而取
+  前一个入口点（`--snap-fallback` 默认 10 s 内）；附近没有入口点的候选直接丢弃并在报告列出，
+  **不把未对齐关键帧的时间写进 MPLS**。报告逐条给出吸附损失（毫秒）。
+- **最小间隔与首章**：首章固定 00:00:00（`--first-offset` 可整体后移，跳片头用），相邻章节默认
+  ≥60 s（`--min-gap`），太近的按置信度合并；吸附到同一入口点的去重。输出预览表（时间 / 来源 / 吸附损失）
+  与被丢弃候选的原因。
+- **两种写回**：`--autochapters` 只写作业文件（与 `--marks-set` 的 `type|playitem|time|pid|duration` 兼容）；
+  `--autochapters-apply` 先备份 `<mpls>.bak`（已存在则 `.bak2`…），`PlaylistMarks.Write` 写完做段外
+  逐字节自检，再按 `--marks` 语义回读每条时间与生成计划逐条比对，失败不落成品。
+- **与 `--trim` 协同**：裁切后的播放列表 in_time 变晚；给 `--mpls` / `--autochapters-apply` 时会自动
+  丢弃 PI 入点之前的候选，首章仍从新 00:00:00 开始，其余章节时间按新时间轴换算。
+- 大文件实测速度：1h49m / 24 GB 的 1080p 正片，黑场扫描约 3–4 分钟、静音扫描约 1.5 分钟
+  （CPU 解码约 40× 实时）；只写 mark 段，不重编码、不动 M2TS/CLPI。
+- 已知限制见"五、已知限制"。
+
+### 8. 字幕时间轴整体偏移（SUP / PGS）
 
 字幕与画面差半秒到几秒时，用 `--sup-shift` 把整份 SUP 的所有时间戳整体前移 / 后移，不必重新做字幕：
 
@@ -281,7 +321,7 @@ BDTool.exe --sup sup_job.txt
 - 偏移量非数字 / 输入文件不存在 / 输出路径与输入相同 → 退出码 2，且不产出输出文件（先写临时文件，自检通过才改名）。
 - 合成数据自检覆盖该能力（`--selftest` 的 I 组）。
 
-### 8. UHD 字幕 HDR 调色板转换（`--sup-hdr`）
+### 9. UHD 字幕 HDR 调色板转换（`--sup-hdr`）
 
 UHD HDR 盘（HDR10）的字幕调色板要按 **BT.2020 + PQ（SMPTE ST 2084）** 编码，参考白约 203 nits；
 把 SDR（BT.709/601）字幕直接塞进 UHD 盘，播放机按 PQ 解读后字幕会偏暗/偏色。`--sup-hdr` 只重写
@@ -313,7 +353,7 @@ BDTool.exe --sup-hdr in.sup out.sup hdr.txt --ref-white 203 --peak 1000 --bt709
   203 nits 默认输出 Y=143（0x8F，≈201 nits），`--ref-white 150` 时输出 Y=136 与零售盘白点一致。
 - 自检覆盖：`--selftest` 的 Q 组（Q1 PQ 白点 / Q2 往返色差 / Q3 透明项不变 / Q4 灰阶单调 / Q5 限幅）。
 
-### 9. 版本检测 / 在线更新
+### 10. 版本检测 / 在线更新
 
 ```
 # 只查（不下载、不碰安装目录）：退出码 0 无更新 / 1 有更新 / 3 检查失败
@@ -395,7 +435,7 @@ BDTool.exe --update --yes
 **安装目录建议**：更新只删除目标目录的**顶层旧文件**（子目录保留不碰），但顶层无关文件会被当作旧版本文件替换掉，
 所以请把 BDTool 装在独立目录（默认 `C:\BDTool`），不要把别的程序 / 素材直接堆在它的顶层。
 
-### 10. 盘结构检查（`--refs`）与 3D 扩展诊断（`--mplsx`）
+### 11. 盘结构检查（`--refs`）与 3D 扩展诊断（`--mplsx`）
 
 ```
 BDTool.exe --refs "X:\盘\BDMV" refs.txt     # index 标题 → 影片对象/BDJO → 播放列表
@@ -514,6 +554,19 @@ type|playitem|time|pid|duration
 · --trim 裁掉整个 PI 时会对 SubPath 的 sync_PlayItem_id 重编号并把新首 PI 的 connection_condition
   5/6 归一为 1；菜单/播放器里"按章节序号""按 mark 序号"的引用（index.bdmv / MovieObject / IG 菜单）
   不检查也不重写，裁切后章节序号会前移，需要人工复核
+· 章节自动生成（--autochapters / --autochapters-apply）是启发式检测，不是"理解剧情"：黑场/静音只能
+  覆盖一部分场景边界（实测 1h49m 动画电影 20 个零售章节里 8 个落在 15 s 内），静音密集的对话/动作片
+  会多出候选；请先看预览表（时间 / 来源 / 吸附损失）再用 --silence-only-min / --min-gap / --scene 收紧，
+  确认后再 --marks-set / --autochapters-apply 写回
+· 自动章节的时间换算：给 --mpls（或 --autochapters-apply 的位置参数）才用真实播放列表时间轴；只给
+  m2ts + CLPI 时作业文件以该 clip 首个 EP_map 入口点为 0 点，只有"单 PI 正片且 in_time 正好等于该入口点"
+  才能直接 --marks-set
+· 肉酱盘 / 多 PI 播放列表：只对引用了该 m2ts 的 PlayItem 生成章节，其余片段没有自动章节（报告会警告）；
+  多角度 PlayItem 直接拒绝。章节吸附到 EP_map 入口点有 512 tick（5.69 ms）量化误差，报告里的"吸附损失"
+  相对检测到的时间（ffmpeg -copyts 的帧时间戳，通常 <100 ms）
+· 自动章节只改 PlayListMark 段：不重建 / 不检查菜单（IG）、MovieObject、index 里对章节序号或标题的引用
+· 检测耗时按解码速度算（1080p h264 约 40× 实时，UHD / HEVC 更慢）；--autochapters-apply 每次都会重新检测，
+  批量盘建议先 --autochapters 出作业文件、人工调好后再 --marks-set
 · 肉酱盘多入口：每个入口播放列表需要各自切分一次（--mplsall 只处理"纯引用已注入 clip"的列表）
 · DTS-HD MA 注入已验证无损，但只支持带核心帧的 MA 流
 · 杜比视界增强层（0x1015）只透传，不解析
@@ -562,6 +615,10 @@ src/Engine/
   PlaylistMarks.cs  章节标记（PlayListMark）读写：14 字节/项，只改 mark 段 + 头部地址，段外逐字节校验
   MplsTrim.cs       MPLS 级无损裁切（--trim）：PlayItem in/out + mark 平移/删除；入点吸附 CLPI EP_map 的 IRAP；
                     肉酱盘跨 PI 换算与 PI 删除；SubPath sync_id 重编号 / 扩展块保护；写完回读自检
+  SceneScan.cs      章节候选检测（--autochapters）：ffmpeg blackdetect / silencedetect / scene 输出解析，
+                    "黑场结束 + 紧随的静音结束"配对、置信度评分、近点去重；-copyts 保持 PTS 与 EP_map 同域
+  ChapterGenerator.cs 候选点 → PlayListMark：EP_map 入口点吸附（最近点 + 前一个入口点兜底）、最小间隔合并、
+                    同一入口点去重、首章 00:00:00 / --first-offset；播放列表时间轴换算、预览表、作业文件读写
   BuildRunner.cs    构建流程编排
   IsoRunner.cs      ISO 封装（调 ImgBurn）
   CompareReport.cs  成品对比
