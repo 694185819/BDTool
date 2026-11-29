@@ -13,7 +13,7 @@ public partial class App : Application
     /// <summary>已实现的命令名（用于区分“未知命令”和“参数不足”，与 --help 列表一致）。</summary>
     private static readonly HashSet<string> KnownCommands = new(StringComparer.Ordinal)
     {
-        "--dump", "--diag", "--verify", "--ssifcheck", "--ssifrebuild", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--mkac3", "--mkac3silent", "--sup", "--sup-shift", "--pidscan", "--refs",
+        "--dump", "--diag", "--verify", "--ssifcheck", "--ssifrebuild", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--mkac3", "--mkac3silent", "--sup", "--sup-shift", "--pidscan", "--refs", "--mplsx",
         "--apply2", "--iso", "--guibuild", "--plan", "--split", "--injectclips", "--finish", "--mplsall",
         "--inject3d", "--selftest", "--marks", "--marks-set",
         "--check-update", "--update", "--apply-update",
@@ -115,6 +115,7 @@ public partial class App : Application
             L.T("help.cmdSupShift"),
             L.T("help.cmdPidScan"),
             L.T("help.cmdRefs"),
+            L.T("help.cmdMplsX"),
             L.T("help.cmdApply2"),
             L.T("help.cmdInject3d"),
             L.T("help.cmdIso"),
@@ -1187,7 +1188,8 @@ public partial class App : Application
             Shutdown(0);
             return;
         }
-        // 编码器往返自检： BDTool.exe --igrt <m2ts> <报告>
+        // 引用检查： BDTool.exe --refs <BDMV> <报告>
+        // index.bdmv 标题 → 影片对象 / BDJO → 播放列表；自动识别 BD-J 盘（引用在 BDJO/JAR，不在 MovieObject）。
         if (e.Args.Length >= 3 && e.Args[0] == "--refs")
         {
             var sb = new StringBuilder();
@@ -1201,6 +1203,18 @@ public partial class App : Application
                 sb.AppendLine("ERROR: " + ex);
             }
             WriteReport(e.Args[2], sb.ToString());
+            Shutdown(0);
+            return;
+        }
+
+        // MPLS 扩展段结构 dump： BDTool.exe --mplsx <mpls> <报告>
+        // 2.1 STN_table_SS（3D 二级音视频表）/ 2.2 SubPath / 3.5 HDR 静态元数据；只读诊断。
+        if (e.Args.Length >= 3 && e.Args[0] == "--mplsx")
+        {
+            string text;
+            try { text = MplsExtDump.Run(e.Args[1]); }
+            catch (Exception ex) { text = "ERROR: " + ex; }
+            WriteReport(e.Args[2], text.EndsWith('\n') ? text : text + Environment.NewLine);
             Shutdown(0);
             return;
         }

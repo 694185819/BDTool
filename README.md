@@ -26,7 +26,7 @@
 |---|---|
 | `--help` | 分类命令速查，退出码 0 |
 | `--version` | 程序版本、编译时间、运行时 |
-| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / SUP 时间轴偏移 / PGS 边界规则 / 在线更新纯逻辑 / 静音 AC-3 合成 / SSIF 重新交织（版本比较、API+Atom 解析、失败分类、缓存、zip+sha256；合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
+| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / SUP 时间轴偏移 / PGS 边界规则 / 在线更新纯逻辑 / 静音 AC-3 合成 / SSIF 重新交织 / 结构修复（MPLS 2.1 STN_table_SS 同步与拒绝、二级引用重编号、index·MovieObject·BDJO）（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
 | `--dump <作业文件>` | 扫描盘结构，列出所有播放列表与其流（作业文件两行：BDMV 路径、报告路径） |
 | `--diag <BDMV> <报告>` | 盘类型诊断：单片盘 / 肉酱盘 / 3D 盘，附播放列表明细与 clip 复用统计 |
 | `--verify <BDMV> <报告>` | 完整性检查：每个 clip 实际包数 vs CLPI 声明，发现截断或替换 |
@@ -41,7 +41,8 @@
 | `--sup <作业文件>` | SUP 字幕文件信息（作业文件两行：SUP 路径、报告路径） |
 | `--sup-shift <输入SUP> <输出SUP> <偏移毫秒> <报告>` | SUP（PGS）字幕时间轴整体偏移：按显示集整组平移 PTS/DTS（负数 = 提前），整组时间 ≤ 0 的显示集连 PCS/ODS 一起丢弃；写完自检段字节与单调性 |
 | `--pidscan <m2ts> <报告>` | PID 包数统计 |
-| `--refs <BDMV> <报告>` | 引用检查：clip ↔ 播放列表 ↔ 影片对象依赖 |
+| `--refs <BDMV> <报告>` | 引用检查：index 标题 → 影片对象 / BDJO → 播放列表（自动识别 BD-J 盘；MovieObject 里 PlayPL 的立即数与 GPR 数据流都会解析，动态目标单独标注） |
+| `--mplsx <mpls> <报告>` | MPLS 扩展段结构 dump：2.1 STN_table_SS（逐 PlayItem 的 PG/IG 项与 3D 标志）、2.2 SubPath（type 8/9 与 clip）、3.5 UHD 静态元数据（HDR 类型 / maxCLL / maxFALL）；无扩展段时明确指出 |
 | `--apply2 <作业文件>` | **核心**：单段注入（字幕/音轨/删轨 + 重建 CLPI/MPLS） |
 | `--inject3d <作业文件> <报告>` | **3D 一键双路**：2D 路径照旧注入 m2ts；3D 路径不再在 SSIF 上原地插包，而是用"注入后的 base m2ts + 原 SSIF 的 dependent 视图"按原 6144 字节交织块结构**重新交织**（base 视图与 m2ts 逐包一致、dep 视图原样保留），并更新 2D/3D 播放列表与 CLPI |
 | `--iso <作业文件>` | ISO 封装（UDF 2.50 + 自动补 CERTIFICATE） |
@@ -324,6 +325,36 @@ BDTool.exe --update --yes
 **安装目录建议**：更新只删除目标目录的**顶层旧文件**（子目录保留不碰），但顶层无关文件会被当作旧版本文件替换掉，
 所以请把 BDTool 装在独立目录（默认 `C:\BDTool`），不要把别的程序 / 素材直接堆在它的顶层。
 
+### 8. 盘结构检查（`--refs`）与 3D 扩展诊断（`--mplsx`）
+
+```
+BDTool.exe --refs "X:\盘\BDMV" refs.txt     # index 标题 → 影片对象/BDJO → 播放列表
+BDTool.exe --mplsx "X:\盘\BDMV\PLAYLIST\00002.mpls" mplsx.txt   # 扩展段结构 dump
+```
+
+`--refs` 按 libbluray 的 `index.bdmv` / `MovieObject.bdmv` / `BDJO` 布局解析：
+
+- `index.bdmv`：FirstPlayback / TopMenu / 每个标题的 `object_type`（**1=HDMV、2=BD-J**）、
+  HDMV 的影片对象号 `id_ref` 或 BD-J 的 BDJO 名字；
+- `MovieObject.bdmv`：逐对象、逐命令解析 `PlayPL / PlayPL_PI / PlayPL_PM / LinkPI`，
+  playlist 号取命令 `dst`（32 位）；对 `dst` 是 GPR 的情况做静态数据流求值（MOVE/ADD/SUB…），
+  运行期才能确定的单独标“动态”；标题的播放列表按 `JumpObject/CallObject/JumpTitle/CallTitle` 求可达；
+- **BD-J 盘**：index 中存在 `object_type=2` 的标题，或 `BDMV/BDJO`、`BDMV/JAR` 有内容时识别为 BD-J，
+  报告会明确写“引用关系来自 BDJO 的 accessible_playlists（以及 JAR 内 Java 应用），不在 MovieObject”，
+  并区分 `access_to_all_flag=1`（Java 可访问全部播放列表，静态不可枚举）与显式列出两种形态——
+  不会再把 BD-J 盘的播放列表误报成“未被任何影片对象引用”。
+
+`--mplsx` 只读 dump MPLS 的扩展数据段（`extension_data_start_address` 指向的块表）：
+
+- `2.1 STN_table_SS`：逐 PlayItem 的表长、主视频（MVC 依赖视图）项、PG 项数/标志
+  （`is_SS_PG / is_top_AS / is_bottom_AS / offset_sequence_id`）、IG 项（3D 菜单左右眼）、尾部对齐；
+- `2.2 SubPath entries extension`：子路径 type 与 SubPlayItem 的 clip；
+- `3.5 Static metadata`：UHD 的 HDR 类型与 maxCLL / maxFALL；
+- 无扩展段时直接报“无 ExtensionData”，不会把非 3D 播放列表当成 3D。
+
+> 写入侧的安全边界（见下面「已知限制」）：3D 播放列表追加字幕时会同步 2.1 的 PG 数组；
+> 若 2.1 形态无法按已知布局完整解析，`--apply2` / `--inject3d` 的字幕注入会明确**拒绝**而不是写出可能损坏的盘。
+
 ---
 
 ## 三、作业文件格式
@@ -398,7 +429,10 @@ type|playitem|time|pid|duration
 · 注入后 base 块预算按包数比例缩放（相对原盘块边界最多平移约 0.1%，块上限 / 交替 / 6144 对齐都保持）；
   未注入时重新交织与原盘 SSIF 逐字节相同
 · 注入后新 SSIF 的最后一个 extent 允许是部分交织单位（base m2ts 包数不一定是 32 的倍数），不影响解复用
-· 3D 的 MPLS 扩展数据（SSIF 相关）只原样保留，不重算
+· 3D 的 MPLS 扩展数据：2.1（STN_table_SS）在给 PG 计数 +1 时会同步插入 PG 项并修正表长/32 位对齐/
+  扩展块长度/块地址/ext_pos；2.2 与 3.5 原样保留。若 2.1 的形态无法按已知布局完整解析（IG 段/尾部对齐/
+  计数与基础 STN 不一致），追加字幕会被拒绝并提示用 --inject3d；含 2.1 的播放列表删除主视频/字幕/菜单/DV
+  同样拒绝（只允许删音轨类）。含 PiP 字幕（number_of_PiP_PG_textST_stream_entries_plus>0）的 STN 追加/删除一律拒绝
 · 章节标记（--marks-set）只重写 PlayListMark 段，不检查 / 重建菜单（IG）或 MovieObject 里对章节序号的引用
 · 肉酱盘多入口：每个入口播放列表需要各自切分一次（--mplsall 只处理"纯引用已注入 clip"的列表）
 · DTS-HD MA 注入已验证无损，但只支持带核心帧的 MA 流
@@ -432,7 +466,12 @@ src/Engine/
   ClpiRebuild.cs    CLPI 重建
   ClpiAdjust.cs     CLPI 微调
   MplsParser.cs     播放列表解析
-  BdmvWriter.cs     MPLS/CLPI 写入（STN 追加、删除）
+  MplsExtensions.cs MPLS 扩展段（ExtensionData）解析/重写 + 基础 PlayItem 只读布局
+  StnTableSs.cs     STN_table_SS（2.1）解析 / 追加 PG 项 / 32 位对齐与表长修正
+  MplsExtDump.cs    --mplsx：2.1 / 2.2 / 3.5 扩展块结构 dump
+  NavParser.cs      index.bdmv / MovieObject.bdmv / BDJO 解析 + MovieObject 静态数据流
+  ReferenceScan.cs  --refs：标题→影片对象/BDJO→播放列表、clip→播放列表引用
+  BdmvWriter.cs     MPLS/CLPI 写入（STN 追加/删除；2.1 同步、二级引用重编号、写前写后自检）
   PlaylistMarks.cs  章节标记（PlayListMark）读写：14 字节/项，只改 mark 段 + 头部地址，段外逐字节校验
   BuildRunner.cs    构建流程编排
   IsoRunner.cs      ISO 封装（调 ImgBurn）
@@ -446,7 +485,8 @@ src/Engine/
   LanguageDetect.cs 语言识别
   UpdateChecker.cs  版本检测（GitHub releases/latest、版本比较、下载 + sha256/zip 校验）
   SelfUpdater.cs    自更新替换器（自举到 %TEMP%、--apply-update、等待进程、备份/回滚、update.log）
-  M2tsProbe.cs / PgsReader.cs / ReferenceScan.cs
+  M2tsProbe.cs / PgsReader.cs
+  SelfTest.cs / SelfTest.Ext.cs  核心算法自检（含结构修复的 N 组）
 src/MainWindow.xaml(.cs)  GUI
 src/App.xaml.cs           命令行入口
 ```

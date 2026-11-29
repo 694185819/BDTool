@@ -28,11 +28,13 @@ namespace BDTool.Engine;
 ///      时长向上取整（纯合成数据，不依赖 ffmpeg）
 ///   M. SSIF 重新交织（SsifRebuilder）—— 两路独立 ATS + 6144 字节块交替的结构分析、dep 视图提取、
 ///      原盘回归逐字节复现、注入后 base 视图 = 新 m2ts / dep 视图 = 原 SSIF / 块结构保持、--ssifcheck 的 dep 比对
+///   N. 结构修复 —— MPLS 扩展段 2.1（STN_table_SS）解析与追加同步/拒绝、删轨时二级引用重编号、
+///      3D 盘删流保护、index.bdmv / MovieObject.bdmv / BDJO 正确偏移与 BD-J 识别、--mplsx 文本
 ///
 /// 输出约定：每项一行 "✓ 名称" 或 "✗ 名称 — 原因"；素材缺失的检查记 "⚠ 跳过 名称 — 原因"；
 /// 末尾汇总 "通过 X / 失败 Y"。临时文件全部放在 %TEMP%\bdtool_selftest\ 下，结束时删除。
 /// </summary>
-public static class SelfTest
+public static partial class SelfTest
 {
     /// <summary>m2ts 记录长度：4 字节 ATS + 188 字节 TS 包。</summary>
     private const int RecordSize = 192;
@@ -89,6 +91,7 @@ public static class SelfTest
             RunUpdate(c, tempDir);
             RunSilentAc3(c, tempDir);
             RunSsifRebuild(c, tempDir);
+            RunStructure(c, tempDir, kiki);
         }
         catch (Exception ex)
         {

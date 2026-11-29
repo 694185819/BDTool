@@ -1,4 +1,83 @@
-﻿## v0.6.0
+﻿## v0.6.1
+
+基于开源代码深挖（`docs/deep-bluray-repos.md`、`docs/deep-media-repos.md`）修正三处结构性缺陷。
+
+### 修复：`--refs` 的 index / MovieObject 解析偏移全错
+
+index.bdmv 之前读的是 AppInfo 内部字段，MovieObject 把 data_len 当成对象表地址，
+PlayPL 取错操作数字段——导致所有盘都报"影片对象 0 个 / 未被任何影片对象引用"。
+现在按 libbluray 的字段布局重写，并新增 **BD-J 识别**：
+BD-J 盘的播放列表引用在 BDJO 的 accessible_playlists，不在 MovieObject，报告会明确区分。
+
+（同时纠正调研报告一处错误：index 里 object_type 是 1=HDMV、2=BD-J。）
+
+### 修复：3D 盘加字幕未同步 MPLS 的 STN_table_SS
+
+2.1 扩展段的 PG 数组没跟着变，读取端按基础 STN 的计数循环会多读 2/24 字节，
+3D 字幕或 PiP 可能失效。现在会同步 2.1 的 PG 数组并修正三层长度与对齐；
+形态无法可靠解析时**拒绝并报错**，不再静默产出可能坏掉的盘。
+新增 `--mplsx <mpls> <报告>` 查看扩展段结构。
+
+### 修复：删主音轨时二级引用留悬空
+
+`RemoveFromMpls` 现在会重编号 `sa_primary_audio_ref` / `sv_secondary_audio_ref` /
+`sv_pip_pg_ref`，写前写后双向校验引用范围。
+
+### 自检
+
+59 → **68 项**（新增 N 组：2.1 同步与拒绝、二级引用重编号、index/MovieObject/BDJO 偏移、BD-J 识别）
+## 未发布（结构修复）
+
+本轮修复三处结构性缺陷（依据 `docs/deep-bluray-repos.md` 的调研结论，并用真实盘逐字节验证）。
+
+### 修复：`--refs` 的 index.bdmv / MovieObject.bdmv 解析偏移全错（重要）
+
+- index.bdmv 原先读 AppInfo 内部字段（`b[42]/b[44]`）当 FirstPlayback/TopMenu 的影片对象号；
+  正确位置是 `index_start + 4` 起的 FirstPlayback / `+16` 起的 TopMenu，HDMV `id_ref` 分别在 `+10` / `+22`。
+- MovieObject.bdmv 原先把 `@40` 的 `data_len` 当对象表地址；正确是 `@40 data_len`、`@44 reserved`、
+  `@48 num_objects`、对象从 `@50` 开始，对象头 4 字节（3 位标志 + 13 位 padding + 16 位命令数），命令 12 字节。
+- PlayPL 判定重写为字节 0 的 `grp/sub_grp` 与字节 1 的 `branch_opt`；playlist 号取 `dst`（字节 4..7，32 位），
+  并按 `imm_op1/imm_op2` 位区分立即数 / 寄存器，对 GPR 做静态数据流求值（MOVE/ADD/SUB…），
+  无法静态确定的目标明确标注“动态”而不是当成 0。
+- 新增 index 标题 → 影片对象 → 播放列表的可达性（含 JumpObject/CallObject/JumpTitle/CallTitle）。
+- **BD-J 识别与 BDJO**：object_type 按 libbluray 为 **1=HDMV、2=BD-J**（旧调研里“1=BD-J”的说法是错的，
+  零售 HDMV 盘的 FirstPlayback/TopMenu 字节正是 `0x40…`）。BD-J 标题的播放列表引用来自
+  `BDJO` 的 `accessible_playlists`（`bdjo_parse.c` 布局），报告会明确写“这是 BD-J 盘，引用关系来自
+  BDJO/JAR，不能据此判断某播放列表未被引用”，并区分 `access_to_all_flag=1` 与显式列出两种形态。
+
+### 修复：3D 盘追加字幕不同步 MPLS 的 STN_table_SS（2.1）
+
+- 新增 MPLS 扩展段解析（`id1/id2/length/ext_data_start_address`，tsMuxer `parseExtensionData` 格式）。
+- `AppendPgToMpls` 检测到 2.1 时，同步在 STN_table_SS 的 PG 数组末尾插入一条 2 字节普通 PG 项
+  （`offset_sequence_id=0xFF`、`is_SS_PG/is_top_AS/is_bottom_AS=0`），并修正 STN_table_SS 表长、
+  32 位对齐、扩展块长度、后续块地址与 `ext_pos`；2.2 / 3.5 等其它块逐字节保留。
+- 若 2.1 的形态无法按已知布局完整解析（含 IG 段、尾部对齐、PG/IG 计数与基础 STN 不一致等），
+  **拒绝写入**并提示“请用 --inject3d 的重新交织路径”，绝不静默产出可能损坏的盘。
+- `RemoveFromMpls` 在含 2.1 时只允许删音轨类（主音轨/次音轨/次视频），删主视频/字幕/菜单/DV 会破坏
+  2.1 的数组计数 → 同样拒绝。
+- 含 PiP 字幕（`number_of_PiP_PG_textST_stream_entries_plus>0`）的 STN 追加/删除一律拒绝（旧代码插入点会错位）。
+
+### 修复：`RemoveFromMpls` 删主音轨不重编号二级引用
+
+删除后按 libbluray `mpls_parse.c` 的数组规则重映射：`sa_primary_audio_ref`（次音轨→主音轨）、
+`sv_secondary_audio_ref`（次视频→次音轨）、`sv_pip_pg_ref`（次视频→PiP 字幕）中指向被删索引的项移除、
+大于被删索引的项 -1，并重写 count/奇偶补齐；写前写后各回读自检，确认所有引用都落在计数范围内，
+自检失败会删除输出文件。
+
+### 新增命令 `--mplsx <mpls> <报告>`
+
+只读 dump MPLS 扩展段：块 id/地址/长度，2.1 STN_table_SS 的逐 PlayItem 表长、主视频/PG/IG 项、
+2.2 SubPath（type 8/9 与 clip 名）、3.5 UHD 静态元数据（HDR 类型 / maxCLL / maxFALL）；
+无扩展段时明确报“无 ExtensionData”。
+
+### 自检
+
+59 → 68 项：新增 N 组（2.1 解析/同步/拒绝、二级引用重编号、3D 删流保护、index/MovieObject/BDJO
+正确偏移与 BD-J 识别、--mplsx 文本、魔女宅急便真实盘回归）。
+
+---
+
+## v0.6.0
 
 本轮是"生态调研后的加固"，四项工作全部基于真实盘验证。
 

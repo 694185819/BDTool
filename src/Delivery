@@ -1,0 +1,8 @@
+﻿ERROR: System.IO.FileNotFoundException: Could not find file 'I:\[魔女宅急便][Kiki's'.
+File name: 'I:\[魔女宅急便][Kiki's'
+   at Microsoft.Win32.SafeHandles.SafeFileHandle.CreateFile(String fullPath, FileMode mode, FileAccess access, FileShare share, FileOptions options)
+   at Microsoft.Win32.SafeHandles.SafeFileHandle.Open(String fullPath, FileMode mode, FileAccess access, FileShare share, FileOptions options, Int64 preallocationSize, Nullable`1 unixCreateMode)
+   at System.IO.File.OpenHandle(String path, FileMode mode, FileAccess access, FileShare share, FileOptions options, Int64 preallocationSize)
+   at System.IO.File.ReadAllBytes(String path)
+   at BDTool.Engine.MplsExtDump.Run(String path) in C:\BDTool\src\Engine\MplsExtDump.cs:line 17
+   at BDTool.App.OnStartup(StartupEventArgs e) in C:\BDTool\src\App.xaml.cs:line 1215

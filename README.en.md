@@ -33,7 +33,7 @@ discs (SSIF/MVC), plus version checks and online self-update.
 |---|---|
 | `--help` | Categorized command reference; exit code 0 |
 | `--version` | Program version, build time, runtime |
-| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / SUP timeline shift / PGS boundary rules / online-update pure logic / silent AC-3 synthesis / SSIF re-interleave (version compare, API+Atom parsing, failure classification, cache, zip+sha256; synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
+| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / SUP timeline shift / PGS boundary rules / online-update pure logic / silent AC-3 synthesis / SSIF re-interleave / structural fixes (MPLS 2.1 STN_table_SS sync & refusal, secondary-reference renumbering, index·MovieObject·BDJO) (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
 | `--dump <job file>` | Scan the disc structure and list every playlist with its streams (job file: two lines — BDMV path, report path) |
 | `--diag <BDMV> <report>` | Disc-type diagnosis: single-segment / seamless-branching / 3D, with playlist details and clip-reuse statistics |
 | `--verify <BDMV> <report>` | Integrity check: actual packet count per clip vs. the count declared in CLPI; detects truncation or replacement |
@@ -48,7 +48,8 @@ discs (SSIF/MVC), plus version checks and online self-update.
 | `--sup <job file>` | SUP subtitle file information (job file: two lines — SUP path, report path) |
 | `--sup-shift <input SUP> <output SUP> <offset ms> <report>` | Shift the whole SUP (PGS) timeline: move each display set's PTS/DTS as a unit (negative = earlier); display sets that end up at/before time 0 are dropped as a whole (PCS and ODS together), then segment bytes and monotonicity are self-checked |
 | `--pidscan <m2ts> <report>` | PID packet-count statistics |
-| `--refs <BDMV> <report>` | Reference check: clip ↔ playlist ↔ movie object dependencies |
+| `--refs <BDMV> <report>` | Reference check: index titles → movie objects / BDJO → playlists (BD-J aware; PlayPL immediates and GPR data flow are resolved, runtime-only targets are labelled dynamic) |
+| `--mplsx <mpls> <report>` | Dump the MPLS ExtensionData: 2.1 STN_table_SS (per-PlayItem PG/IG entries and 3D flags), 2.2 SubPath (type 8/9 and clip), 3.5 UHD static metadata (HDR type / maxCLL / maxFALL); reports "no ExtensionData" when absent |
 | `--apply2 <job file>` | **Core**: single-segment injection (subtitle / audio / track removal + CLPI/MPLS rebuild) |
 | `--inject3d <job file> <report>` | **3D one-shot dual path**: the 2D path injects into the m2ts as before; the 3D path no longer splices into the SSIF in place — it **re-interleaves** the SSIF from the injected base m2ts plus the original dependent view using the original 6144-byte block layout (base view matches the m2ts packet for packet, dependent view is preserved as-is), then updates the 2D/3D playlists and CLPI |
 | `--iso <job file>` | ISO packaging (UDF 2.50 + automatic CERTIFICATE padding) |
@@ -415,6 +416,41 @@ left alone), but unrelated top-level files are replaced as old version files, so
 BDTool in a dedicated directory (the default `C:\BDTool`) and do not pile other programs or
 assets directly into its top level.
 
+### 2.8 Disc-structure check (`--refs`) and 3D extension diagnosis (`--mplsx`)
+
+```
+BDTool.exe --refs "X:\disc\BDMV" refs.txt     # index titles → movie objects/BDJO → playlists
+BDTool.exe --mplsx "X:\disc\BDMV\PLAYLIST\00002.mpls" mplsx.txt   # dump ExtensionData
+```
+
+`--refs` follows the libbluray `index.bdmv` / `MovieObject.bdmv` / `BDJO` layouts:
+
+- `index.bdmv`: FirstPlayback / TopMenu / each title's `object_type` (**1 = HDMV, 2 = BD-J**),
+  the HDMV movie-object reference `id_ref`, or the BD-J BDJO name;
+- `MovieObject.bdmv`: per object and command, `PlayPL / PlayPL_PI / PlayPL_PM / LinkPI` are
+  decoded with the playlist number taken from the 32-bit `dst`; register operands get a static
+  GPR data-flow evaluation (MOVE/ADD/SUB…), runtime-only targets are labelled dynamic; title
+  playlists are resolved through `JumpObject/CallObject/JumpTitle/CallTitle` reachability;
+- **BD-J discs**: recognised when the index has an `object_type=2` title or `BDMV/BDJO` /
+  `BDMV/JAR` have content. The report says explicitly that playlist references come from the
+  BDJO `accessible_playlists` (and the Java app inside the JAR), not from MovieObject, and
+  distinguishes `access_to_all_flag=1` (all playlists accessible, not statically enumerable)
+  from an explicit list — BD-J playlists are no longer misreported as "not referenced by any
+  movie object".
+
+`--mplsx` is a read-only dump of the MPLS ExtensionData blocks:
+
+- `2.1 STN_table_SS`: per-PlayItem table length, primary video (MVC dependent view), PG entry
+  count/flags (`is_SS_PG / is_top_AS / is_bottom_AS / offset_sequence_id`), IG entries (3D menu
+  eyes) and tail alignment;
+- `2.2 SubPath entries extension`: sub-path type and SubPlayItem clips;
+- `3.5 Static metadata`: UHD HDR type plus maxCLL / maxFALL;
+- with no extension segment it reports "no ExtensionData" instead of pretending the playlist is 3D.
+
+> Write-side safety boundary (see "Known limitations"): appending a subtitle to a 3D playlist
+> also updates the 2.1 PG array; if the 2.1 shape cannot be fully parsed with the known layout,
+> `--apply2` / `--inject3d` subtitle injection **refuses** instead of writing a possibly broken disc.
+
 ---
 
 ## 3. Job file format
@@ -500,7 +536,14 @@ falls back to `und` when written.
 · The final extent of a re-interleaved SSIF may be a partial interleave unit (the
   injected base m2ts packet count is not necessarily a multiple of 32); this does
   not affect demuxing
-· 3D MPLS extension data (SSIF-related) is preserved as-is, not recalculated
+· 3D MPLS extension data: when the PG count gets +1, 2.1 (STN_table_SS) is updated in step
+  (PG entry inserted, table length / 32-bit alignment / extension block length / block addresses /
+  ext_pos fixed); 2.2 and 3.5 are preserved byte for byte. If the 2.1 shape cannot be fully parsed
+  with the known layout (IG section / tail alignment / counts inconsistent with the base STN),
+  subtitle appending is refused and points at --inject3d; for playlists that carry 2.1, deleting
+  primary video / subtitles / menus / DV is refused too (only audio-type deletions are allowed).
+  STN append/remove is always refused when PiP subtitles are present
+  (number_of_PiP_PG_textST_stream_entries_plus > 0)
 · Playlist marks (--marks-set) only rewrite the PlayListMark section; references to
   chapter numbers inside menus (IG) or MovieObject are not checked or rebuilt
 · Multi-entry seamless-branching discs: each entry playlist has to be split
@@ -545,7 +588,13 @@ src/Engine/
   ClpiRebuild.cs    CLPI rebuild
   ClpiAdjust.cs     CLPI fine-tuning
   MplsParser.cs     playlist parsing
-  BdmvWriter.cs     MPLS/CLPI writing (STN append/remove)
+  MplsExtensions.cs MPLS ExtensionData parse/rebuild + read-only base PlayItem layout
+  StnTableSs.cs     STN_table_SS (2.1) parsing / PG entry append / 32-bit alignment and length fix
+  MplsExtDump.cs    --mplsx: dump of the 2.1 / 2.2 / 3.5 extension blocks
+  NavParser.cs      index.bdmv / MovieObject.bdmv / BDJO parsing + MovieObject static data flow
+  ReferenceScan.cs  --refs: title → movie object/BDJO → playlist, clip → playlist references
+  BdmvWriter.cs     MPLS/CLPI writing (STN append/remove; 2.1 sync, secondary-reference renumbering,
+                    pre/post-write self-checks)
   PlaylistMarks.cs  PlayListMark (chapters) read/write: 14 bytes per entry, only the mark
                     section + header addresses change, everything outside is byte-verified
   BuildRunner.cs    build flow orchestration
@@ -560,7 +609,8 @@ SsifCheck.cs      SSIF structure check (packet-level base view + ATS timeline + 
   LanguageDetect.cs language detection
   UpdateChecker.cs  version check (GitHub releases/latest, version comparison, download + sha256/zip verification)
   SelfUpdater.cs    self-update replacer (bootstrap to %TEMP%, --apply-update, process wait, backup/rollback, update.log)
-  M2tsProbe.cs / PgsReader.cs / ReferenceScan.cs
+  M2tsProbe.cs / PgsReader.cs
+  SelfTest.cs / SelfTest.Ext.cs  core algorithm self-test (including the N group for the structural fixes)
 src/MainWindow.xaml(.cs)  GUI
 src/App.xaml.cs           command-line entry point
 ```

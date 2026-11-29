@@ -812,8 +812,11 @@ public static class Strings
             "  --pidscan <m2ts> <报告>  PID 包数统计",
             "  --pidscan <m2ts> <report>  PID packet count statistics"),
         ["help.cmdRefs"] = (
-            "  --refs <BDMV> <报告>  引用检查：clip ↔ 播放列表 ↔ 影片对象依赖",
-            "  --refs <BDMV> <report>  Reference check: clip ↔ playlist ↔ movie object dependencies"),
+            "  --refs <BDMV> <报告>  引用检查：index 标题 ↔ 影片对象 / BDJO ↔ 播放列表（自动识别 BD-J 盘）",
+            "  --refs <BDMV> <report>  Reference check: index titles ↔ movie objects / BDJO ↔ playlists (BD-J aware)"),
+        ["help.cmdMplsX"] = (
+            "  --mplsx <mpls> <报告>  MPLS 扩展段结构 dump（2.1 STN_table_SS / 2.2 SubPath / 3.5 HDR），用于诊断 3D / UHD 盘",
+            "  --mplsx <mpls> <report>  Dump MPLS ExtensionData blocks (2.1 STN_table_SS / 2.2 SubPath / 3.5 HDR) for 3D/UHD diagnosis"),
         ["help.cmdApply2"] = (
             "  --apply2 <作业文件>  核心：单段注入（字幕 / 音轨 / 删轨 + 重建 CLPI / MPLS）",
             "  --apply2 <job file>  Core: single-segment injection (subtitle / audio / remove tracks + rebuild CLPI / MPLS)"),
