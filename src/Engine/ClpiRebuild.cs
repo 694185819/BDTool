@@ -121,10 +121,10 @@ public static class ClpiRebuild
     // ================================================================ 重建计划
 
     /// <summary>一条准备写出的 fine 项（同时是回读自检的期望值）。</summary>
-    private readonly record struct PlannedFine(long Pts, long Spn, long ScanPts, int EndOffset, bool Angle);
+    internal readonly record struct PlannedFine(long Pts, long Spn, long ScanPts, int EndOffset, bool Angle);
 
     /// <summary>一个 stream_PID 的重建计划。</summary>
-    private sealed class StreamPlan
+    internal sealed class StreamPlan
     {
         public ushort Pid;
         public int EpStreamType;
@@ -224,33 +224,7 @@ public static class ClpiRebuild
         }
 
         // ---------------- 组装新 CPI ----------------
-        int headerLen = 8 + numStream * 12;                 // length(4) + reserved/cpi_type(2) + reserved/num(2) + 每流 12
-        int totalLen = headerLen + plans.Sum(p => p.Block.Length);
-        var cpiBytes = new List<byte>(totalLen);
-        void A32(uint v)
-        {
-            cpiBytes.Add((byte)(v >> 24)); cpiBytes.Add((byte)(v >> 16));
-            cpiBytes.Add((byte)(v >> 8)); cpiBytes.Add((byte)v);
-        }
-
-        A32((uint)(totalLen - 4));
-        cpiBytes.Add(0x00); cpiBytes.Add(0x01);             // reserved_for_word_align(12) + CPI_type=1
-        cpiBytes.Add(0x00); cpiBytes.Add((byte)numStream);  // reserved_for_word_align(8) + number_of_stream_PID_entries
-
-        int offset = 2 + numStream * 12;                    // 相对 EP_map 起点（cpi + 6）
-        foreach (var p in plans)
-        {
-            var w = new BitWriter();
-            w.Write(p.Pid, 16);
-            w.Write(0, 10);
-            w.Write(p.EpStreamType, 4);
-            w.Write(p.CoarseCount, 16);
-            w.Write(p.Fines.Count, 18);
-            w.Write(offset, 32);
-            cpiBytes.AddRange(w.ToArray());
-            offset += p.Block.Length;
-        }
-        foreach (var p in plans) cpiBytes.AddRange(p.Block);
+        var cpiBytes = SerializeCpi(plans).ToList();
 
         // ---------------- 拼装文件（平移 CPI 之后的段地址） ----------------
         int oldCpiLenField = oldModel.CpiLength;
@@ -334,7 +308,53 @@ public static class ClpiRebuild
 
     // ================================================================ 单个流块重建
 
-    private static StreamPlan BuildStream(ClpiFile.CpiStream st,
+    /// <summary>
+    /// 把一个或多个流块序列化成完整的 CPI 段（length + reserved/CPI_type + reserved/num_streams +
+    /// 每流 12 字节表项 + 各流数据块）。基础 CPI 与 0x00020006 CPI_SS 结构完全相同，两者共用
+    /// （tsMuxer composeCPI:786-804 对 isCPIExt 走同一套 composeEP_map）。
+    /// </summary>
+    internal static byte[] SerializeCpi(IReadOnlyList<StreamPlan> plans)
+    {
+        int headerLen = 8 + plans.Count * 12;               // length(4) + reserved/cpi_type(2) + reserved/num(2) + 每流 12
+        int totalLen = headerLen + plans.Sum(p => p.Block.Length);
+        var bytes = new byte[totalLen];
+        int pos = 0;
+        void W32(uint v)
+        {
+            bytes[pos++] = (byte)(v >> 24); bytes[pos++] = (byte)(v >> 16);
+            bytes[pos++] = (byte)(v >> 8); bytes[pos++] = (byte)v;
+        }
+
+        W32((uint)(totalLen - 4));
+        bytes[pos++] = 0x00;                               // reserved_for_word_align(12) + CPI_type=1（高 8 位）
+        bytes[pos++] = 0x01;                               // CPI_type = 1（EP_map）
+        bytes[pos++] = 0x00;                               // reserved_for_word_align(8) + number_of_stream_PID_entries（高 8 位）
+        bytes[pos++] = (byte)plans.Count;                  // number_of_stream_PID_entries
+
+        int offset = 2 + plans.Count * 12;                 // 相对 EP_map 起点（cpi + 6）
+        foreach (var p in plans)
+        {
+            var w = new BitWriter();
+            w.Write(p.Pid, 16);
+            w.Write(0, 10);
+            w.Write(p.EpStreamType, 4);
+            w.Write(p.CoarseCount, 16);
+            w.Write(p.Fines.Count, 18);
+            w.Write(offset, 32);
+            var entry = w.ToArray();
+            Buffer.BlockCopy(entry, 0, bytes, pos, entry.Length);
+            pos += entry.Length;
+            offset += p.Block.Length;
+        }
+        foreach (var p in plans)
+        {
+            Buffer.BlockCopy(p.Block, 0, bytes, pos, p.Block.Length);
+            pos += p.Block.Length;
+        }
+        return bytes;
+    }
+
+    internal static StreamPlan BuildStream(ClpiFile.CpiStream st,
                                           List<(long Pts, long Spn, bool Angle, int EndOffset)> old,
                                           IReadOnlyList<EpScan.Entry> scan,
                                           int epStreamType, bool isUhd, string file)

@@ -41,7 +41,7 @@ public static class EpScan
     private const int MaxAuBytes = 64 * 1024;
 
     /// <summary>视频编码类型，按 NAL/起始码判定一次后固定。</summary>
-    private enum Codec { Unknown, Hevc, Avc, Mpeg2 }
+    private enum Codec { Unknown, Hevc, Avc, Mpeg2, Mvc }
 
     /// <summary>一个视频 PID 的跨包状态机：从 PES 头开始累积整个 AU 的 ES 负载，边累积边找第一个 VCL NAL。</summary>
     private sealed class AuScanner
@@ -363,6 +363,33 @@ public static class EpScan
             return true;                        // 其余起始码（序列头/GOP/扩展等）：非 VCL
         }
 
+        if (st.Codec == Codec.Mvc)
+        {
+            // MVC dependent view（BD 里 stream_coding_type = 0x20）：
+            //   · AU 分隔符用 nuDRD = 24（tsMuxer nalUnits.h:51 "blu-ray delimiter for MVC part"）；
+            //   · 切片是 nal_unit_type 20/21（coded slice extension）；
+            //   · 是否 I（anchor picture）由 MVC NAL 头扩展里的 anchor_pic_flag 决定 ——
+            //     tsMuxer nalUnits.cpp:1180-1183 `isIFrame() = nuSliceExt ? anchor_pic_flag : ...`。
+            // MVC 头扩展（NAL 头之后 3 字节）：svc_extension_flag(1) non_idr_flag(1) priority_id(6)
+            //   view_id(10) temporal_id(3) anchor_pic_flag(1) inter_view_flag(1) reserved_one_bit(1)
+            //   → anchor_pic_flag 落在第 3 字节的 bit2（0x04）。
+            int type = b0 & 0x1F;
+            if (type is 20 or 21)
+            {
+                isVcl = true;
+                if (i + 7 > st.Len) { needMore = true; return true; }
+                int e1 = buf[i + 4], e2 = buf[i + 5], e3 = buf[i + 6];
+                if (e1 == 0 && e2 == 0 && e3 == 0x03)      // 防竞争字节 00 00 03：真实第 3 字节顺延 1
+                {
+                    if (i + 8 > st.Len) { needMore = true; return true; }
+                    e3 = buf[i + 7];
+                }
+                isI = (e3 & 0x04) != 0;
+                return true;
+            }
+            return true;                        // DRD(24) / subset SPS(15) / PPS / SEI / prefix(14) 等：非 VCL
+        }
+
         int h264 = b0 & 0x1F;               // forbidden(1) + nal_ref_idc(2) + type(5)
         if (h264 < 1 || h264 > 5) return true;   // 6 SEI / 7 SPS / 8 PPS / 9 AUD 等：非 VCL
         isVcl = true;
@@ -426,6 +453,10 @@ public static class EpScan
         if (b0 == 0x67 || b0 == 0x68) return Codec.Avc;                  // H.264 SPS / PPS
         if ((b0 == 0x40 || b0 == 0x42 || b0 == 0x44) && (b1 & 0x07) != 0)
             return Codec.Hevc;                                          // HEVC VPS / SPS / PPS
+        // MVC dependent view（stream_coding_type = 0x20）：AU 以 nuDRD=24 分隔符打头，或先见 subset SPS(15)/
+        // coded slice extension(20/21)。这些都只出现在 MVC 依赖视图流里，不会与 AVC/HEVC/MPEG-2 混淆。
+        int mvcType = b0 & 0x1F;
+        if (mvcType is 24 or 15 or 20 or 21) return Codec.Mvc;
         if (b0 == 0xB3 || b0 == 0xB8) return Codec.Mpeg2;               // MPEG-2 序列头 / GOP 头
         if (b0 == 0x00) return Codec.Mpeg2;                             // MPEG-2 图像头（picture_start_code）
         return Codec.Unknown;

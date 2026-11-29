@@ -28,10 +28,17 @@ namespace BDTool.Engine;
 ///      时长向上取整（纯合成数据，不依赖 ffmpeg）
 ///   M. SSIF 重新交织（SsifRebuilder）—— 两路独立 ATS + 6144 字节块交替的结构分析、dep 视图提取、
 ///      原盘回归逐字节复现、注入后 base 视图 = 新 m2ts / dep 视图 = 原 SSIF / 块结构保持、--ssifcheck 的 dep 比对
+///   R. CLPI 3D 扩展块（0x00020004 Extent_Start_Point / 0x00020005 ProgramInfo_SS / 0x00020006 CPI_SS）——
+///      dependent-view CLPI 的三块字段级解析、Extent 块表换算与一致性校验、MVC dependent 流的 anchor EP 扫描、
+///      CPI_SS 重建（复用 ClpiRebuild 的 EP_map 规则）、扩展段重序列化往返逐字节、
+///      --clpi3d 的通过与负向判据、注入后 base Extent_Start_Point 的原地更新
 ///   N. 结构修复 —— MPLS 扩展段 2.1（STN_table_SS）解析与追加同步/拒绝、删轨时二级引用重编号、
 ///      3D 盘删流保护、index.bdmv / MovieObject.bdmv / BDJO 正确偏移与 BD-J 识别、--mplsx 文本
 ///   Q. UHD 字幕 HDR 调色板（PgsHdrPalette）—— PQ 编码（ST 2084）白点、往返色差、透明项保留、
 ///      灰阶单调、容器峰值限幅与结构不变性（只改 PDS 的 Y/Cr/Cb）
+///   S. UDF 2.50 自写 ISO（UdfWriter / UdfReader）—— VRS/AVDP/VDS/LVID/Metadata Partition/FSD/FID 结构、
+///      回读文件名/大小/内容 SHA-256、可复现（两次逐字节相同 + 固定时间戳）、多 extent、卷标、
+///      IsoRunner 接线与 ImgBurn 回退
 ///   P. TrueHD 注入后校验闭环 —— major sync 16-bit checksum 算法、每个 major sync 都解析/校验、
 ///      参数不一致（采样率 / AU 时长）警告、注入后 TrueHdVerify（PES 结构 / CRC / 源 AU 逐字节 /
 ///      PTS 步进 / ffprobe JSON 解析），以及“篡改 CRC 字节必报失败”的负向用例
@@ -99,7 +106,9 @@ public static partial class SelfTest
             RunUpdate(c, tempDir);
             RunSilentAc3(c, tempDir);
             RunSsifRebuild(c, tempDir);
+            RunClpi3d(c, tempDir);
             RunStructure(c, tempDir, kiki);
+            RunUdf(c, tempDir);
         }
         catch (Exception ex)
         {

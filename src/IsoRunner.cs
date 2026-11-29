@@ -1,10 +1,15 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.IO;
 using System.Text;
+using BDTool.Engine;
 
 namespace BDTool;
 
-/// <summary>调用 ImgBurn 生成 UDF 2.50 的蓝光 ISO，并独立校验 UDF 版本。</summary>
+/// <summary>
+/// 生成 UDF 2.50 的蓝光 ISO，并独立校验 UDF 版本。
+/// 后端：默认先用自写 UDF（<see cref="UdfWriter"/>，不依赖 ImgBurn），
+/// 失败自动回退 ImgBurn；也可在作业文件里用 BACKEND=udf|imgburn 指定。
+/// </summary>
 public static class IsoRunner
 {
     public sealed class Options
@@ -12,15 +17,23 @@ public static class IsoRunner
         public string RootFolder = "";     // 含 BDMV 的目录
         public string IsoPath = "";
         public string Label = "BDROM";
+        /// <summary>后端：auto/udf（先自写，失败回退 ImgBurn）或 imgburn（只用 ImgBurn）。</summary>
+        public string Backend = "auto";
         public Action<string>? Log;
         public Action<int, string>? Progress;
         public CancellationToken Token;
+
+        /// <summary>自检用：强制 UDF 后端失败，验证回退路径。</summary>
+        internal bool ForceUdfFailure;
+        /// <summary>自检用：覆盖 ImgBurn 路径（可指向不存在的文件以验证回退失败提示）。</summary>
+        internal string? ImgBurnPathOverride;
     }
 
     public sealed class Result
     {
         public bool Ok;
         public long Size;
+        public string Backend = "";
         public string Summary = "";
     }
 
@@ -35,15 +48,27 @@ public static class IsoRunner
         return cands.FirstOrDefault(File.Exists);
     }
 
+    /// <summary>作业文件里的 BACKEND= 值规范化：auto/udf/imgburn，无法识别时按 auto。</summary>
+    public static string NormalizeBackend(string? raw)
+    {
+        var v = (raw ?? "").Trim().ToLowerInvariant();
+        return v switch
+        {
+            "" or "auto" or "udf" => "udf",
+            "imgburn" or "imagerun" => "imgburn",
+            _ => "udf",
+        };
+    }
+
     public static Result Run(Options o)
     {
         var r = new Result();
         void L(string s) => o.Log?.Invoke(s);
         void P(int pct, string msg) => o.Progress?.Invoke(Math.Clamp(pct, 0, 100), msg);
+        string? udfError = null;
 
         try
         {
-            var ib = FindImgBurn() ?? throw new FileNotFoundException("未找到 ImgBurn.exe");
             if (!Directory.Exists(Path.Combine(o.RootFolder, "BDMV")))
                 throw new DirectoryNotFoundException("源目录下没有 BDMV");
             // 成品目录必须干净：只允许 BDMV / CERTIFICATE
@@ -81,18 +106,57 @@ public static class IsoRunner
                 Directory.CreateDirectory(cert);
                 File.WriteAllBytes(Path.Combine(cert, "BACKUP"), new byte[1]);
                 L("已补建 CERTIFICATE\\BACKUP（光盘识别所需）");
-            // 成品根目录只保留 BDMV / CERTIFICATE，清掉构建报告等杂物
-            foreach (var stray in new[] { "build_report.txt" })
-            {
-                var p = Path.Combine(o.RootFolder, stray);
-                if (File.Exists(p)) { File.Delete(p); L("已从根目录移除 " + stray); }
-            }
+                // 成品根目录只保留 BDMV / CERTIFICATE，清掉构建报告等杂物
+                foreach (var stray in new[] { "build_report.txt" })
+                {
+                    var p = Path.Combine(o.RootFolder, stray);
+                    if (File.Exists(p)) { File.Delete(p); L("已从根目录移除 " + stray); }
+                }
             }
 
             if (File.Exists(o.IsoPath)) File.Delete(o.IsoPath);
             var log = o.IsoPath + ".log";
             if (File.Exists(log)) File.Delete(log);
 
+            var backend = NormalizeBackend(o.Backend);
+            L($"后端：{(backend == "imgburn" ? "ImgBurn" : "自写 UDF 2.50（失败自动回退 ImgBurn）")}");
+
+            if (backend != "imgburn")
+            {
+                try
+                {
+                    var ures = RunUdf(o, L, P);
+                    if (!File.Exists(o.IsoPath)) throw new IOException("ISO 未生成");
+                    VerifyUdfVersion(o.IsoPath, L);
+                    r.Size = ures.SizeBytes;
+                    r.Backend = "udf";
+                    r.Ok = true;
+                    r.Summary = $"ISO 完成（UDF 2.50 自写，{Gb(ures.SizeBytes)}，{ures.Files} 个文件）";
+                    L($"ISO: {r.Size:N0} 字节 ({Gb(r.Size)})");
+                    L("========== " + r.Summary + " ==========");
+                    P(100, "完成");
+                    return r;
+                }
+                catch (OperationCanceledException)
+                {
+                    r.Summary = "已取消";
+                    return r;
+                }
+                catch (Exception ex) when (!o.Token.IsCancellationRequested)
+                {
+                    udfError = ex.Message;
+                    L("⚠ UDF 后端失败：" + ex.Message);
+                    L("回退 ImgBurn 后端…");
+                }
+            }
+
+            // ---------- ImgBurn 后端（保留原有行为，作为回退） ----------
+            var ib = o.ImgBurnPathOverride ?? FindImgBurn() ?? throw new FileNotFoundException(
+                udfError == null ? "未找到 ImgBurn.exe" : $"UDF 后端失败（{udfError}），且未找到 ImgBurn.exe");
+            if (!File.Exists(ib))
+                throw new FileNotFoundException(
+                    udfError == null ? $"未找到 ImgBurn：{ib}" : $"UDF 后端失败（{udfError}），且 ImgBurn 不可用：{ib}");
+            if (backend == "imgburn") L("UDF：跳过（BACKEND=imgburn）");
             long totalSrc = Directory.GetFiles(o.RootFolder, "*", SearchOption.AllDirectories)
                                      .Sum(f => new FileInfo(f).Length);
             long expected = (long)(totalSrc * 1.12) + 10L * 1024 * 1024;
@@ -115,7 +179,7 @@ public static class IsoRunner
             }) psi.ArgumentList.Add(a);
 
             L($"ImgBurn: {ib}");
-            L($"源 {totalSrc / 1024.0 / 1024 / 1024:F2} GB → {o.IsoPath}");
+            L($"源 {Gb(totalSrc)} → {o.IsoPath}");
             P(0, "封装中");
 
             using (var p = Process.Start(psi) ?? throw new IOException("无法启动 ImgBurn"))
@@ -140,40 +204,64 @@ public static class IsoRunner
 
             if (!File.Exists(o.IsoPath)) throw new IOException("ISO 未生成");
             r.Size = new FileInfo(o.IsoPath).Length;
-            L($"ISO: {r.Size:N0} 字节 ({r.Size / 1024.0 / 1024 / 1024:F2} GB)");
+            L($"ISO: {r.Size:N0} 字节 ({Gb(r.Size)})");
 
             P(97, "校验 UDF");
-            using (var fs = new FileStream(o.IsoPath, FileMode.Open, FileAccess.Read))
-            {
-                var buf = new byte[2048];
-                var ids = new List<string>();
-                for (int s = 16; s <= 18; s++)
-                {
-                    fs.Seek(s * 2048L, SeekOrigin.Begin);
-                    fs.Read(buf, 0, 2048);
-                    ids.Add(Encoding.ASCII.GetString(buf, 1, 5));
-                }
-                L("UDF 标识: " + string.Join(" → ", ids));
-                if (!ids.Contains("NSR03")) throw new InvalidDataException("UDF 版本不是 2.00 以上");
-            }
+            VerifyUdfVersion(o.IsoPath, L);
 
             if (File.Exists(log))
             {
                 var line = File.ReadAllLines(log).FirstOrDefault(x => x.Contains("Image File System"));
-                if (line != null) L("ImgBurn: " + line.Substring(line.IndexOf('I') + 1).Trim());
+                if (line != null) L("ImgBurn: " + line[(line.IndexOf('I') + 1)..].Trim());
             }
 
             r.Ok = true;
-            r.Summary = $"ISO 完成（{r.Size / 1024.0 / 1024 / 1024:F2} GB）";
+            r.Backend = "imgburn";
+            r.Summary = $"ISO 完成（ImgBurn，{Gb(r.Size)}）";
+            if (udfError != null) r.Summary = $"ISO 完成（UDF 失败已回退 ImgBurn，{Gb(r.Size)}）";
             P(100, "完成");
             return r;
         }
         catch (Exception ex)
         {
             r.Ok = false;
-            r.Summary = ex.Message;
-            L("封装失败：" + ex.Message);
+            r.Backend = "";
+            r.Summary = udfError != null
+                ? $"UDF 后端失败（{udfError}），回退 ImgBurn 也失败（{ex.Message}）"
+                : ex.Message;
+            L("封装失败：" + r.Summary);
             return r;
         }
     }
+
+    private static UdfWriteResult RunUdf(Options o, Action<string> L, Action<int, string> P)
+    {
+        if (o.ForceUdfFailure) throw new InvalidOperationException("测试注入：强制 UDF 后端失败");
+        var ures = UdfWriter.Write(o.RootFolder, o.IsoPath, new UdfWriteOptions
+        {
+            VolumeId = o.Label,
+            Deterministic = true,
+            Progress = (p, msg) => P(p, msg),
+            Token = o.Token,
+        }, L);
+        return ures;
+    }
+
+    /// <summary>独立校验镜像的 UDF 版本标识（VRS 里必须是 BEA01/NSR03/TEA01）。</summary>
+    private static void VerifyUdfVersion(string isoPath, Action<string> L)
+    {
+        using var fs = new FileStream(isoPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var buf = new byte[2048];
+        var ids = new List<string>();
+        for (var s = 16; s <= 18; s++)
+        {
+            fs.Seek(s * 2048L, SeekOrigin.Begin);
+            fs.ReadExactly(buf);
+            ids.Add(Encoding.ASCII.GetString(buf, 1, 5));
+        }
+        L("UDF 标识: " + string.Join(" → ", ids));
+        if (!ids.Contains("NSR03")) throw new InvalidDataException("UDF 版本不是 2.00 以上");
+    }
+
+    private static string Gb(long bytes) => (bytes / 1024.0 / 1024 / 1024).ToString("F2") + " GB";
 }

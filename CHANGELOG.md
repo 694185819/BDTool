@@ -1,4 +1,34 @@
-﻿## v0.6.3
+﻿## v0.7.0
+
+计划链 P10 收官：3D CLPI 扩展块重建 + 自写 UDF 2.50 镜像。
+
+### 新增：3D CLPI 的三个扩展块
+
+`
+0x00020004  Extent_Start_Point    SSIF 交织块起点表（单位是 192 字节源包，不是 6144 字节块）
+0x00020005  ProgramInfo_SS        dependent view 的 ProgramInfo（只挑 MVC 流 0x20）
+0x00020006  CPI_SS                dependent view 的 EP_map
+`
+
+对龙之谷的 dependent CLPI（45,364 字节）做"解析 → 重建 → 对拍"：
+**与原盘逐字节相同**（1,160 条 extent / 7,808 条 CPI_SS）。
+
+--inject3d 现在会：更新 base CLPI 的 Extent_Start_Point（1,159/1,160 条因交织变化而变），
+并论证 dependent CLPI 无需变更（dep 视图逐包保留）。
+
+新增 --clpi3d <clpi> <报告> [ssif] 查看/校验三个扩展块。
+
+### 新增：自写 UDF 2.50 镜像（--iso 默认后端，不再依赖 ImgBurn）
+
+完整实现 Metadata Partition + Mirror、FSD、FE/FID、部分 AVDP、可复现时间戳。
+Windows 可直接挂载读写；同一目录两次生成 **SHA256 相同**；4.5 GiB 单文件自动拆成多个 extent。
+ImgBurn 保留为回退（BACKEND=imgburn 可强制）。
+
+### 自检
+
+89 → **112 项**（R 组 3D CLPI 11 项、S 组 UDF 12 项），
+其中 R11 需要挂载真实盘，未挂载时跳过，其余全部通过。
+## v0.6.3
 
 **新增 `--sup-hdr`：把 SDR 字幕调色板转成 UHD/HDR（BT.2020 + PQ）**
 

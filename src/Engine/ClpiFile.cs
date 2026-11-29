@@ -147,6 +147,65 @@ public static class ClpiFile
         public readonly List<FineEntry> Fine = new();
     }
 
+    /// <summary>
+    /// 扩展数据段（ExtensionData）里的一个块：data_ID + data_block_start_address + data_length。
+    /// 地址与长度都相对扩展段起点（tsMuxer tsPacket.cpp parseExtensionData:1117-1157 / composeExtentInfo:1044-1115）。
+    /// </summary>
+    public sealed class ExtDataBlock
+    {
+        /// <summary>data_ID（0x00020004 Extent_Start_Point / 0x00020005 ProgramInfo_SS / 0x00020006 CPI_SS）。</summary>
+        public uint Id;
+        /// <summary>数据体在文件里的绝对起点（含块自身的 4 字节 length 字段）。</summary>
+        public int Address;
+        /// <summary>数据体长度（含自身的 4 字节 length 字段）。</summary>
+        public int DataLength;
+    }
+
+    /// <summary>
+    /// 0x00020004 Extent_Start_Point：SSIF 交织块在该<b>视图自身</b>流文件里的起始源包序号表。
+    /// <para>
+    /// 语义（tsMuxer composeExtentStartPoint:1025-1042 + 原盘实测）：SPN_extent_start[i] 是第 i 个 extent
+    /// 的起始 SPN，单位 = 192 字节源包（<b>不是</b> 6144 字节单位），首项 0、严格递增；
+    /// 条目数 = 该视图的交织块数；末项 = 本视图源包总数 − 最后一个 extent 的长度
+    /// （tsMuxer 在换文件（最后一块）时不再 push 块长，所以表里不含末块的结束偏移）。
+    /// 主视图 CLPI 与 dependent-view CLPI 各写自己视图的表（tsMuxer 对两者都调用 composeExtentInfo）。
+    /// </para>
+    /// </summary>
+    public sealed class ExtentStartPointBlock
+    {
+        public int Offset;
+        public int DataLength;
+        public uint InnerLength;
+        /// <summary>SPN_extent_start[]：本视图各 extent 的起始源包序号（0 基，首项应为 0）。</summary>
+        public readonly List<uint> Spn = new();
+    }
+
+    /// <summary>0x00020005 ProgramInfo_SS：dependent view（MVC 依赖视图）的 ProgramInfo。</summary>
+    public sealed class ProgramInfoSsBlock
+    {
+        public int Offset;
+        public int DataLength;
+        public uint InnerLength;
+        public readonly List<ProgramSequence> Sequences = new();
+    }
+
+    /// <summary>
+    /// 一段 CPI（EP_map）的解析结果：基础 CPI 与 0x00020006 CPI_SS 共用同一套结构
+    /// （tsMuxer parseCPI:776-782 / composeCPI:786-804；CPI_SS 走自己的 length 字段）。
+    /// </summary>
+    public sealed class CpiSegment
+    {
+        /// <summary>CPI 段在文件里的绝对起点（其 length 字段所在处）。</summary>
+        public int Address;
+        /// <summary>CPI 段长度字段的值（不含 length 自身 4 字节）。</summary>
+        public int Length;
+        /// <summary>CPI_type：1 = EP_map。</summary>
+        public int Type;
+        /// <summary>CPI 段在文件里的结束（不含）偏移 = Address + 4 + Length。</summary>
+        public int End;
+        public readonly List<CpiStream> Streams = new();
+    }
+
     /// <summary>解析后的 CLPI 模型。<see cref="Bytes"/> 是原始字节（不复制）。</summary>
     public sealed class Model
     {
@@ -171,6 +230,40 @@ public static class ClpiFile
         public int CpiLength;
         public int CpiType;
         public int ClipMarkLength;
+
+        // ---------------- 3D 扩展块（0x00020004/5/6） ----------------
+
+        /// <summary>扩展段里的全部块（不认识的 data_ID 也记录，便于 dump/字节守恒）。</summary>
+        public readonly List<ExtDataBlock> ExtensionBlocks = new();
+
+        /// <summary>0x00020004 Extent_Start_Point（每个 CLPI 最多 1 个；3D 盘的 base / dependent CLPI 各有一份）。</summary>
+        public ExtentStartPointBlock? ExtentStartPoint;
+
+        /// <summary>0x00020005 ProgramInfo_SS（只有 dependent-view CLPI 才有）。</summary>
+        public ProgramInfoSsBlock? ProgramInfoSs;
+
+        /// <summary>0x00020006 CPI_SS（只有 dependent-view CLPI 才有；dependent view 的 EP_map 在这里）。</summary>
+        public CpiSegment? CpiSs;
+
+        /// <summary>extensionData 段总长度（length 字段值；0 表示没有扩展段）。</summary>
+        public int ExtensionLength;
+
+        /// <summary>扩展段的 data_block_start_address（相对扩展段起点，通常 = 头部大小）。</summary>
+        public int ExtensionDataBlockStart;
+
+        /// <summary>是否 dependent view（application_type = 8：Sub TS for a sub-path of MPEG-4 MVC Dependent view）。</summary>
+        public bool IsDependentView => ApplicationType == 8;
+
+        /// <summary>是否带 3D 扩展块（任一 0x00020004/5/6）。</summary>
+        public bool Has3DExtension => ExtentStartPoint != null || ProgramInfoSs != null || CpiSs != null;
+
+        /// <summary>按 data_ID 找扩展块（找不到返回 null）。</summary>
+        public ExtDataBlock? FindExtension(uint id)
+        {
+            foreach (var e in ExtensionBlocks)
+                if (e.Id == id) return e;
+            return null;
+        }
 
         /// <summary>UHD（盘结构 V3 / 4K）：CLPI 版本 0300 或视频 video_format ≥ 8（3840×2160 / 4096×2160）。</summary>
         public bool IsUhd { get; internal set; }
@@ -264,6 +357,7 @@ public static class ClpiFile
         ParseSequenceInfo(m);
         ParseProgramInfo(m);
         ParseCpi(m);
+        ParseExtensionData(m);
 
         if (m.ClipMarkAddress > 0 && m.ClipMarkAddress <= m.Bytes.Length - 4)
             m.ClipMarkLength = (int)BE32(m.Bytes, m.ClipMarkAddress);
@@ -329,13 +423,26 @@ public static class ClpiFile
         var b = m.Bytes;
         int prog = m.ProgramInfoAddress;
         if (prog <= 0) return;                      // 合成/最小 CLPI 可以没有 ProgramInfo
-        if (prog + 6 > b.Length) throw Bad("ProgramInfo 地址越界", $"addr={prog}, len={b.Length}");
+        ParseProgramInfoAt(b, prog, m.Programs, "ProgramInfo");
+    }
+
+    /// <summary>
+    /// 解析任意位置的一段 ProgramInfo（基础 ProgramInfo 与 0x00020005 ProgramInfo_SS 共用；
+    /// tsMuxer parseProgramInfo:601-624）。结构：length(32) reserved(8) num_seq(8)
+    /// 每 seq：SPN_program_sequence_start(32) program_map_PID(16) num_streams(8) reserved(8)
+    /// 每 stream：pid(16) stream_coding_info(length(8) + coding_type(8) + 属性...)。
+    /// </summary>
+    private static void ParseProgramInfoAt(byte[] b, int prog, List<ProgramSequence> target, string where)
+    {
+        if (prog + 6 > b.Length) throw Bad($"{where} 地址越界", $"addr={prog}, len={b.Length}");
         int len = (int)BE32(b, prog);
+        if (prog + 4 + len > b.Length)
+            throw Bad($"{where} 长度字段越界", $"addr={prog}, len={len}, file={b.Length}");
         int numSeq = b[prog + 5];
         int p = prog + 6;
         for (int i = 0; i < numSeq; i++)
         {
-            if (p + 8 > b.Length) throw Bad("ProgramInfo 的 program_sequence 越界", $"ps={i}");
+            if (p + 8 > b.Length) throw Bad($"{where} 的 program_sequence 越界", $"ps={i}");
             var ps = new ProgramSequence
             {
                 SpnProgramSequenceStart = BE32(b, p),
@@ -345,7 +452,7 @@ public static class ClpiFile
             int q = p + 8;
             for (int s = 0; s < numStreams; s++)
             {
-                if (q + 4 > b.Length) throw Bad("ProgramInfo 的流项越界", $"ps={i}, stream={s}");
+                if (q + 4 > b.Length) throw Bad($"{where} 的流项越界", $"ps={i}, stream={s}");
                 var st = new ProgramStream
                 {
                     Pid = (ushort)BE16(b, q),
@@ -355,11 +462,12 @@ public static class ClpiFile
                 };
                 int next = q + 3 + st.CodingInfoLength;
                 if (next > b.Length || next > prog + 4 + len)
-                    throw Bad("ProgramInfo 的 stream_coding_info 长度越界", $"ps={i}, stream={s}, pid=0x{st.Pid:X4}");
+                    throw Bad($"{where} 的 stream_coding_info 长度越界",
+                        $"ps={i}, stream={s}, pid=0x{st.Pid:X4}");
                 ps.Streams.Add(st);
                 q = next;
             }
-            m.Programs.Add(ps);
+            target.Add(ps);
             p = q;
         }
     }
@@ -369,20 +477,29 @@ public static class ClpiFile
         var b = m.Bytes;
         int cpi = m.CpiAddress;
         if (cpi <= 0) return;                       // depend-view CLPI（application_type=8）可以没有基础 CPI
-        if (cpi + 8 > b.Length) throw Bad("CPI 地址越界", $"addr={cpi}, len={b.Length}");
-        m.CpiLength = (int)BE32(b, cpi);
-        if (m.CpiLength == 0) return;
-        if (cpi + 4 + m.CpiLength > b.Length)
-            throw Bad("CPI 长度字段越界", $"addr={cpi}, len={m.CpiLength}, file={b.Length}");
+        m.CpiLength = ParseCpiAt(b, cpi, m.Cpi, "CPI");
+        m.CpiType = m.CpiLength == 0 ? 0 : Bits(b, (cpi + 4) * 8L + 12, 4);
+    }
 
-        int cpiEnd = cpi + 4 + m.CpiLength;
-        m.CpiType = Bits(b, (cpi + 4) * 8L + 12, 4);
+    /// <summary>
+    /// 解析任意位置的一段 CPI（基础 CPI 与 0x00020006 CPI_SS 共用；tsMuxer parseCPI:776-782 /
+    /// composeCPI:786-804）。返回 length 字段值；0 表示空 CPI（depend-view CLPI 的基础 CPI 就是这种）。
+    /// </summary>
+    private static int ParseCpiAt(byte[] b, int cpi, List<CpiStream> target, string where)
+    {
+        if (cpi + 8 > b.Length) throw Bad($"{where} 地址越界", $"addr={cpi}, len={b.Length}");
+        int len = (int)BE32(b, cpi);
+        if (len == 0) return 0;
+        if (cpi + 4 + len > b.Length)
+            throw Bad($"{where} 长度字段越界", $"addr={cpi}, len={len}, file={b.Length}");
+
+        int cpiEnd = cpi + 4 + len;
         int epMapPos = cpi + 6;
-        if (epMapPos + 2 > cpiEnd) throw Bad("EP_map 头越界", $"cpi={cpi}");
+        if (epMapPos + 2 > cpiEnd) throw Bad($"{where} 的 EP_map 头越界", $"cpi={cpi}");
         int numStream = b[cpi + 7];
         int entryPos = cpi + 8;
         if (entryPos + numStream * 12 > cpiEnd)
-            throw Bad("EP_map 的 stream_PID 表越界", $"numStream={numStream}");
+            throw Bad($"{where} 的 EP_map stream_PID 表越界", $"numStream={numStream}");
 
         for (int s = 0; s < numStream; s++)
         {
@@ -397,18 +514,18 @@ public static class ClpiFile
             };
             st.BlockStart = epMapPos + (int)st.RelativeAddress;
             if (st.BlockStart + 4 > cpiEnd)
-                throw Bad("EP_map 的流数据块地址越界",
+                throw Bad($"{where} 的 EP_map 流数据块地址越界",
                     $"pid=0x{st.Pid:X4}, block={st.BlockStart}, cpiEnd={cpiEnd}");
 
             int fineStartRel = (int)BE32(b, st.BlockStart);
             st.CoarseOffset = st.BlockStart + 4;
             st.FineOffset = st.BlockStart + fineStartRel;
             if (st.FineOffset < st.CoarseOffset || st.FineOffset + st.FineCount * 4L > cpiEnd)
-                throw Bad("EP_map 的 fine 表地址越界",
+                throw Bad($"{where} 的 EP_map fine 表地址越界",
                     $"pid=0x{st.Pid:X4}, fineStart={fineStartRel}, fine={st.FineCount}, cpiEnd={cpiEnd}");
             int coarseBytes = st.CoarseCount * 8;
             if (st.CoarseOffset + coarseBytes > st.FineOffset)
-                throw Bad("EP_map 的 coarse 表长度超过 fine_start",
+                throw Bad($"{where} 的 EP_map coarse 表长度超过 fine_start",
                     $"pid=0x{st.Pid:X4}, coarse={st.CoarseCount}, fineStart={fineStartRel}");
 
             for (int i = 0; i < st.CoarseCount; i++)
@@ -432,31 +549,122 @@ public static class ClpiFile
                     Spn17 = Bits(b, fb + 15, 17),
                 });
             }
-            m.Cpi.Add(st);
+            target.Add(st);
         }
 
         // 流数据块长度：到下一个流的块起点（或 EP_map 末尾）。最后一个流补到 cpiEnd。
-        for (int s = 0; s < m.Cpi.Count; s++)
+        for (int s = 0; s < target.Count; s++)
         {
-            int end = s + 1 < m.Cpi.Count ? m.Cpi[s + 1].BlockStart : cpiEnd;
-            if (end < m.Cpi[s].BlockStart) end = cpiEnd;
-            m.Cpi[s].BlockLength = end - m.Cpi[s].BlockStart;
+            int end = s + 1 < target.Count ? target[s + 1].BlockStart : cpiEnd;
+            if (end < target[s].BlockStart) end = cpiEnd;
+            target[s].BlockLength = end - target[s].BlockStart;
+        }
+        return len;
+    }
+
+    /// <summary>
+    /// 解析扩展数据段（0x00020004/5/6；tsMuxer parseExtensionData:1117-1157）：
+    /// length(32) data_block_start_address(32) reserved(24) number_of_extensions(8)，
+    /// 然后每块 data_ID(32) data_block_start_address(32) data_length(32) —— 后两个地址都相对扩展段起点。
+    /// </summary>
+    private static void ParseExtensionData(Model m)
+    {
+        var b = m.Bytes;
+        int ext = m.ExtensionAddress;
+        if (ext <= 0) return;
+        if (ext + 4 > b.Length) throw Bad("扩展段地址越界", $"addr={ext}, len={b.Length}");
+        int len = (int)BE32(b, ext);
+        m.ExtensionLength = len;
+        if (len == 0) return;                       // 空扩展段（只有 4 字节 length 字段，合成/最小 CLPI 常见）
+        if (ext + 4 + len > b.Length)
+            throw Bad("扩展段长度字段越界", $"addr={ext}, len={len}, file={b.Length}");
+        if (len < 8)
+            throw Bad("扩展段长度不足以容纳头部", $"addr={ext}, len={len}");
+        if (ext + 12 > b.Length || ext + 12 > ext + 4 + len)
+            throw Bad("扩展段头部越界", $"addr={ext}, len={len}, file={b.Length}");
+
+        m.ExtensionDataBlockStart = (int)BE32(b, ext + 4);
+        int entries = b[ext + 11];
+        int extEnd = ext + 4 + len;
+        if (ext + 12 + entries * 12 > extEnd)
+            throw Bad("扩展段的块表越界", $"addr={ext}, entries={entries}, end={extEnd}");
+
+        for (int i = 0; i < entries; i++)
+        {
+            int q = ext + 12 + i * 12;
+            var blk = new ExtDataBlock
+            {
+                Id = BE32(b, q),
+                Address = ext + (int)BE32(b, q + 4),
+                DataLength = (int)BE32(b, q + 8),
+            };
+            if (blk.Address < ext || blk.Address + blk.DataLength > extEnd || blk.DataLength < 4)
+                throw Bad("扩展段块地址/长度越界",
+                    $"id=0x{blk.Id:X8}, addr={blk.Address}, len={blk.DataLength}, extEnd={extEnd}");
+            m.ExtensionBlocks.Add(blk);
+
+            switch (blk.Id)
+            {
+                case 0x00020004:
+                {
+                    var es = new ExtentStartPointBlock
+                    {
+                        Offset = blk.Address,
+                        DataLength = blk.DataLength,
+                        InnerLength = BE32(b, blk.Address),
+                    };
+                    int num = BE16(b, blk.Address + 6);           // reserved(16) + number_of_extent_start_points(16)
+                    if (blk.Address + 8 + num * 4 > blk.Address + blk.DataLength)
+                        throw Bad("Extent_Start_Point 条目越界", $"num={num}, dataLen={blk.DataLength}");
+                    for (int k = 0; k < num; k++) es.Spn.Add(BE32(b, blk.Address + 8 + k * 4));
+                    m.ExtentStartPoint = es;                      // 同 ID 出现多次时取最后一个（正常只有 1 个）
+                    break;
+                }
+                case 0x00020005:
+                {
+                    var ps = new ProgramInfoSsBlock
+                    {
+                        Offset = blk.Address,
+                        DataLength = blk.DataLength,
+                        InnerLength = BE32(b, blk.Address),
+                    };
+                    ParseProgramInfoAt(b, blk.Address, ps.Sequences, "ProgramInfo_SS");
+                    m.ProgramInfoSs = ps;
+                    break;
+                }
+                case 0x00020006:
+                {
+                    var seg = new CpiSegment { Address = blk.Address };
+                    seg.Length = ParseCpiAt(b, blk.Address, seg.Streams, "CPI_SS");
+                    seg.Type = seg.Length == 0 ? 0 : Bits(b, (blk.Address + 4) * 8L + 12, 4);
+                    seg.End = blk.Address + 4 + seg.Length;
+                    m.CpiSs = seg;
+                    break;
+                }
+            }
         }
     }
 
     private static bool Has4KVideoFormat(Model m)
     {
         var b = m.Bytes;
+        bool Is4KStream(ProgramStream s)
+        {
+            if (!IsVideoCoding(s.Coding)) return false;
+            // StreamCodingInfo: coding_type(8) 之后是 video_format(4) + frame_rate_index(4)。
+            int attr = s.CodingOffset + 1;
+            if (attr >= b.Length || s.CodingInfoLength < 2) return false;
+            int videoFormat = (b[attr] >> 4) & 0x0F;   // 8=3840×2160, 9=4096×2160
+            return videoFormat is 8 or 9;
+        }
         foreach (var p in m.Programs)
             foreach (var s in p.Streams)
-            {
-                if (!IsVideoCoding(s.Coding)) continue;
-                // StreamCodingInfo: coding_type(8) 之后是 video_format(4) + frame_rate_index(4)。
-                int attr = s.CodingOffset + 1;
-                if (attr >= b.Length || s.CodingInfoLength < 2) continue;
-                int videoFormat = (b[attr] >> 4) & 0x0F;   // 8=3840×2160, 9=4096×2160
-                if (videoFormat is 8 or 9) return true;
-            }
+                if (Is4KStream(s)) return true;
+        // dependent-view CLPI 的基础 ProgramInfo 通常是空的（0 条流），4K 判定要看 ProgramInfo_SS。
+        if (m.ProgramInfoSs != null)
+            foreach (var p in m.ProgramInfoSs.Sequences)
+                foreach (var s in p.Streams)
+                    if (Is4KStream(s)) return true;
         return false;
     }
 

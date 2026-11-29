@@ -787,6 +787,9 @@ public static class Strings
         ["help.cmdSsifCheck"] = (
             "  --ssifcheck <ssif> <base m2ts> <报告> [原SSIF]  SSIF 3D 叠层结构校验：base view 逐包对拍 + 交织块交替 / 上限；给原 SSIF 时额外对拍 dependent 视图",
             "  --ssifcheck <ssif> <base m2ts> <report> [original SSIF]  SSIF 3D structure check: packet-level base-view comparison + interleave block alternation / limits; with the original SSIF, the dependent view is compared packet by packet as well"),
+        ["help.cmdClpi3d"] = (
+            "  --clpi3d <clpi> <报告> [ssif]  CLPI 3D 扩展块 dump / 校验：解析 0x00020004 Extent_Start_Point / 0x00020005 ProgramInfo_SS / 0x00020006 CPI_SS（字段级），校验 extent 首项/单调性/6144 字节对齐、CPI_SS 条目 SPN/PTS 递增与 coarse 表自洽；给 ssif 时与 SSIF 实际交织块表逐项交叉校验；dependent-view CLPI 还会扫描 dependent m2ts 重建三个扩展块并做逐字节往返对拍（退出码 0 = 通过）",
+            "  --clpi3d <clpi> <report> [ssif]  Dump / validate the CLPI 3D extension blocks: field-level parse of 0x00020004 Extent_Start_Point / 0x00020005 ProgramInfo_SS / 0x00020006 CPI_SS, checking extent first-item/monotonicity/6144-byte alignment and CPI_SS entry SPN/PTS monotonicity plus coarse-table consistency; with an SSIF argument, cross-checks every extent against the real interleave block table; for dependent-view CLPI it also scans the dependent m2ts, rebuilds all three blocks and byte-compares the round trip (exit 0 = pass)"),
         ["help.cmdSsifRebuild"] = (
             "  --ssifrebuild <新base m2ts> <原SSIF> <输出SSIF> <报告> [参考SSIF]  SSIF 重新交织：用注入后的 base m2ts + 原 SSIF 的 dependent 视图按原块结构重装块（--inject3d 的 3D 路径；给参考 SSIF 时逐字节比对）",
             "  --ssifrebuild <new base m2ts> <original SSIF> <output SSIF> <report> [reference SSIF]  SSIF re-interleave: rebuild the 3D interleave from the injected base m2ts plus the original dependent view, reusing the original 6144-byte block layout (the --inject3d 3D path; byte-compares against the reference SSIF when given)"),
@@ -830,8 +833,8 @@ public static class Strings
             "  --inject3d <作业文件> <报告>  3D 盘一键双路注入：2D 路径注入 m2ts，3D 路径用\"新 m2ts + 原 dependent 视图\"重新交织 SSIF（同一组新 PID），并更新 MPLS / CLPI",
             "  --inject3d <job file> <report>  One-step 3D dual-path injection: 2D path injects the m2ts, 3D path re-interleaves the SSIF from the new m2ts plus the original dependent view (same new PIDs), then updates MPLS / CLPI"),
         ["help.cmdIso"] = (
-            "  --iso <作业文件>  ISO 封装（UDF 2.50 + 自动补 CERTIFICATE）",
-            "  --iso <job file>  ISO packaging (UDF 2.50 + auto-created CERTIFICATE)"),
+            "  --iso <作业文件>  ISO 封装（自写 UDF 2.50 + 自动补 CERTIFICATE；作业文件第 5 行起可加 BACKEND=udf|imgburn）",
+            "  --iso <job file>  ISO packaging (self-written UDF 2.50 + auto-created CERTIFICATE; optional BACKEND=udf|imgburn from line 5)"),
         ["help.cmdGuiBuild"] = (
             "  --guibuild <作业文件>  界面流程的批量构建",
             "  --guibuild <job file>  Batch build equivalent to the GUI workflow"),

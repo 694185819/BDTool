@@ -13,7 +13,7 @@ public partial class App : Application
     /// <summary>已实现的命令名（用于区分“未知命令”和“参数不足”，与 --help 列表一致）。</summary>
     private static readonly HashSet<string> KnownCommands = new(StringComparer.Ordinal)
     {
-        "--dump", "--diag", "--verify", "--ssifcheck", "--ssifrebuild", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--thdverify", "--mkac3", "--mkac3silent", "--sup", "--sup-shift", "--sup-hdr", "--pidscan", "--refs", "--mplsx",
+        "--dump", "--diag", "--verify", "--ssifcheck", "--ssifrebuild", "--clpi3d", "--compare", "--epscan", "--dtsinfo", "--thdinfo", "--thdverify", "--mkac3", "--mkac3silent", "--sup", "--sup-shift", "--sup-hdr", "--pidscan", "--refs", "--mplsx",
         "--apply2", "--iso", "--guibuild", "--plan", "--split", "--injectclips", "--finish", "--mplsall",
         "--inject3d", "--selftest", "--marks", "--marks-set",
         "--check-update", "--update", "--apply-update",
@@ -122,6 +122,7 @@ public partial class App : Application
             L.T("help.cmdEpScan"),
             L.T("help.cmdSsifCheck"),
             L.T("help.cmdSsifRebuild"),
+            L.T("help.cmdClpi3d"),
             L.T("help.cmdDtsInfo"),
             L.T("help.cmdThdInfo"),
             L.T("help.cmdThdVerify"),
@@ -1436,6 +1437,31 @@ public partial class App : Application
             return;
         }
 
+        // CLPI 3D 扩展块 dump / 校验： BDTool.exe --clpi3d <clpi> <报告> [ssif]
+        // 解析 0x00020004 Extent_Start_Point / 0x00020005 ProgramInfo_SS / 0x00020006 CPI_SS 并做内部一致性校验；
+        // 给 ssif 时与 SSIF 实际交织块表交叉校验；dependent-view CLPI 还会扫描 dependent m2ts 做重建往返对拍。
+        if (e.Args.Length >= 3 && e.Args[0] == "--clpi3d")
+        {
+            int exit = 0;
+            string text;
+            try
+            {
+                var r = Clpi3d.Dump(e.Args[1], e.Args.Length >= 4 ? e.Args[3] : null);
+                text = r.Text;
+                if (r.Problems > 0) exit = 2;
+            }
+            catch (Exception ex)
+            {
+                text = "ERROR: " + ex;
+                exit = 2;
+            }
+            WriteReport(e.Args[2], text.EndsWith('\n') ? text : text + Environment.NewLine);
+            try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+            Console.Write(text);
+            Shutdown(exit);
+            return;
+        }
+
         // SSIF 重新交织： BDTool.exe --ssifrebuild <新base m2ts> <原SSIF> <输出SSIF> <报告> [参考SSIF]
         // 用"新 base m2ts + 原 SSIF 的 dependent 视图"按原块结构重新生成 SSIF（--inject3d 的 3D 路径就是它）。
         // 第 5 个参数给参考 SSIF 时额外做逐字节比对（未注入的原盘重新交织应与原 SSIF 完全相同，用于回归验收）。
@@ -1884,11 +1910,25 @@ public partial class App : Application
             var sb = new StringBuilder();
             try
             {
+                // 作业文件第 5 行起可选 KEY=VALUE（如 BACKEND=udf|imgburn），旧作业文件（只有 4 行）不受影响
+                var backend = "auto";
+                for (var i = 4; i < L.Length; i++)
+                {
+                    var line = L[i].Trim();
+                    if (line.Length == 0 || line.StartsWith('#')) continue;
+                    var eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    if (line[..eq].Trim().Equals("BACKEND", StringComparison.OrdinalIgnoreCase))
+                        backend = line[(eq + 1)..].Trim();
+                }
+                if (backend.Length > 0 && backend is not ("auto" or "udf" or "imgburn"))
+                    sb.AppendLine($"⚠ 无法识别的 BACKEND={backend}，按 auto（先自写 UDF，失败回退 ImgBurn）处理");
                 var r = IsoRunner.Run(new IsoRunner.Options
                 {
                     RootFolder = L[0],
                     IsoPath = L[1],
                     Label = L.Length > 2 ? L[2] : "BDROM",
+                    Backend = backend,
                     Log = s => sb.AppendLine(s),
                 });
                 sb.AppendLine(r.Ok ? $"完成：{r.Summary}" : $"失败：{r.Summary}");

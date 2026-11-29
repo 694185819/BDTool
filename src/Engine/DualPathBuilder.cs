@@ -215,14 +215,24 @@ public static class DualPathBuilder
             // ---- 3D 路径：SSIF 重新交织（注入后的 base m2ts + 原 SSIF 的 dependent 视图，按原块结构重装块） ----
             // 不在 SSIF 上原地插包：SSIF 是"双视图独立 ATS + 6144 字节块交替"结构，单时间轴 Splicer 会把
             // base 路径的 ATS 改写成伪递增、并把字幕包插进 dependent 块（P9.4 实测 defect）。
+            SsifBuildResult? ssifResult = null;
             if (hasSsif)
             {
-                if (RebuildSsif("3D 路径", workM2ts, inputSsif!, workSsif, m2Stat.SrcPackets, videoPids[0], r, log)) okPaths++;
+                ssifResult = RebuildSsif("3D 路径", workM2ts, inputSsif!, workSsif, m2Stat.SrcPackets, videoPids[0], r, log);
+                if (ssifResult != null) okPaths++;
                 else Warn(r, log, $"clip {clip} 的 SSIF 重新交织失败：3D 播放路径未更新（2D 路径已完成）");
             }
 
             // ---- CLPI：ProgramInfo 追加流 + EP_map 全表重建（按新 m2ts 的包号） ----
-            UpdateClpi(clip, inputClpi, dstClpi, removeSet, specs, workM2ts, videoPids, r, log, audioMeta);
+            bool clpiOk = UpdateClpi(clip, inputClpi, dstClpi, removeSet, specs, workM2ts, videoPids, r, log, audioMeta);
+
+            // ---- 3D 扩展块：重新交织改变了 base 视图的 extent 边界，需同步 base CLPI 的 0x00020004；
+            //      dependent-view CLPI 的 Extent_Start_Point / ProgramInfo_SS / CPI_SS 都不依赖注入内容
+            //      （dep 流与 dep 块表都原样保留），这里用重建 SSIF 的实际块表核对并给出论证 ----
+            if (ssifResult != null && clpiOk)
+                UpdateClpi3D(clip, dstClpi, workM2ts, ssifResult, inputSsif!, srcRoot, dstRoot, r, log);
+            else if (ssifResult != null)
+                Warn(r, log, $"clip {clip} 的 CLPI 未更新，跳过 3D 扩展块（Extent_Start_Point）同步");
 
             injected.Add(clip);
         }
@@ -510,7 +520,7 @@ public static class DualPathBuilder
     /// </summary>
     /// <param name="origBasePackets">注入前 base m2ts 的包数（用于估算 dependent 视图大小、检查目标盘空间）</param>
     /// <param name="baseVideoPid">base 视图主视频 PID（--ssifcheck 复核用）</param>
-    private static bool RebuildSsif(string label, string newBaseM2ts, string originalSsif, string dstSsif,
+    private static SsifBuildResult? RebuildSsif(string label, string newBaseM2ts, string originalSsif, string dstSsif,
                                     long origBasePackets, ushort baseVideoPid, DualPathResult r, Action<string> log)
     {
         string? tmp = null;
@@ -526,7 +536,7 @@ public static class DualPathBuilder
             if (!HasFreeSpace(dstSsif, need, out var avail))
             {
                 Warn(r, log, $"✗ {label}跳过：目标盘空间不足（预计需要 {Gb(need)}，可用 {Gb(avail)}）");
-                return false;
+                return null;
             }
 
             SafeLog(log, $"[双路] {label}开始：重新交织 {Path.GetFileName(dstSsif)}"
@@ -601,19 +611,19 @@ public static class DualPathBuilder
             {
                 Warn(r, log, $"{label}复核：--ssifcheck 执行失败（{ex.GetType().Name}: {ex.Message}），已跳过（结构自检已通过）");
             }
-            return true;
+            return res;
         }
         catch (Exception ex)
         {
             if (tmp != null) TryDelete(tmp);
             Warn(r, log, $"✗ {label}异常：{ex.GetType().Name}: {ex.Message}");
-            return false;
+            return null;
         }
     }
 
     // ================= CLPI / MPLS 更新 =================
 
-    private static void UpdateClpi(string clip, string? inputClpi, string dstClpi,
+    private static bool UpdateClpi(string clip, string? inputClpi, string dstClpi,
                                    HashSet<ushort> remove, List<TrackSpec> specs,
                                    string newM2ts, ushort[] videoPids,
                                    DualPathResult r, Action<string> log,
@@ -622,7 +632,7 @@ public static class DualPathBuilder
         if (inputClpi == null)
         {
             Warn(r, log, $"clip {clip} 缺少 CLPI，已跳过 CLPI 更新（播放器可能不识别新轨道）");
-            return;
+            return false;
         }
         var temps = new List<string>();
         try
@@ -669,14 +679,162 @@ public static class DualPathBuilder
                      + $"，{msg}，扫描 {sw.Elapsed.TotalSeconds:F0}s";
             SafeLog(log, line);
             r.Details.Add(line);
+            return true;
         }
         catch (Exception ex)
         {
             Warn(r, log, $"clip {clip} 的 CLPI 更新失败：{ex.Message}");
+            return false;
         }
         finally
         {
             foreach (var f in temps) TryDelete(f);
+        }
+    }
+
+    // ================= 3D 扩展块（CLPI 0x00020004/5/6） =================
+
+    /// <summary>
+    /// 重新交织后同步 3D 盘的 CLPI 扩展块：
+    /// <list type="number">
+    /// <item><b>base clip 的 0x00020004 Extent_Start_Point</b>：重新交织按新 base 包数缩放块边界，
+    ///   base 视图的 extent 起点会变 → 必须同步，否则播放器按旧 extent 读 SSIF 会错位。</item>
+    /// <item><b>dependent-view clip</b>：dep 视图的包逐条原样保留、dep 块长也与原盘相同，
+    ///   所以它的 Extent_Start_Point / ProgramInfo_SS（只有 MVC 流）/ CPI_SS（dep 流的 EP_map）
+    ///   都不依赖注入内容。这里用重建 SSIF 的实际 dep 块表逐项核对，并把“重建往返 vs 原盘 CLPI”
+    ///   的逐字节结果写进报告 —— 不静默跳过，也不做无依据的改写。</item>
+    /// </list>
+    /// </summary>
+    private static void UpdateClpi3D(string baseClip, string baseClpiPath, string newBaseM2ts,
+                                     SsifBuildResult ssif, string originalSsif, string srcRoot, string dstRoot,
+                                     DualPathResult r, Action<string> log)
+    {
+        try
+        {
+            if (ssif.Blocks.Count == 0)
+            {
+                Warn(r, log, "重建 SSIF 没有可用块表，跳过 3D CLPI 扩展块更新");
+                return;
+            }
+            long basePackets = new FileInfo(newBaseM2ts).Length / RecordSize;
+            long depPackets = ssif.DepPackets;
+            string ssifName = Path.GetFileName(originalSsif);
+            var baseStarts = Clpi3d.ExtentsFromBlocks(ssif.Blocks, false, basePackets, ssifName);
+            var depStarts = Clpi3d.ExtentsFromBlocks(ssif.Blocks, true, depPackets, ssifName);
+
+            // ---- 1) base clip：0x00020004 Extent_Start_Point ----
+            if (!File.Exists(baseClpiPath))
+            {
+                Warn(r, log, $"clip {baseClip} 没有可用 CLPI，跳过 base Extent_Start_Point 更新");
+            }
+            else
+            {
+                var baseModel = ClpiFile.Parse(File.ReadAllBytes(baseClpiPath));
+                if (baseModel.ExtentStartPoint == null)
+                {
+                    Warn(r, log, $"base CLPI {baseClip}.clpi 没有 0x00020004 Extent_Start_Point，跳过（该盘未登记 base extent）");
+                }
+                else if (baseModel.ExtentStartPoint.Spn.SequenceEqual(baseStarts))
+                {
+                    var same = $"[双路] base CLPI 0x00020004 无需更新：Extent_Start_Point {baseStarts.Count:N0} 条"
+                             + "与重建 SSIF 的 base 块表逐项一致";
+                    SafeLog(log, same);
+                    r.Details.Add(same);
+                }
+                else
+                {
+                    var old = baseModel.ExtentStartPoint.Spn;
+                    int changed = 0;
+                    long maxDelta = 0;
+                    if (old.Count == baseStarts.Count)
+                        for (int i = 0; i < old.Count; i++)
+                        {
+                            long d = (long)baseStarts[i] - old[i];
+                            if (d != 0) { changed++; if (Math.Abs(d) > maxDelta) maxDelta = Math.Abs(d); }
+                        }
+                    var tmp = baseClpiPath + ".ext3d.tmp";
+                    try
+                    {
+                        var rr = Clpi3d.Rebuild(baseClpiPath, tmp, new Clpi3d.RebuildInput { ExtentStartPoints = baseStarts });
+                        MakeWritable(baseClpiPath);
+                        File.Move(tmp, baseClpiPath, true);
+                        var line = $"[双路] base CLPI 0x00020004 已更新：Extent_Start_Point {baseStarts.Count:N0} 条，"
+                                 + (changed > 0
+                                     ? $"{changed:N0} 条起点变化（最大 {maxDelta:N0} 包）"
+                                     : $"条目数 {old.Count:N0}→{baseStarts.Count:N0}")
+                                 + $"；{rr.OldLength:N0}→{rr.NewLength:N0} 字节";
+                        SafeLog(log, line);
+                        r.Details.Add(line);
+                    }
+                    finally { TryDelete(tmp); }
+                }
+            }
+
+            // ---- 2) dependent-view clip：核对三块不需要变 ----
+            string? depClpi = null;
+            foreach (var root in new[] { dstRoot, srcRoot })
+            {
+                var dir = Path.Combine(root, "CLIPINF");
+                if (!Directory.Exists(dir)) continue;
+                foreach (var file in Directory.GetFiles(dir, "*.clpi").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+                {
+                    ClpiFile.Model m;
+                    try { m = ClpiFile.Parse(file); }
+                    catch { continue; }
+                    if (!m.IsDependentView || m.ExtentStartPoint == null) continue;
+                    if (m.ExtentStartPoint.Spn.Count != depStarts.Count) continue;
+                    if (!m.ExtentStartPoint.Spn.SequenceEqual(depStarts)) continue;
+                    depClpi = file;
+                    break;
+                }
+                if (depClpi != null) break;
+            }
+
+            if (depClpi == null)
+            {
+                Warn(r, log, $"未找到与重建 SSIF 的 dependent 块表匹配的 dependent-view CLPI"
+                           + $"（Extent_Start_Point {depStarts.Count:N0} 条）；dependent 流未被改动，2D 路径与 base CLPI 已更新");
+                return;
+            }
+
+            string depName = Path.GetFileName(depClpi);
+            var depSrc = File.ReadAllBytes(depClpi);
+            var rtTmp = Path.Combine(dstRoot, "CLIPINF", "." + depName + ".rt.t");
+            try
+            {
+                var rr = Clpi3d.Rebuild(depClpi, rtTmp, new Clpi3d.RebuildInput { ExtentStartPoints = depStarts });
+                var line = $"[双路] dependent CLPI {depName}："
+                         + (rr.ByteIdentical
+                             ? $"无需变更（Extent_Start_Point {depStarts.Count:N0} 条与重建 SSIF 的 dep 块表逐项一致；"
+                               + "ProgramInfo_SS / CPI_SS 只描述 dep 视图本身，注入不改变它；重建往返与原盘逐字节相同 ✓）"
+                             : $"重建结果与原 CLPI 不同（{rr.OldLength:N0}→{rr.NewLength:N0} 字节），已按重建结果更新");
+                SafeLog(log, line);
+                r.Details.Add(line);
+
+                var dstDep = Path.Combine(dstRoot, "CLIPINF", depName);
+                if (rr.ByteIdentical)
+                {
+                    // 工作目录缺这份 CLPI（或内容不同）时补齐；内容与原盘一致，不算“变更”
+                    bool same = File.Exists(dstDep) && File.ReadAllBytes(dstDep).AsSpan().SequenceEqual(depSrc);
+                    if (!same)
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(dstDep))!);
+                        MakeWritable(dstDep);
+                        File.WriteAllBytes(dstDep, depSrc);
+                    }
+                }
+                else
+                {
+                    MakeWritable(dstDep);
+                    Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(dstDep))!);
+                    File.Move(rtTmp, dstDep, true);
+                }
+            }
+            finally { TryDelete(rtTmp); }
+        }
+        catch (Exception ex)
+        {
+            Warn(r, log, $"3D CLPI 扩展块更新失败：{ex.GetType().Name}: {ex.Message}");
         }
     }
 

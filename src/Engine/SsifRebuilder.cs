@@ -35,6 +35,12 @@ public sealed class SsifBuildResult
     /// <summary>不阻断流程的告警（结构调整、块长非 6144 倍数、dep 提取计数不符等）。</summary>
     public List<string> Warnings = new();
 
+    /// <summary>
+    /// 输出 SSIF 的实际交织块表（按文件顺序；Dep=true 为 dependent 视图块，Len=块内记录数）。
+    /// 供 3D CLPI 的 Extent_Start_Point 换算（<see cref="Clpi3d.ExtentsFromBlocks"/>）使用。
+    /// </summary>
+    public List<(bool Dep, long Len)> Blocks = new();
+
     /// <summary>一句话摘要（写进报告）。</summary>
     public string Summary = "";
 }
@@ -189,6 +195,7 @@ public static class SsifRebuilder
                              + $"包 {outLayout.DepPackets:N0} vs {layout.DepPackets:N0}");
             r.BaseBlockMaxPackets = outLayout.BaseBlockMaxPackets;
             r.DepBlockMaxPackets = outLayout.DepBlockMaxPackets;
+            r.Blocks = new List<(bool Dep, long Len)>(outLayout.Blocks);
 
             r.Summary = $"{r.Packets:N0} 包 = base {r.BasePackets:N0}（{r.BaseBlocks:N0} 块，块最大 {r.BaseBlockMaxPackets:N0} 包）"
                       + $" + dep {r.DepPackets:N0}（{r.DepBlocks:N0} 块，块最大 {r.DepBlockMaxPackets:N0} 包）";
