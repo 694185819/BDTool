@@ -377,7 +377,11 @@ public sealed class M2tsSplicer
                             if (stz.IsSub && stz.Bursts.Count > 0)
                                 Console.Error.WriteLine($"[DBG {Path.GetFileName(dstPath)}] 字幕 {stz.Bursts.Count} 段 Due 首={stz.Bursts[0].Due} 末={stz.Bursts[^1].Due} Lead={LeadTicks}");
                     }
-                    ext = raw; outCursor = raw;
+                    // 基准 = 首条记录 ATS。outCursor 取 raw-1：首条记录写出的 ATS 才等于源值。
+                    // （旧写法 outCursor = raw 会让首条记录的 outAts <= outCursor 命中下面的
+                    // “强制偏移"，把第 1 条记录的 ATS +1 tick —— 实测 27MHz 下 37ns，不影响播放，
+                    // 但破坏了"除插入包外逐字节不变"的承诺，也和我们自己的逐字节校验口径不一致。）
+                    ext = raw; outCursor = raw - 1;
                     return;
                 }
                 long diff = raw - (ext & (WrapTick - 1));
@@ -856,7 +860,7 @@ public sealed class M2tsSplicer
                 }
                 long droppedBursts = 0;
                 foreach (var stx in states) if (stx.IsSub) droppedBursts += stx.Bursts.Count - stx.BurstIdx;
-                if (droppedBursts > 0) result.Message += $"；未插入字幕段 {droppedBursts}$";
+                if (droppedBursts > 0) result.Message += $"；未插入字幕段 {droppedBursts}";
                 return result;
     }
 

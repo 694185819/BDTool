@@ -155,6 +155,13 @@ public static class InjectGuard
         public readonly List<PmtOccurrence> PmtSections = new();
         /// <summary>PMT 结构错误（跨包不完整 / 解析失败等），自检里作为失败项。</summary>
         public readonly List<string> PmtErrors = new();
+        /// <summary>
+        /// 文件尾部的 PMT section 被 clip 边界截断（缺少末尾续包）：不是错误项，只作提示。
+        /// 零售盘实测（DV 盘主片 278,218,688 包，最后一条 PMT 只写到 367/429 字节）：clip 的切点在
+        /// 帧边界上，PMT 只是周期重复的 PSI，播放器会丢弃这个不完整 section、沿用前一个完整 PMT。
+        /// 只有整条流里连一个完整 PMT 都没有时（真正的结构损坏/严重截断）才记入 <see cref="PmtErrors"/>。
+        /// </summary>
+        public string? PmtTrailingPartial;
     }
 
     /// <summary>
@@ -309,7 +316,15 @@ public static class InjectGuard
             if (read < chunkBytes) break;
         }
         if (!truncated && pmtSec != null && pmtHave < pmtTotal)
-            r.PmtErrors.Add($"文件尾部 PMT section 不完整（{pmtHave}/{pmtTotal}，记录 {pmtFirstRecord}）");
+        {
+            // clip 边界可能正好切在一条 PMT section 中间（缺末尾续包）。PSI 是周期重复的，
+            // 播放器丢弃这个不完整 section、沿用之前已收到的完整 PMT → 属正常截断，不是坏盘。
+            // 零售盘实测：本 DV 盘 49.75 GB 主片的最后一条 PMT 只写了 367/429 字节。
+            // 仅当整条流里连一个完整 PMT 都没解析到（真正的结构损坏）时才作为错误上报。
+            string tail = $"文件尾部 PMT section 不完整（{pmtHave}/{pmtTotal}，记录 {pmtFirstRecord}）";
+            if (r.PmtSections.Count > 0) r.PmtTrailingPartial = tail;
+            else r.PmtErrors.Add(tail);
+        }
         return r;
     }
 
@@ -507,6 +522,13 @@ public static class InjectGuard
 
         foreach (var e in srcScan.PmtErrors.Take(5)) F("源 PMT 解析错误：" + e);
         foreach (var e in dstScan.PmtErrors.Take(5)) F("输出 PMT 解析错误：" + e);
+        // 尾部被 clip 边界截断的 PMT section 只提示：之前已有完整 PMT，播放器会沿用（零售盘实测常见）
+        if (srcScan.PmtTrailingPartial != null)
+            say("[PMT 自检] ⚠ 源 clip 末尾 PMT section 被 clip 边界截断：" + srcScan.PmtTrailingPartial
+                + $"；之前已有 {srcScan.PmtSections.Count:N0} 个完整 PMT —— 正常截断，不视为失败");
+        if (dstScan.PmtTrailingPartial != null)
+            say("[PMT 自检] ⚠ 输出 clip 末尾 PMT section 被 clip 边界截断：" + dstScan.PmtTrailingPartial
+                + $"；之前已有 {dstScan.PmtSections.Count:N0} 个完整 PMT —— 正常截断，不视为失败");
         if (srcScan.PmtSections.Count == 0) F($"源里没有解析到 PMT（PID 0x{pmtPid:X4}）");
         if (dstScan.PmtSections.Count == 0) F($"输出里没有解析到 PMT（PID 0x{pmtPid:X4}）");
         if (fails.Count > 0) return fails;

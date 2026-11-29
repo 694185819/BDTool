@@ -710,6 +710,9 @@ public static class DiscCheck
                 errors++;
                 b.Add($"✗ {clip}：{e}");
             }
+            // 末尾 PMT section 被 clip 边界截断：正常结构（播放器沿用之前的完整 PMT），只提示不判错
+            if (pr.Scan.PmtTrailingPartial != null)
+                b.Add($"· {clip}：{pr.Scan.PmtTrailingPartial} —— 正常 clip 截断，沿用之前的完整 PMT");
             var secs = pr.Scan.PmtSections;
             if (secs.Count == 0)
             {

@@ -196,6 +196,59 @@ public static partial class SelfTest
             Must(threw, "PMT 超过 PSI 上限时应抛 InvalidDataException（含“超过 PSI 长段上限”）");
             Must(!File.Exists(bigDst), "PMT 超限中止时不应创建输出文件");
         });
+
+        // T8：零售 DV 盘实测——clip 的切点正好落在一条 PMT section 中间（最后一条 PMT 只写了
+        // 367/429 字节）。PSI 是周期重复的，播放器会丢弃这个不完整 section、沿用之前的完整 PMT，
+        // 属正常截断。旧实现把它记成"源 PMT 解析错误"→ --apply2 在 PMT 自检处误中止并回滚，
+        // 导致整张 DV 盘无法注入。这里锁定"只提示、不判失败"，同时保留真正的结构损坏判定。
+        c.Item("T8 clip 末尾 PMT section 被边界截断（零售 DV 盘实测）→ 只提示、不判失败；注入后自检不误中止", () =>
+        {
+            var srcT8 = Path.Combine(tempDir, "T_pmt_tail_src.m2ts");
+            var dstT8 = Path.Combine(tempDir, "T_pmt_tail_dst.m2ts");
+            File.WriteAllBytes(srcT8,
+                AppendPartialPmtTail(BuildInterleavedPmtClip(pmtPayload, videoPid, repeats: 1), pmtPayload, pmtPid));
+
+            var scan = InjectGuard.Scan(srcT8, 0, pmtPid);
+            Must(scan.PmtSections.Count > 0, "截断之前应已有完整 PMT 被解析");
+            Must(scan.PmtErrors.Count == 0,
+                 "末尾 PMT section 被 clip 边界截断不应算错误：" + string.Join("；", scan.PmtErrors.Take(2)));
+            Must(scan.PmtTrailingPartial != null, "应把末尾截断记录为提示项（PmtTrailingPartial）");
+            Must(scan.PmtTrailingPartial!.Contains("文件尾部 PMT section 不完整"),
+                 "提示文案应说明末尾 PMT section 不完整：" + scan.PmtTrailingPartial);
+
+            // 整条流里连一个完整 PMT 都没有（真正的结构损坏/截断）：仍必须报错，不能被这次放宽掩盖
+            var onlyPartial = Path.Combine(tempDir, "T_pmt_only_partial.m2ts");
+            File.WriteAllBytes(onlyPartial, BuildM2tsPerPidCc(new List<(ushort Pid, bool Pusi, byte[] Payload)>
+            {
+                (0x0000, true, BuildSyntheticPat(pmtPid)),
+                (pmtPid, true, SplitPayload(pmtPayload)[0]),
+            }));
+            var badScan = InjectGuard.Scan(onlyPartial, 0, pmtPid);
+            Must(badScan.PmtErrors.Count > 0, "一个完整 PMT 都没有时仍必须报错（不能放过结构损坏）");
+
+            // 端到端：注入 + 注入后自检 + PMT 自检都不能因末尾截断中止；输出同样应识别为“提示”
+            var specs = new List<TrackSpec>
+            {
+                new() { Kind = TrackKind.Subtitle, Pid = 0x12C2, Language = "zho", DelayMs = 0, Path = supPath },
+            };
+            var res = M2tsSplicer.Splice(srcT8, dstT8, pmtPid, new HashSet<ushort>(), specs, 0);
+            long srcPkts = InjectGuard.CountPackets(srcT8);
+            var self = InjectGuard.SelfCheckEx(srcT8, dstT8, srcPkts, res.InsertedPackets, 0,
+                new ushort[] { 0x12C2 }, Array.Empty<ushort>(), _ => { }, pmtPid, res.PmtPacketDelta);
+            Must(self.Fails.Count == 0, "末尾截断不应让注入后自检失败：" + string.Join("；", self.Fails.Take(2)));
+            var pmtFails = InjectGuard.VerifyPmt(self.SrcScan, self.DstScan, pmtPid,
+                new ushort[] { 0x12C2 }, Array.Empty<ushort>(), res.PmtPacketDelta, _ => { });
+            Must(pmtFails.Count == 0, "VerifyPmt 不应因末尾截断判失败：" + string.Join("；", pmtFails.Take(2)));
+            Must(self.DstScan.PmtTrailingPartial != null, "输出也应识别末尾截断（提示项）");
+            Must(self.DstScan.PmtErrors.Count == 0, "输出 PMT 不应有解析错误");
+
+            // 首条记录的 ATS 必须保持源值：注入后的输出里"未被改动的记录"逐字节不变
+            var a = File.ReadAllBytes(srcT8);
+            var b = File.ReadAllBytes(dstT8);
+            Must(a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3],
+                 $"首条记录 ATS 应保持源值（源 {a[0]:X2}{a[1]:X2}{a[2]:X2}{a[3]:X2} / "
+                 + $"输出 {b[0]:X2}{b[1]:X2}{b[2]:X2}{b[3]:X2}）");
+        });
     }
 
     /// <summary>
@@ -245,6 +298,38 @@ public static partial class SelfTest
         while (vi < video.Count) packets.Add((videoPid, true, video[vi++]));
         while (ai < audio.Count) packets.Add((audio[ai].Pid, true, audio[ai++].Payload));
         return BuildM2tsPerPidCc(packets);
+    }
+
+    /// <summary>
+    /// 在 clip 末尾追加"只有 PMT 首包、缺少续包"的一条 PMT section——复刻零售盘的 clip 切点正好
+    /// 落在 PMT section 中间（实测 DV 主片最后一条 PMT 只写了 367/429 字节）。ATS 与连续性计数器
+    /// 都接在源 clip 之后，拼接器可正常处理。
+    /// </summary>
+    private static byte[] AppendPartialPmtTail(byte[] clip, byte[] pmtPayload, ushort pmtPid)
+    {
+        int records = clip.Length / RecordSize;
+        byte lastCc = 0;
+        for (int i = records - 1; i >= 0; i--)
+        {
+            int o = i * RecordSize;
+            if ((((clip[o + 5] & 0x1F) << 8) | clip[o + 6]) == pmtPid) { lastCc = (byte)(clip[o + 7] & 0x0F); break; }
+        }
+        int last = (records - 1) * RecordSize;
+        long lastAts = ((long)(clip[last] & 0x3F) << 24) | ((long)clip[last + 1] << 16)
+                     | ((long)clip[last + 2] << 8) | clip[last + 3];
+        long ats = lastAts + 3000;
+        var rec = new byte[RecordSize];
+        rec[0] = (byte)((ats >> 24) & 0x3F);
+        rec[1] = (byte)((ats >> 16) & 0xFF);
+        rec[2] = (byte)((ats >> 8) & 0xFF);
+        rec[3] = (byte)ats;
+        rec[4] = 0x47;
+        rec[5] = (byte)(0x40 | ((pmtPid >> 8) & 0x1F));
+        rec[6] = (byte)(pmtPid & 0xFF);
+        rec[7] = (byte)(0x10 | ((lastCc + 1) & 0x0F));
+        var chunk = SplitPayload(pmtPayload)[0];
+        Array.Copy(chunk, 0, rec, 8, chunk.Length);
+        return Concat(clip, rec);
     }
 
     /// <summary>把一段 TS 负载（含 pointer_field）按 184 字节切包，不足补 0xFF。</summary>
