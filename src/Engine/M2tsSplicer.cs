@@ -1012,36 +1012,84 @@ public sealed class M2tsSplicer
 
     private static int TsPid(byte[] rec) => ((rec[5] & 0x1F) << 8) | rec[6];
 
+    /// <summary>
+    /// PGS 段的 DTS 提前量（90 kHz）：<b>5832</b> tick = 0.0648 s。
+    /// <para>
+    /// 这是零售盘 PGS PES 头的实测值，也是 tsMuxeR 的常量：
+    /// <c>pgsStreamReader.cpp renderTextShow()</c> 的注释 “pts=x, dts = x-0.0648 (I get constant value
+    /// from real PGS track as example)”，代码里 PRESENTATION_DTS_DELTA = 平面初始化时间 + 窗口传输时间。
+    /// 实测（6 张零售盘/6 个不同来源的 PGS 流，见 docs/compat-survey.md / docs/pgs-rules.md）：
+    ///   · PCS/WDS/ODS 三个“显示/解码段”写 PTS+DTS，DTS 比 PTS 早一个解码提前量（典型 5832；对象很小时
+    ///     可小到几百 tick，这是按对象像素数算出的窗口传输时间，与本常量同源）；
+    ///   · PDS（调色板）与 END 只写 PTS（零售盘 PES flags2=0x80、header_data_length=5，没有 DTS 字段）。
+    /// 我们的输入是 SUP（SubtitleEdit 写 DTS=0、sub2sup 写 DTS=PTS、tsMuxeR 抽取的零售 SUP 写真实解码时间），
+    /// 所以：SUP 自带真实 DTS（0 &lt; Dts &lt; Pts）时原样保留；否则 PCS/WDS/ODS 用 PTS-5832；PDS/END 不写 DTS。
+    /// </para>
+    /// </summary>
+    private const long PgsDecodeLead = 5832;
+
     /// <summary>一个 PGS 段必须完整装进一个 PES，绝不拆分。</summary>
     private static IEnumerable<byte[]> BuildPgsPes(PgsSegment seg, long delay)
     {
         var payload = seg.Bytes;
-        var pes = new byte[19 + payload.Length];
-        int pesLen = 3 + 10 + payload.Length;
+        long pts = seg.Pts + delay;
+        // 零售盘语义：DTS 是“解码时间”，只在 PCS(0x16)/WDS(0x17)/ODS(0x15) 上出现；
+        // PDS(0x14)/END(0x80) 的 PES 头只有 PTS（flags2=0x80、header_data_length=5）。
+        long dts = ResolvePgsDts(seg, delay, pts);
+        bool withDts = dts >= 0;
+        int hdr = withDts ? 10 : 5;
+        var pes = new byte[9 + hdr + payload.Length];
+        int pesLen = 3 + hdr + payload.Length;
         if (pesLen > 0xFFFF) pesLen = 0;      // 超过 65535 用无界长度
 
         pes[0] = 0x00; pes[1] = 0x00; pes[2] = 0x01; pes[3] = 0xBD;
         pes[4] = (byte)(pesLen >> 8);
         pes[5] = (byte)(pesLen & 0xFF);
         pes[6] = 0x84;
-        pes[7] = 0xC0;
-        pes[8] = 0x0A;
-        long pts = seg.Pts + delay;
+        pes[7] = (byte)(withDts ? 0xC0 : 0x80);
+        pes[8] = (byte)hdr;
         int b = 9;
-        pes[b++] = (byte)(0x31 | (((pts >> 30) & 0x07) << 1) | 0x01);
+        // PTS 标记：有 DTS 时用 '0011'（0x31），只有 PTS 时用 '0010'（0x21）——与零售盘 PES 头一致。
+        int ptsMarker = withDts ? 0x31 : 0x21;
+        int ptsBits = ptsMarker | (int)(((pts >> 30) & 0x07) << 1) | 0x01;
+        pes[b++] = (byte)ptsBits;
         pes[b++] = (byte)((pts >> 22) & 0xFF);
         pes[b++] = (byte)((((pts >> 15) & 0x7F) << 1) | 0x01);
         pes[b++] = (byte)((pts >> 7) & 0xFF);
         pes[b++] = (byte)(((pts & 0x7F) << 1) | 0x01);
-        long dts = pts > 7508 ? pts - 7508 : 0;   // DTS 比 PTS 早 2 帧（播放器按 DTS 排解码队列）
-        pes[b++] = (byte)(0x11 | (((dts >> 30) & 0x07) << 1) | 0x01);
-        pes[b++] = (byte)((dts >> 22) & 0xFF);
-        pes[b++] = (byte)((((dts >> 15) & 0x7F) << 1) | 0x01);
-        pes[b++] = (byte)((dts >> 7) & 0xFF);
-        pes[b] = (byte)(((dts & 0x7F) << 1) | 0x01);
-        Array.Copy(payload, 0, pes, 19, payload.Length);
+        if (withDts)
+        {
+            pes[b++] = (byte)(0x11 | (((dts >> 30) & 0x07) << 1) | 0x01);
+            pes[b++] = (byte)((dts >> 22) & 0xFF);
+            pes[b++] = (byte)((((dts >> 15) & 0x7F) << 1) | 0x01);
+            pes[b++] = (byte)((dts >> 7) & 0xFF);
+            pes[b] = (byte)(((dts & 0x7F) << 1) | 0x01);
+        }
+        Array.Copy(payload, 0, pes, 9 + hdr, payload.Length);
         return new[] { pes };
     }
+
+    /// <summary>
+    /// 计算 PGS 段写进 PES 头的 DTS；返回 -1 表示该段不写 DTS（零售盘 PDS/END 的做法）。
+    /// <para>
+    /// 输入 SUP 的三种来源（见 <see cref="PgsSegment.Dts"/>）：
+    ///   · SubtitleEdit：DTS=0（该段没有单独 DTS）；
+    ///   · sub2sup：DTS=PTS（= 显示时间，不是真正的解码提前量）；
+    ///   · tsMuxeR 从零售 m2ts 抽出：DTS = 原盘解码时间（真实提前量）。
+    /// 只有第三种（0 &lt; Dts &lt; Pts）原样保留（随 delay 一起平移）；其余按零售规则合成。
+    /// </para>
+    /// </summary>
+    private static long ResolvePgsDts(PgsSegment seg, long delay, long pts)
+    {
+        if (seg.Dts > 0 && seg.Dts < seg.Pts)
+        {
+            long src = seg.Dts + delay;
+            if (src < pts) return src;
+        }
+        if (seg.Type is 0x14 or 0x80) return -1;          // PDS / END：零售盘只写 PTS
+        return pts > PgsDecodeLead ? pts - PgsDecodeLead : 0;
+    }
+
     /// <summary>
     /// 把一段音频数据封成 PES 并入队。蓝光 PES_packet_length 只有 16 位，单 PES 载荷上限 65524 字节，
     /// 超过时拆成多个 PES（同一 PTS，播放器按帧内数据自然拼接）。

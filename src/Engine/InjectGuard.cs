@@ -161,14 +161,21 @@ public static class InjectGuard
     /// 全量扫描 192 字节记录：统计各 PID 包数，并按 syncSampleEvery 抽检同步字节（记录第 5 字节 = TS 包头 0x47）。
     /// syncSampleEvery &lt;= 0 时不抽检。pmtPid &gt; 0 时同时按 section_length 收集完整 PMT section
     /// （零售 UHD 盘的 PMT 会跨 3 个 TS 包，且续包可能与其他流交织）。
+    /// <para>
+    /// <paramref name="maxRecords"/> 只扫描前 N 条记录后返回（默认 long.MaxValue = 全量）：
+    /// 盘体检（<see cref="DiscCheck"/>）的快速模式只用它取文件开头的 PMT，避免为一次体检读完整张盘。
+    /// 截断时 <see cref="PidScan.Packets"/> / <see cref="PidScan.ByPid"/> 只统计已扫描部分。
+    /// </para>
     /// </summary>
-    public static PidScan Scan(string m2tsPath, int syncSampleEvery = 0, ushort pmtPid = 0)
+    public static PidScan Scan(string m2tsPath, int syncSampleEvery = 0, ushort pmtPid = 0,
+                               long maxRecords = long.MaxValue)
     {
         const int RecordsPerChunk = 32768;                 // 6 MiB / 次
         const int chunkBytes = RecordsPerChunk * PacketSize;
         var r = new PidScan { PmtPid = pmtPid };
         var buf = new byte[chunkBytes];
         long packetIndex = 0, nextSample = 0;
+        if (maxRecords < 1) maxRecords = 1;
 
         // PMT section 收集状态（跨 chunk 保留）
         byte[]? pmtSec = null;
@@ -197,6 +204,7 @@ public static class InjectGuard
 
         using var fs = new FileStream(m2tsPath, FileMode.Open, FileAccess.Read, FileShare.Read,
                                       1 << 20, FileOptions.SequentialScan);
+        bool truncated = false;
         while (true)
         {
             int read = 0;
@@ -207,8 +215,10 @@ public static class InjectGuard
                 read += n;
             }
             int whole = read / PacketSize;
+            int processed = 0;
             for (int i = 0; i < whole; i++)
             {
+                if (packetIndex >= maxRecords) break;
                 int o = i * PacketSize;
                 int pid = ((buf[o + 5] & 0x1F) << 8) | buf[o + 6];
                 ref long c = ref CollectionsMarshal.GetValueRefOrAddDefault(r.ByPid, (ushort)pid, out _);
@@ -292,11 +302,13 @@ public static class InjectGuard
                     nextSample += syncSampleEvery;
                 }
                 packetIndex++;
+                processed++;
             }
-            r.Packets += whole;
+            r.Packets += processed;
+            if (processed < whole) { truncated = true; break; }   // maxRecords 截断（快速盘体检的 PMT 预扫描）
             if (read < chunkBytes) break;
         }
-        if (pmtSec != null && pmtHave < pmtTotal)
+        if (!truncated && pmtSec != null && pmtHave < pmtTotal)
             r.PmtErrors.Add($"文件尾部 PMT section 不完整（{pmtHave}/{pmtTotal}，记录 {pmtFirstRecord}）");
         return r;
     }

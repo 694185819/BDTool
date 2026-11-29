@@ -1,4 +1,4 @@
-[English](README.en.md) | [更新记录](CHANGELOG.md)
+﻿[English](README.en.md) | [更新记录](CHANGELOG.md)
 
 # BDTool 0.4.2 — 蓝光原盘编辑器
 
@@ -31,7 +31,7 @@
 | `--diag <BDMV> <报告>` | 盘类型诊断：单片盘 / 肉酱盘 / 3D 盘，附播放列表明细与 clip 复用统计 |
 | `--verify <BDMV> <报告>` | 完整性检查：每个 clip 实际包数 vs CLPI 声明，发现截断或替换 |
 | `--compare <原盘BDMV> <成品BDMV> <报告>` | 成品对比：文件差异、流的新增/删除/属性变化 |
-| `--epscan <m2ts> <clpi> <报告>` | EP_map 扫描对拍（支持 H.264 / HEVC）：包号逐条比对、PTS 按 512 tick 量化窗口判定、条目集合差异（EP_map 只登记入口点）与 10 条抽样对照；详见 `docs/epmap-accuracy.md` |
+| `--epscan <m2ts> <clpi> <报告> [视频PID]` | EP_map 扫描对拍（支持 H.264 / HEVC / MPEG-2 / VC-1）：包号逐条比对、PTS 按 512 tick 量化窗口判定、条目集合差异（EP_map 只登记入口点）与 10 条抽样对照；**视频 PID 从 CLPI 的 ProgramInfo/CPI 自动识别**（不再写死 0x1011），第 5 个参数（十六进制）可覆盖，取不到时明确报错（退出码 2）；详见 `docs/epmap-accuracy.md` |
 | `--ssifcheck <ssif> <base m2ts> <报告> [原SSIF]` | SSIF 3D 叠层结构校验：base 路径（视频/音频/字幕）逐包对拍 188 字节 + ATS 时间轴判据，并检查 base/dependent 交织块交替与块大小；给原 SSIF 时额外把 dependent 视图逐包（含 ATS）对拍。详见 `docs/ssif-validation.md`、`docs/ssif-reinterleave.md` |
 | `--ssifrebuild <新base m2ts> <原SSIF> <输出SSIF> <报告> [参考SSIF]` | SSIF 重新交织：用注入后的 base m2ts + 原 SSIF 的 dependent 视图按原 6144 字节块结构重装块（`--inject3d` 的 3D 路径）；给参考 SSIF 时逐字节比对（未注入的原盘重新交织应与原 SSIF 完全相同） |
 | `--dtsinfo <文件> <报告>` | DTS / DTS-HD / TrueHD 解析自检（自动识别类型） |

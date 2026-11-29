@@ -50,6 +50,16 @@ namespace BDTool.Engine;
 ///   W. 章节自动生成 —— ffmpeg blackdetect / silencedetect / scene 输出解析与"黑场结束 + 静音结束"配对、
 ///      最小间隔合并、吸附 CLPI EP_map 入口点与同一入口点去重、作业文件经 PlaylistMarks 写入/回读闭环、
 ///      首章 00:00:00 与偏移（全部合成数据，不调用 ffmpeg）
+///   X. 收尾兼容性回归（第四次摸排最后三项）—— --epscan 视频 PID 从 CLPI ProgramInfo/CPI 自动识别
+///      （合成盘故意用 0x1100；命令行第 5 参数覆盖；取不到时明确报错；真实盘 K: 回归）、
+///      PGS PES 的 DTS 语义（PCS/WDS/ODS 写 DTS=PTS−5832、PDS/END 只写 PTS、保留零售 SUP 自带 DTS、
+///      PTS<5832 夹 0、真实零售盘 PES 头实测规则）、LPCM 20bit 位打包 + 6/7/8 声道重排 +
+///      ffmpeg pcm_bluray 解码回环（找不到 ffmpeg 时跳过）
+///   字幕自动对齐（SubtitleAligner，自检项 X1–X4）—— 合成 16 kHz PCM → 语音活动 VAD、SUP 显示事件、
+///      已知 +1234 ms 偏移的互相关恢复、25/23.976 帧率比识别、无关数据低置信度拒判、
+///      SupShift 落盘后 PTS 精确平移与回读、重新对齐回到 ≈0（合成数据，不调用 ffmpeg）
+///   Y. 盘体检（DiscCheck）—— 合成 BDMV 全 Ok / 缺文件 Error / STN 声明 PMT 没有的 PID（注入没生效）Error /
+///      BACKUP 不一致可检出 / 单项异常不影响其它项；报告格式与"可刻盘"判定（纯合成数据，秒级）
 ///
 /// 输出约定：每项一行 "✓ 名称" 或 "✗ 名称 — 原因"；素材缺失的检查记 "⚠ 跳过 名称 — 原因"；
 /// 末尾汇总 "通过 X / 失败 Y"。临时文件全部放在 %TEMP%\bdtool_selftest\ 下，结束时删除。
@@ -121,6 +131,9 @@ public static partial class SelfTest
             RunCompat2(c, tempDir);
             RunTrim(c, tempDir);
             RunAutoChapters(c, tempDir);
+            RunCompat3(c, tempDir);
+            RunDiscCheck(c, tempDir);
+            RunSubtitleAlign(c, tempDir);
         }
         catch (Exception ex)
         {

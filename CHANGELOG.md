@@ -1,4 +1,92 @@
-﻿## v0.10.0
+﻿## v0.11.0
+
+计划链 P12：兼容收尾 + 两个新功能。
+
+### 兼容尾巴
+
+- `--epscan` 不再硬编码 PID 0x1011：从 CLPI ProgramInfo 自动识别视频 PID（UHD 的 DV 增强层也能列出），可用第 5 个参数覆盖
+- **PGS 的 DTS 语义修正**：实测零售盘 PDS/END 只写 PTS、PCS/WDS/ODS 写 DTS 且早于 PTS（我们此前对 DTS=0 的 SUP 处理不一致），现已对齐
+- **LPCM 20bit 与 6/7/8 声道重排**：补上 20bit 位打包与 BD 声道顺序映射，用 ffmpeg 回环验证
+
+### 新功能：`--subsync` 字幕自动对齐
+
+移植 ffsubsync（MIT）的算法：音轨 VAD 包络 vs 字幕显示事件 → FFT 互相关 → 偏移 + 帧率比 + 置信度。
+
+实测（柯南剧场版 1:48:50 + 自带零售 PGS）：
+
+`
+偏移 +140ms，置信度 0.915，匹配 1,267/1,716 个字幕事件（73.8%）
+人为把字幕整体延后 2000ms → 算回 −1,860ms（误差 0ms）
+25fps 版字幕 → 正确识别帧率比 1.042709（25/23.976）
+完全无关的字幕 → 置信度 0.000，明确报"不可靠"并拒绝落盘
+`
+
+### 新功能：`--check` 盘体检
+
+一次运行汇总 11 项检查（盘型 / 文件完整性 / 结构一致性 / EP_map / PMT / 3D 交织 / 扩展段 / 章节 / BACKUP / CERTIFICATE / TrueHD），
+输出人类可读结论与可执行建议。
+
+实测：龙之谷 3D 盘 10✓/1⚠（2 块 dependent 超参考长度），柯南盘 10✓/1⚠，
+故意破坏（删 m2ts / 改 PMT / 改 BACKUP）全部能定位，且给出修复建议。
+
+### 自检
+
+147 → **167 项**（X 组字幕对齐 4 项、Y 组盘体检 5 项、Z 组兼容收尾 10 项）
+## 未发布
+
+第四次摸排（`docs/compat-survey.md`）的最后三项收尾。详细数据与样本见 `docs/compat-tail.md`。
+
+### 修复：`--epscan` 写死视频 PID 0x1011
+
+`--epscan` 之前固定扫 `0x1011`，主视频 PID 不是 0x1011 的盘（0x1012 / 0x1100 等）会扫空且静默给出
+“0 条入口点”。现在：
+
+- 视频 PID 从 **CLPI 的 ProgramInfo**（视频编码流；缺失时按 CPI 的 `EP_stream_type=1` 兜底）自动识别，
+  多视频 PID（UHD 的 base + DV EL）优先取 EP_map 首条流；
+- 命令行第 5 个参数可覆盖：`--epscan <m2ts> <clpi> <报告> [视频PID]`（十六进制，可带 `0x`）；
+- 两处都取不到时**明确报错**（报告写清原因 + 提示显式指定，退出码 2），绝不回退 0x1011；
+- 报告新增 `视频 PID / EP_map 流` 两行，覆盖的 PID 与 EP_map 流不同时警告。
+
+实测：真实盘 K: 00007 自动识别 0x1011，逐包扫描 181 条入口点与 EP_map 181/181 一致，且与显式 0x1011
+逐条相同；合成盘（CLPI/m2ts 视频 PID 都是 0x1100）自动识别 0x1100 并 2/2 匹配；只剩音频流的 CLPI
+退出码 2 并给出原因。
+
+### 修复：PGS PES 的 DTS 语义与零售盘不一致
+
+旧实现给 **所有** PGS 段都写 `84 C0 0A + PTS + DTS`，且统一 `DTS = PTS − 7508`（≈2 帧）。
+6 个不同来源的零售盘实测（K: FHD/主片、魔女宅急便 UHD、L: DIY 3D、天官赐福 S2、意大利版犬夜叉）逐段统计：
+
+- **PDS(0x14) 与 END(0x80) 只写 PTS**（`flags2=0x80`、`header_data_length=5`，零售 6/6 来源一致）；
+- **PCS(0x16)/WDS(0x17)/ODS(0x15) 写 PTS+DTS**，DTS 是该显示集的**解码时间**，提前量不固定
+  （典型 5832 tick = 0.0648 s；对象小时可小到几十 tick）——与 tsMuxeR `pgsStreamReader.cpp` 的
+  `PRESENTATION_DTS_DELTA` 公式/注释完全对应。
+
+现在：SUP 自带真实 DTS（`0 < DTS < PTS`，tsMuxeR 从零售盘抽出的 SUP 就是这种）原样保留；
+SubtitleEdit 式 DTS=0 / sub2sup 式 DTS=PTS 时，PCS/WDS/ODS 写 `DTS = PTS − 5832`（PTS 太小夹 0），
+PDS/END 只写 PTS（PTS 标记 0x21）。`PgsReader.ReadSegments` 同步补读 SUP 头的 DTS。
+
+回归（K: 00007 + 鬼灭之刃 SUP 前 170 s / 210 显示集 / 1,082 段，修复前后逐字节比对）：
+源流（PAT/PMT/PCR/视频/3×LPCM/3×原 PGS）逐包相同；MPLS SHA-256 相同；产物 −13 包 / −2,496 B
+（PDS 183 + END 210 各少 5 字节 PES 头）；PCS/WDS/ODS 仅 DTS 5 字节变化（保留零售解码时间），
+PES 长度/负载/PTS 不变；CLPI 172 字节差异全部是 `number_of_source_packets` 与 EP_map SPN 的连带前移。
+
+### 核实：LPCM 20bit / >2ch（本机无真盘样本）
+
+- I: 20 个 BDMV + K:/L: 挂载 ISO + J: 云盘 43+ BDMV 扫描：LPCM 全部是 2ch / 48 kHz（帧头实测 16bit 与
+  24bit 都有，**没有 20bit，也没有 >2ch**）；
+- 代码审查（对照 tsMuxeR `lpcmStreamReader.cpp` 与 FFmpeg `pcm-bluray.c`）：20bit 位打包/帧头尺寸、
+  16/24bit、6/7/8ch 重排表、奇数声道补零、PMT ES_info 全部一致；仅“普通 3ch WAV 的 LFE 假设”与
+  tsMuxeR 默认不同（我们的 3.0 vs tsMuxeR 的 2.1），属声道掩码缺失时的合理差异，未改；
+- 真实样本：把 K: 00007 的零售 24bit/2ch LPCM 解码成 WAV 再注入，产物 36,036 个 PES 的头（含 PTS）与
+  负载与零售 **逐字节相同**；
+- 合成 20bit/6ch：注入后 PES 头 `payload_size=4320 / ch=0x91 / bits_code=2`，用 ffmpeg `s24be` 解码
+  28,800 个样本 0 不符、BD 声道顺序逐样本正确（FFmpeg 的 `pcm_bluray` 本身不认 20bit，故按容器口径解码）。
+
+### 自检
+
+新增 **Z 组 11 项**（--epscan PID 自动识别/覆盖/报错/真实盘/多视频 PID、PGS DTS 规则/保留零售 DTS/真实盘实测、LPCM 20bit/多声道/ffmpeg 回环）。当前树 `--selftest` 共 167 项全过（147 基线 + Z 组 11 项 + 并行改动新增的 Y 组 5 项 / 字幕自动对齐 4 项），`dotnet build -c Release` 0 错误。
+
+## v0.10.0
 
 新功能第二弹：章节自动生成。
 

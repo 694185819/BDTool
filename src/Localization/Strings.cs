@@ -778,12 +778,15 @@ public static class Strings
         ["help.cmdVerify"] = (
             "  --verify <BDMV> <报告>  完整性检查：每个 clip 实际包数 vs CLPI 声明，发现截断或替换",
             "  --verify <BDMV> <report>  Integrity check: actual packet count of each clip vs the CLPI declaration, detecting truncation or replacement"),
+        ["help.cmdCheck"] = (
+            "  --check <BDMV目录> <报告> [--deep]  盘体检：一次汇总文件完整性 / 结构一致性（MPLS-CLPI-m2ts 配对、STN 的 PID 是否都在 PMT 里）/ EP_map / PMT / 3D 交织 / MPLS 扩展段 / 章节 / BACKUP / CERTIFICATE / TrueHD / 盘型，给出逐项结论、可执行建议与「能否刻盘」总判定（--deep = EP_map 全扫 + SSIF 逐包 + TrueHD 逐帧，耗时长；退出码 0 = 无错误）",
+            "  --check <BDMV dir> <report> [--deep]  Disc health check: one pass over file integrity / structural consistency (MPLS-CLPI-m2ts pairing, STN PIDs present in PMT) / EP_map / PMT / 3D interleave / MPLS extension data / chapters / BACKUP / CERTIFICATE / TrueHD / disc type, with per-item verdicts, actionable recommendations and a burn-or-not conclusion (--deep = full EP_map scan + packet-level SSIF + per-frame TrueHD, slow; exit 0 = no errors)"),
         ["help.cmdCompare"] = (
             "  --compare <原盘BDMV> <成品BDMV> <报告>  成品对比：文件差异、流的新增 / 删除 / 属性变化",
             "  --compare <source BDMV> <built BDMV> <report>  Compare builds: file differences plus added/removed/changed streams"),
         ["help.cmdEpScan"] = (
-            "  --epscan <m2ts> <clpi> <报告>  EP_map 扫描对拍（支持 H.264 / HEVC）",
-            "  --epscan <m2ts> <clpi> <report>  EP_map scan comparison (H.264 / HEVC)"),
+            "  --epscan <m2ts> <clpi> <报告> [视频PID]  EP_map 扫描对拍（支持 H.264 / HEVC / MPEG-2 / VC-1）；视频 PID 从 CLPI 的 ProgramInfo/CPI 自动识别（不再写死 0x1011），也可用第 5 个参数（十六进制）覆盖；都取不到时明确报错（退出码 2）",
+            "  --epscan <m2ts> <clpi> <report> [video PID]  EP_map scan comparison (H.264 / HEVC / MPEG-2 / VC-1); the video PID is auto-detected from the CLPI ProgramInfo/CPI (no hard-coded 0x1011) and can be overridden by the 5th argument (hex); a clear error (exit 2) is reported when it cannot be determined"),
         ["help.cmdSsifCheck"] = (
             "  --ssifcheck <ssif> <base m2ts> <报告> [原SSIF]  SSIF 3D 叠层结构校验：base view 逐包对拍 + 交织块交替 / 上限；给原 SSIF 时额外对拍 dependent 视图",
             "  --ssifcheck <ssif> <base m2ts> <report> [original SSIF]  SSIF 3D structure check: packet-level base-view comparison + interleave block alternation / limits; with the original SSIF, the dependent view is compared packet by packet as well"),
@@ -814,6 +817,9 @@ public static class Strings
         ["help.cmdSupShift"] = (
             "  --sup-shift <输入SUP> <输出SUP> <偏移毫秒> <报告>  SUP（PGS）字幕时间轴整体偏移：按显示集整组平移 PTS/DTS（负数=提前；整组时间 <= 0 的显示集连 PCS/ODS 一起丢弃），写完自检段字节与单调性",
             "  --sup-shift <input SUP> <output SUP> <offset ms> <report>  Shift the whole SUP (PGS) timeline: move every display set's PTS/DTS by the offset (negative = earlier; display sets that end up at/before time 0 are dropped as a whole, PCS and ODS together), then self-check segment bytes and monotonicity"),
+        ["help.cmdSubSync"] = (
+            "  --subsync <m2ts> <输入SUP> <报告> [--apply <输出SUP>] [--max-offset 120] [--min-confidence 0.3] [--no-framerate]  字幕自动对齐：音轨→16 kHz 语音活动 + SUP→显示活动，FFT 互相关求整体偏移，并试 1.0 / 25:23.976 / 25:24 等帧率比（报告给出偏移、帧率比、置信度、候选与实测证据；置信度不足明确标“不可靠”）；--apply 用 SupShift 整体平移落盘并回读自检，帧率比 ≠ 1 时拒绝落盘（--ignore-framerate 可强制只平移）",
+            "  --subsync <m2ts> <input SUP> <report> [--apply <output SUP>] [--max-offset 120] [--min-confidence 0.3] [--no-framerate]  Auto-align subtitles: audio → 16 kHz speech activity + SUP → display activity, FFT cross-correlation for the global offset, trying 1.0 / 25:23.976 / 25:24 and other framerate ratios (the report lists offset, ratio, confidence, alternatives and measured evidence; low confidence is explicitly marked unreliable); --apply shifts the SUP with SupShift and re-reads it for verification, refusing to write when the framerate ratio != 1 (--ignore-framerate forces offset-only)"),
         ["help.cmdSupHdr"] = (
             "  --sup-hdr <输入SUP> <输出SUP> <报告> [--ref-white 203] [--peak 1000] [--bt709]  把 SDR 字幕调色板转成 UHD/HDR 用的 BT.2020 + PQ 调色板：只改 PDS 段里的 Y/Cr/Cb（alpha / 段结构 / PTS / ODS 原样），写完做字节级结构不变性自检；默认参考白 203 nits、峰值 1000 nits，--bt709 保持 BT.709 矩阵只做 PQ",
             "  --sup-hdr <input SUP> <output SUP> <report> [--ref-white 203] [--peak 1000] [--bt709]  Convert an SDR subtitle palette to a UHD/HDR BT.2020 + PQ palette: only the Y/Cr/Cb bytes of PDS segments change (alpha, segment structure, PTS and ODS stay byte-identical), followed by a byte-level structural self-check; defaults are a 203-nit reference white and a 1000-nit peak, --bt709 keeps the BT.709 matrix and only applies PQ"),

@@ -242,6 +242,7 @@ public static class PgsReader
             if (b[p] != 0x50 || b[p + 1] != 0x47) break;
 
             long pts = ((long)b[p + 2] << 24) | ((long)b[p + 3] << 16) | ((long)b[p + 4] << 8) | b[p + 5];
+            long dts = ((long)b[p + 6] << 24) | ((long)b[p + 7] << 16) | ((long)b[p + 8] << 8) | b[p + 9];
             byte type = b[p + 10];
             int size = (b[p + 11] << 8) | b[p + 12];
             int data = p + 13;
@@ -253,7 +254,7 @@ public static class PgsReader
             seg[2] = (byte)(size & 0xFF);
             Array.Copy(b, data, seg, 3, size);
 
-            if (pts <= maxPts) list.Add(new PgsSegment { Pts = pts, Bytes = seg });
+            if (pts <= maxPts) list.Add(new PgsSegment { Pts = pts, Dts = dts, Bytes = seg });
 
             p = data + size;
         }

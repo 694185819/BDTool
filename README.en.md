@@ -1,4 +1,4 @@
-[中文](README.md) | [Changelog](CHANGELOG.md)
+﻿[中文](README.md) | [Changelog](CHANGELOG.md)
 
 # BDTool 0.4.2 — Blu-ray Disc Editor
 
@@ -38,7 +38,7 @@ discs (SSIF/MVC), plus version checks and online self-update.
 | `--diag <BDMV> <report>` | Disc-type diagnosis: single-segment / seamless-branching / 3D, with playlist details and clip-reuse statistics |
 | `--verify <BDMV> <report>` | Integrity check: actual packet count per clip vs. the count declared in CLPI; detects truncation or replacement |
 | `--compare <source BDMV> <output BDMV> <report>` | Compare a build against the source: file differences, added/removed streams, attribute changes |
-| `--epscan <m2ts> <clpi> <report>` | EP_map scan cross-check (H.264 / HEVC): per-entry SPN comparison, PTS judged against the 512-tick quantization window, entry-set differences (EP_map only lists entry points) and a 10-row sample table; see `docs/epmap-accuracy.md` |
+| `--epscan <m2ts> <clpi> <report> [video PID]` | EP_map scan cross-check (H.264 / HEVC / MPEG-2 / VC-1): per-entry SPN comparison, PTS judged against the 512-tick quantization window, entry-set differences (EP_map only lists entry points) and a 10-row sample table; **the video PID is auto-detected from the CLPI ProgramInfo/CPI** (no hard-coded 0x1011) and can be overridden by the 5th argument (hex), with a clear error (exit 2) when it cannot be determined; see `docs/epmap-accuracy.md` |
 | `--ssifcheck <ssif> <base m2ts> <report> [original SSIF]` | SSIF 3D interleave structure check: packet-level base-path comparison (188 bytes) plus ATS-timeline verdict, and checks that base/dependent extents alternate and stay within block limits; when the original SSIF is given, the dependent view is additionally compared packet by packet (192 bytes, ATS included). See `docs/ssif-validation.md` and `docs/ssif-reinterleave.md` |
 | `--ssifrebuild <new base m2ts> <original SSIF> <output SSIF> <report> [reference SSIF]` | SSIF re-interleave: rebuild the 3D interleave from the injected base m2ts plus the original dependent view, reusing the original 6144-byte block layout (this is the `--inject3d` 3D path). With a reference SSIF it byte-compares the result (re-interleaving an unmodified disc reproduces the original SSIF exactly) |
 | `--dtsinfo <file> <report>` | DTS / DTS-HD parsing self-check (frame count, channels, sample rate, duration) |

@@ -18,6 +18,8 @@ public partial class App : Application
         "--inject3d", "--selftest", "--marks", "--marks-set",
         "--autochapters", "--autochapters-apply",
         "--trim",
+        "--subsync",
+        "--check",
         "--check-update", "--update", "--apply-update",
     };
 
@@ -120,6 +122,7 @@ public partial class App : Application
             L.T("help.cmdDump"),
             L.T("help.cmdDiag"),
             L.T("help.cmdVerify"),
+            L.T("help.cmdCheck"),
             L.T("help.cmdCompare"),
             L.T("help.cmdEpScan"),
             L.T("help.cmdSsifCheck"),
@@ -132,6 +135,7 @@ public partial class App : Application
             L.T("help.cmdMkAc3Silent"),
             L.T("help.cmdSup"),
             L.T("help.cmdSupShift"),
+            L.T("help.cmdSubSync"),
             L.T("help.cmdSupHdr"),
             L.T("help.cmdPidScan"),
             L.T("help.cmdRefs"),
@@ -792,26 +796,93 @@ public partial class App : Application
             return;
         }
 
-        // EP_map 扫描对拍： BDTool.exe --epscan <m2ts> <clpi> <报告>
+        // EP_map 扫描对拍： BDTool.exe --epscan <m2ts> <clpi> <报告> [视频PID]
         // 对拍口径（P9.3 精度复检）：
         //   · 包号（SPN）：逐条按 SPN 配对，统计完全一致的条数——这是"重建 EP_map 是否精确"的硬判据；
         //   · PTS：EP_map 的 PTS 按规范只有 512 tick 精度（coarse 14 位 + fine 11 位，低 9 位被截断），
         //     所以"精确相等"本来就只有少数条目，正确判据是差值落在 [0,511] tick；
         //   · 条目数：EP_map 只登记作者选择的入口点，不保证覆盖全部 IDR，条目数差异单独报告。
+        // 视频 PID：不再硬编码 0x1011。优先级 = 命令行第 5 个参数（十六进制，可选覆盖）＞
+        //   CLPI 的 ProgramInfo（视频编码流）/ CPI（EP_stream_type=1）；两处都找不到时明确报错（退出码 2），
+        //   绝不回退 0x1011 去扫一条可能不存在的流。
         if (e.Args.Length >= 4 && e.Args[0] == "--epscan")
         {
             var sb = new StringBuilder();
+            int exit = 0;
             try
             {
                 var sw = System.Diagnostics.Stopwatch.StartNew();
-                var idrs = EpScan.Scan(e.Args[1], 0x1011);
+                var m2tsPath = e.Args[1];
+                var clpiPath = e.Args[2];
+
+                // ---- 解析 CLPI（ProgramInfo 里的视频流 + EP_map 流 PID）
+                ClpiFile.Model? clpiModel = null;
+                string? clpiError = null;
+                try { clpiModel = ClpiFile.Parse(clpiPath); }
+                catch (Exception ex) { clpiError = ex.Message; }
+                var clpiVideoPids = clpiModel?.VideoPids() ?? Array.Empty<ushort>();
+                ushort epMapPid = 0;
+                int epMapStreamIndex = 0;
+                if (clpiModel != null)
+                {
+                    for (int i = 0; i < clpiModel.Cpi.Count; i++)
+                    {
+                        if (clpiModel.Cpi[i].EpStreamType != 1) continue;
+                        epMapPid = clpiModel.Cpi[i].Pid;
+                        epMapStreamIndex = i;
+                        break;
+                    }
+                }
+
+                // ---- 确定扫描用的视频 PID
+                ushort videoPid;
+                string pidSource;
+                if (e.Args.Length >= 5 && !string.IsNullOrWhiteSpace(e.Args[4]))
+                {
+                    var text = e.Args[4].Trim();
+                    if (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) text = text[2..];
+                    if (!ushort.TryParse(text, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out videoPid)
+                        || videoPid == 0 || videoPid > 0x1FFF)
+                        throw new InvalidDataException(
+                            $"--epscan 的第 5 个参数“{e.Args[4]}”不是合法的 TS PID（十六进制 1..1FFF，例如 1011 / 1100）");
+                    pidSource = "命令行参数";
+                    if (epMapPid != 0 && epMapPid != videoPid)
+                        sb.AppendLine($"警告 : 命令行视频 PID 0x{videoPid:X4} ≠ CLPI EP_map 首条流的 PID 0x{epMapPid:X4}，对拍的是两条不同的流");
+                }
+                else if (clpiError != null)
+                {
+                    throw new InvalidDataException(
+                        $"无法从 CLPI 自动识别视频 PID：CLPI 解析失败（{clpiError}）。"
+                        + "可在命令行第 5 个参数显式指定视频 PID（十六进制）。");
+                }
+                else if (clpiVideoPids.Length == 0)
+                {
+                    throw new InvalidDataException(
+                        $"无法从 CLPI 自动识别视频 PID：ProgramInfo 里没有视频编码流，CPI 里也没有 EP_stream_type=1 的流（{clpiPath}）。"
+                        + "可在命令行第 5 个参数显式指定视频 PID（十六进制）。");
+                }
+                else
+                {
+                    videoPid = epMapPid != 0 && clpiVideoPids.Contains(epMapPid) ? epMapPid : clpiVideoPids[0];
+                    pidSource = "CLPI ProgramInfo" + (videoPid == epMapPid ? "（EP_map 首条流）" : "");
+                }
+
+                var idrs = EpScan.Scan(m2tsPath, videoPid);
                 double scanSec = sw.Elapsed.TotalSeconds;
-                var clpi = EpScan.ReadClpiEntries(e.Args[2]);
+                var clpi = EpScan.ReadClpiEntries(clpiPath, epMapStreamIndex);
 
                 sb.AppendLine("== EP_map 扫描对拍 ==");
-                sb.AppendLine($"m2ts : {e.Args[1]}");
-                sb.AppendLine($"clpi : {e.Args[2]}");
+                sb.AppendLine($"m2ts : {m2tsPath}");
+                sb.AppendLine($"clpi : {clpiPath}");
+                sb.AppendLine($"视频 PID: 0x{videoPid:X4}（来源：{pidSource}）"
+                              + (clpiVideoPids.Length > 1
+                                  ? $"；CLPI 里共 {clpiVideoPids.Length} 条视频 PID：{string.Join("、", clpiVideoPids.Select(x => $"0x{x:X4}"))}"
+                                  : ""));
+                sb.AppendLine($"EP_map : 流 #{epMapStreamIndex}"
+                              + (epMapPid != 0 ? $"（PID 0x{epMapPid:X4}）" : "（CLPI 里没找到视频 EP_map 流）"));
                 sb.AppendLine($"扫描 : 入口点 {idrs.Count:N0} 条（H.264：IDR + 非 IDR I 帧；HEVC：IRAP；MPEG-2：I 帧；VC-1：I 帧），耗时 {scanSec:F1}s");
+                if (idrs.Count == 0)
+                    sb.AppendLine($"警告 : PID 0x{videoPid:X4} 里没有扫到入口点——请确认该 PID 是视频流（可用 --pidscan 看实际 PID）");
                 if (idrs.Count > 0)
                 {
                     sb.AppendLine($"首条 : PTS={idrs[0].Pts}（{idrs[0].Pts / 90000.0:F3}s）SPN={idrs[0].Spn}");
@@ -894,9 +965,10 @@ public partial class App : Application
             catch (Exception ex)
             {
                 sb.AppendLine("ERROR: " + ex);
+                exit = 2;
             }
             WriteReport(e.Args[3], sb.ToString());
-            Shutdown(0);
+            Shutdown(exit);
             return;
         }
 
@@ -1716,6 +1788,35 @@ public partial class App : Application
             Shutdown(0);
             return;
         }
+        // 盘体检： BDTool.exe --check <BDMV目录> <报告> [--deep]
+        // 一次汇总文件完整性 / 结构一致性 / EP_map / PMT / 3D 交织 / 扩展段 / 章节 / BACKUP / CERTIFICATE /
+        // TrueHD / 盘型检查，输出人类可读的结构化结论与可执行建议；--deep = EP_map 全扫 + SSIF 逐包 + TrueHD 逐帧。
+        // 退出码：0 = 没有错误（可刻盘，警告不影响播放），2 = 发现错误。
+        if (e.Args.Length >= 3 && e.Args[0] == "--check")
+        {
+            var sbC = new StringBuilder();
+            int exitC = 0;
+            try
+            {
+                var checkOpt = new DiscCheckOptions
+                {
+                    Deep = e.Args.Skip(3).Any(a => a.Equals("--deep", StringComparison.OrdinalIgnoreCase)),
+                };
+                var checkResult = DiscCheck.Run(e.Args[1], checkOpt, s => Console.WriteLine(s));
+                sbC.Append(DiscCheck.Format(checkResult));
+                if (checkResult.Errors > 0) exitC = 2;
+            }
+            catch (Exception ex)
+            {
+                sbC.AppendLine("ERROR: " + ex);
+                exitC = 2;
+            }
+            try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+            Console.Write(sbC.ToString());
+            WriteReport(e.Args[2], sbC.ToString());
+            Shutdown(exitC);
+            return;
+        }
         // TrueHD → AC-3 伴轨： BDTool.exe --mkac3 <输入THD> <输出AC3> <码率kbps> <报告>
         // 内部调 ffmpeg 一条命令完成“解码 TrueHD + 编码 AC-3”（不落中间 WAV）；
         // 报告给出源/输出时长、帧数、声道、采样率、码率、文件大小；失败时附 ffmpeg stderr 摘要。
@@ -2102,6 +2203,14 @@ public partial class App : Application
             }
             WriteReport(rep, sb.ToString());
             Shutdown(0);
+            return;
+        }
+
+        // 字幕自动对齐（音轨语音活动 FFT 互相关）： BDTool.exe --subsync <m2ts> <输入SUP> <报告> [--apply <输出SUP>] [--max-offset 120]
+        // 只算偏移/帧率比/置信度并写报告；--apply 时用 SupShift 整体平移落盘（含回读自检），低置信度拒绝落盘。
+        if (e.Args.Length >= 4 && e.Args[0] == "--subsync")
+        {
+            RunSubSync(e.Args);
             return;
         }
 
