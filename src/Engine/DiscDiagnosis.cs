@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 
 namespace BDTool.Engine;
 
@@ -183,11 +183,21 @@ public static class DiscDiagnosis
             }
             else
             {
-                result.Kind = "肉酱盘";
-                result.Summary = mainPiCount > 1
-                    ? $"肉酱盘：主播放列表 {main.Name} 拆成 {mainPiCount} 段、涉及 {mainClips.Count} 个 clip"
-                    : $"肉酱盘：主播放列表仅 1 段，但全盘共引用 {distinctAll} 个不同 clip，结构不属于单片盘";
-                result.Details.Add("需要 MPLS 多段模式（当前单段模式只能逐段处理）");
+                if (mainPiCount > 1)
+                {
+                    result.Kind = "肉酱盘";
+                    result.Summary = $"肉酱盘：主播放列表 {main.Name} 拆成 {mainPiCount} 段、涉及 {mainClips.Count} 个 clip";
+                    result.Details.Add("需要 MPLS 多段模式（当前单段模式只能逐段处理）");
+                }
+                else
+                {
+                    // 主播放列表只有 1 段 → 正片本身是单 clip，属单片盘；
+                    // 全盘另有其它 clip（花絮/预告/菜单）不代表正片是肉酱结构。
+                    result.Kind = "单片盘";
+                    result.Summary = distinctAll > 1
+                        ? $"单片盘：主播放列表 {main.Name} 只有 1 段、引用 1 个 clip（全盘另有 {distinctAll - 1} 个 clip 用于花絮/菜单等）"
+                        : $"单片盘：主播放列表 {main.Name} 只有 1 段、全盘仅引用 1 个 clip";
+                }
             }
 
             foreach (var err in parseErrors) result.Details.Add($"⚠ {err}");
