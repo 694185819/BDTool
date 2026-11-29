@@ -1,9 +1,10 @@
 ﻿[English](README.en.md) | [更新记录](CHANGELOG.md)
 
-# BDTool 0.4.2 — 蓝光原盘编辑器
+# BDTool — 蓝光原盘编辑器
 
 命令行工具，用于在蓝光原盘（BDMV）上增删字幕轨、音轨，重建索引，并封装成可播放的 ISO。
-支持单片盘、肉酱盘（seamless branching）、3D 盘（SSIF/MVC），并带版本检测 / 在线自更新。
+支持单片盘、肉酱盘（seamless branching）、3D 盘（SSIF/MVC）、UHD（HDR / 杜比视界），
+并提供无损裁切、章节生成、字幕对齐、盘体检、在线自更新。
 
 - 主程序：`C:\BDTool\BDTool.exe`
 - 源码：`C:\BDTool\src`（.NET，WPF）
@@ -425,7 +426,7 @@ BDTool.exe --update --yes
 **设置（`%APPDATA%\BDTool\settings.txt`）**
 
 - `AutoCheckUpdate=0`：关闭启动时自动检查（手动点「检查更新」仍可用）。
-- `SkipVersion=v0.4.3`：跳过该版本，下次启动不再提示（点「跳过此版本」自动写入）。
+- `SkipVersion=vX.Y.Z`：跳过该版本，下次启动不再提示（点「跳过此版本」自动写入）。
 - `UpdatePreserve=foo.txt;bar.dat`：额外要保留、不当作旧版本删除的文件名（分号或逗号分隔，可选）。
 - 检查结果缓存的键（`UpdateCheckTime` / `UpdateCheckTag` / `UpdateCheckVersion` / `UpdateCheckSource` 等）
   由程序自动维护，一般不用手改；想强制刷新用 `--check-update --force`（删掉这些键效果相同）。
@@ -577,7 +578,7 @@ type|playitem|time|pid|duration
   （半透明 AA 边缘在 PQ 域混合会比线性光略亮）；参考白/峰值是作者参数（零售 UHD 盘实测有 ~150 nits 量级
   的参考白，需要对齐特定盘时用 --ref-white）；源矩阵按 PCS 高度推断（<720 用 BT.601），没有 PCS 时按 BT.709
 · 在线更新只替换安装目录的顶层文件：用户自己放进去的子目录（tools/ 等）不删除，但顶层无关文件会被当作旧版本文件替换
-· v0.4.2 及更早 Release 的二进制是版本注入加入前构建的，程序集版本仍是 0.2.0；升级到 v0.4.3 后版本号与 tag 一致
+· v0.4.2 及更早 Release 的二进制是版本注入加入前构建的，程序集版本仍是 0.2.0；v0.4.3 起版本号与 tag 一致
 · 自动更新需要 GitHub Release 提供 `*-win-x64.zip` 资产；没有该资产的 Release 只能手动下载
 · GitHub API 未认证限流 60 次/小时/IP；撞限流时检查失败（GUI 静默、命令行退出码 3），可设置 token 环境变量提高额度
 ```

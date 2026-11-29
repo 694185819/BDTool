@@ -1,6 +1,6 @@
 ﻿[中文](README.md) | [Changelog](CHANGELOG.md)
 
-# BDTool 0.4.2 — Blu-ray Disc Editor
+# BDTool — Blu-ray Disc Editor
 
 A command-line tool for adding or removing subtitle and audio tracks on Blu-ray
 discs (BDMV), rebuilding the index files, and packaging the result into a
