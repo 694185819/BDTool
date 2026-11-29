@@ -920,6 +920,13 @@ public partial class App : Application
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var selfCheckFails = new List<string>();
             bool selfChecked = false;
+            bool rolledBack = false;
+            var tx = new FileTransaction();
+            InjectGuard.SelfCheckResult? selfCheckRes = null;
+            var newPids = new List<ushort>();
+            ushort pmtPid = 0x0100;
+            long pmtPacketDelta = 0;
+            int coreCheckFailCount = 0;
             int exitCode = 0;
             try
             {
@@ -946,6 +953,9 @@ public partial class App : Application
                         throw new InvalidDataException(
                             $"PlayItem 序号 {piIndex + 1} 超出范围（该播放列表共 {chk.PlayItems.Count} 段）");
                 }
+
+                // ==== 多角度守卫（放在读取任何码流之前）：STN 由所有角度共享、各角度 clip 不同 → 直接拒绝 ====
+                InjectGuard.CheckNoMultiAngle(kv["SRC_MPLS"], Say, piIndex);
                 var specs = new List<TrackSpec>();
                 foreach (var s in subs)
                 {
@@ -1026,19 +1036,47 @@ public partial class App : Application
                                   + (t.Kind == TrackKind.AudioPairThdAc3 ? $" + {Path.GetFileName(t.Path2)}" : "")
                                   + $" lang={t.Language} delay={t.DelayMs}");
 
+                // ==== 多角度守卫：已在读取码流之前于上方完成（直接拒绝多角度盘） ====
+
+                // PMT PID：从源 CLPI 的 ProgramInfo 读（读不到回退 0x0100），不再硬编码
+                pmtPid = ClpiFile.ReadPmtPid(kv["SRC_CLPI"]);
+                sb.AppendLine($"[预检] PMT PID = 0x{pmtPid:X4}（来自源 CLPI 的 ProgramInfo）");
+
+                // 输出路径防呆：DST 的 m2ts / MPLS / CLPI 都不能指向源文件
+                foreach (var pair in new[] { ("SRC_M2TS", "DST_M2TS"), ("SRC_MPLS", "DST_MPLS"), ("SRC_CLPI", "DST_CLPI") })
+                {
+                    if (string.Equals(Path.GetFullPath(kv[pair.Item1]), Path.GetFullPath(kv[pair.Item2]),
+                                      StringComparison.OrdinalIgnoreCase))
+                        Abort($"[预检] {pair.Item2} 与 {pair.Item1} 是同一个文件——绝不能覆盖源文件");
+                }
+
+                newPids = specs.Select(x => x.Pid).Distinct().ToList();
+                string? dstM2tsStage = null;
+                string? dstMplsStage = null;
+                string? dstClpiStage = null;
+
+                if (specs.Count == 0 && remove.Count == 0)
+                    Abort("[预检] 没有指定任何要新增/删除的流——无事可做");
+
                 if (specs.Count > 0 || remove.Count > 0)
                 {
-                    var r = M2tsSplicer.Splice(srcM2ts, dstM2ts, 0x0100, remove, specs, basePts, align.DueShiftPts);
+                    dstM2tsStage = tx.Stage(dstM2ts);
+                    var r = M2tsSplicer.Splice(srcM2ts, dstM2tsStage, pmtPid, remove, specs, basePts, align.DueShiftPts);
                     sb.AppendLine(r.Message);
+                    if (r.PmtSectionsParsed == 0)
+                        Abort("[注入] 源里没有解析到 PMT，PMT 未同步——拒绝输出坏盘");
 
                     // ==== 正确性护栏 4：注入后自检（写 MPLS/CLPI 之前；只报告，不中止） ====
                     selfChecked = true;
                     long srcPkts = InjectGuard.CountPackets(srcM2ts);
-                    long outPkts = InjectGuard.CountPackets(dstM2ts);
+                    long outPkts = InjectGuard.CountPackets(dstM2tsStage!);
                     Say($"[注入] 完成 {outPkts:N0} 包（{Signed(outPkts - srcPkts)}）");
-                    var newPids = specs.Select(x => x.Pid).Distinct().ToList();
-                    selfCheckFails = InjectGuard.SelfCheck(srcM2ts, dstM2ts, srcPkts,
-                        r.InsertedPackets, r.RemovedPackets, newPids, remove, Say);
+                    selfCheckRes = InjectGuard.SelfCheckEx(srcM2ts, dstM2tsStage!, srcPkts,
+                        r.InsertedPackets, r.RemovedPackets, newPids, remove, Say,
+                        pmtPid, r.PmtPacketDelta);
+                    selfCheckFails = selfCheckRes.Fails;
+                    coreCheckFailCount = selfCheckRes.Fails.Count;
+                    pmtPacketDelta = r.PmtPacketDelta;
 
                     // ==== 正确性护栏 4b：TrueHD 专项校验闭环（PES 结构 / major sync CRC / 源 AU 逐字节 / ffprobe）====
                     // 只报告、不中止：结构错误也只是让自检未通过（成品保留供分析）。
@@ -1049,11 +1087,13 @@ public partial class App : Application
                         .Select(t => (t.Pid, t.Path))
                         .ToList();
                     if (thdTracks.Count > 0)
-                        selfCheckFails.AddRange(InjectGuard.VerifyTrueHd(dstM2ts, thdTracks, Say));
+                        selfCheckFails.AddRange(InjectGuard.VerifyTrueHd(dstM2tsStage!, thdTracks, Say));
                 }
                 sb.AppendLine($"重封装耗时 {sw.Elapsed.TotalSeconds:F1}s");
 
-                // MPLS / CLPI 链式补丁
+                // MPLS / CLPI 链式补丁（全部先写临时名；EP 重建 + PMT/STN 复核通过后才统一提交）
+                dstMplsStage = tx.Stage(kv["DST_MPLS"]);
+                dstClpiStage = tx.Stage(kv["DST_CLPI"]);
                 var temps = new List<string>();
                 string mplsCur = kv["SRC_MPLS"];
                 string clpiCur = kv["SRC_CLPI"];
@@ -1130,36 +1170,55 @@ public partial class App : Application
                         clpiCur = c;
                     }
                 }
-                File.Copy(mplsCur, kv["DST_MPLS"], true);
-                File.Copy(clpiCur, kv["DST_CLPI"], true);
+                File.Copy(mplsCur, dstMplsStage, true);
+                File.Copy(clpiCur, dstClpiStage, true);
                 foreach (var t in temps) if (File.Exists(t)) File.Delete(t);
 
-                // EP_map 重建
+                // EP_map 重建（先写临时文件，重建自检通过后才覆盖 stage 里的 CLPI）
                 sb.AppendLine("== EP_map 重建 ==");
                 {
-                    var t = kv["DST_CLPI"] + ".e";
-                    var plv = MplsParser.Parse(kv["DST_MPLS"]);
+                    var t = dstClpiStage + ".e";
+                    var plv = MplsParser.Parse(dstMplsStage);
                     var vids = plv.PlayItems[0].Streams
                         .Where(x => x.Kind == "主视频" || x.Kind == "DV 增强层")
                         .Select(x => x.Pid).Distinct().ToArray();
                     var swScan = System.Diagnostics.Stopwatch.StartNew();
-                    var scanEx = EpScan.ScanEx(kv["DST_M2TS"], vids.Length > 0 ? vids : new ushort[] { 0x1011 });
+                    var scanEx = EpScan.ScanEx(dstM2tsStage!, vids.Length > 0 ? vids : new ushort[] { 0x1011 });
                     sb.AppendLine($"扫描 {string.Join(",", vids.Select(x => $"0x{x:X4}"))}，耗时 {swScan.Elapsed.TotalSeconds:F1}s");
                     foreach (var x in scanEx.Entries) sb.AppendLine($"  PID 0x{x.Key:X4}: {x.Value.Count} 个 IRAP");
-                    long newTotal = InjectGuard.CountPackets(kv["DST_M2TS"]);
-                    sb.AppendLine(ClpiRebuild.Rebuild(kv["DST_CLPI"], t, scanEx, newTotal));
-                    File.Copy(t, kv["DST_CLPI"], true);
+                    long newTotal = InjectGuard.CountPackets(dstM2tsStage!);
+                    sb.AppendLine(ClpiRebuild.Rebuild(dstClpiStage, t, scanEx, newTotal));
+                    File.Copy(t, dstClpiStage, true);
                     File.Delete(t);
                 }
+
+                // ==== 硬复核：核心自检 + PMT 声明/实际 PID + PMT vs STN（任一失败 → 回滚，不落盘）====
+                if (selfCheckRes == null)
+                    Abort("[复核] 缺少注入后的扫描结果，无法完成 PMT 自检");
+                if (coreCheckFailCount > 0)
+                    Abort($"注入后核心自检未通过 {coreCheckFailCount} 项（{selfCheckRes!.Fails[0]}）——已回滚，未留下半成品");
+                var pmtFails = InjectGuard.VerifyPmt(selfCheckRes!.SrcScan, selfCheckRes.DstScan, pmtPid,
+                                                     newPids, remove, pmtPacketDelta, Say);
+                if (pmtFails.Count > 0)
+                    Abort($"PMT 自检未通过（{pmtFails[0]}）——已回滚，未留下半成品");
+                var stnFails = InjectGuard.VerifyPmtVsStn(selfCheckRes.DstScan, dstMplsStage, piIndex,
+                                                          newPids, remove, Say);
+                if (stnFails.Count > 0)
+                    Abort($"STN 自检未通过（{stnFails[0]}）——已回滚，未留下半成品");
+
+                // ==== 事务提交：m2ts / MPLS / CLPI 一次性改名落盘 ====
+                tx.Commit();
+                sb.AppendLine("== 提交：m2ts / MPLS / CLPI 全部产物已一次性改名落盘 ==");
 
                 var pl = MplsParser.Parse(kv["DST_MPLS"]);
                 sb.AppendLine($"回读：{pl.PlayItems[0].Streams.Count} 轨");
                 foreach (var s in pl.PlayItems[0].Streams)
                     sb.AppendLine($"  #{s.Index} 0x{s.Pid:X4} {s.Kind,-6} {s.Codec,-12} {s.Language,-4} {s.Attributes}");
             }
-            catch (InjectGuard.GuardAbortException)
+            catch (InjectGuard.GuardAbortException ex)
             {
-                // 预检中止：✗ 行已写入报告，退出码非 0，不产出任何输出文件
+                // 预检 / 硬复核中止：✗ 行已写入报告；finally 里统一回滚临时产物
+                if (!string.IsNullOrWhiteSpace(ex.Message)) sb.AppendLine("== 中止原因：" + ex.Message + " ==");
                 exitCode = 2;
             }
             catch (Exception ex)
@@ -1167,13 +1226,26 @@ public partial class App : Application
                 sb.AppendLine("ERROR: " + ex);
                 exitCode = 2;
             }
+            finally
+            {
+                // 未提交的事务一律回滚：删除全部临时产物，输出目录保持操作前状态
+                if (!tx.Committed)
+                {
+                    tx.Rollback();
+                    rolledBack = tx.StagedCount > 0 && tx.RolledBack;
+                }
+            }
 
             // 报告末尾总结行
-            if (selfChecked)
+            if (rolledBack && exitCode != 0)
+            {
+                sb.AppendLine("== 总结：失败，已回滚 —— 已删除全部临时产物，未留下半成品，输出目录保持操作前状态 ==");
+            }
+            else if (selfChecked)
             {
                 sb.AppendLine(selfCheckFails.Count == 0
                     ? "== 总结：预检、注入、自检全部通过 =="
-                    : $"== 总结：⚠ 自检未通过 {selfCheckFails.Count} 项（成品已保留供分析）："
+                    : $"== 总结：⚠ 自检有 {selfCheckFails.Count} 项非致命警告（TrueHD 专项校验；结构类失败已中止回滚）："
                       + string.Join("；", selfCheckFails.Take(8))
                       + (selfCheckFails.Count > 8 ? " …" : "") + " ==");
             }
@@ -1732,6 +1804,7 @@ public partial class App : Application
         if (e.Args.Length >= 5 && e.Args[0] == "--mplsall")
         {
             var sb6 = new StringBuilder();
+            int exit6 = 0;
             try
             {
                 var bdmv6 = e.Args[1];
@@ -1746,6 +1819,8 @@ public partial class App : Application
                     if (clipsOf.Count == 0 || !clipsOf.All(set.Contains)) { skip++; continue; }
                     if (clipsOf.Select(x => x.ToUpperInvariant()).Distinct().Count() == 1 && clipsOf.Count > 50)
                     { skip++; sb6.AppendLine($"跳过循环列表 {Path.GetFileName(mf)}（{clipsOf.Count} 段同一 clip）"); continue; }
+                    // 多角度守卫：该播放列表的所有 PI 都要追加 STN 记录，多角度盘必须拒绝
+                    InjectGuard.CheckNoMultiAngle(mf, s => sb6.AppendLine(s));
                     var cur = mf; var tmp = mf + ".t";
                     for (int i = 0; i < pl.PlayItems.Count; i++)
                     {
@@ -1758,21 +1833,24 @@ public partial class App : Application
                 }
                 sb6.AppendLine($"处理 {ok} 个，跳过 {skip} 个");
             }
-            catch (Exception ex) { sb6.AppendLine("ERROR: " + ex); }
+            catch (Exception ex) { sb6.AppendLine("ERROR: " + ex); exit6 = 2; }
             WriteReport(e.Args[4], sb6.ToString());
-            Shutdown(0);
+            Shutdown(exit6);
             return;
         }
         // 肉酱盘收尾：重建 CLPI + 每个 PI 追加流。 BDTool.exe --finish <BDMV> <mpls名> <clips逗号列表> <PID十六进制> <报告>
         if (e.Args.Length >= 6 && e.Args[0] == "--finish")
         {
             var sb5 = new StringBuilder();
+            int exit5 = 0;
             try
             {
                 var bdmv5 = e.Args[1];
                 var mplsName = e.Args[2];
                 var clips = e.Args[3].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                 ushort np5 = Convert.ToUInt16(e.Args[4], 16);
+                // 多角度守卫：--finish 会给每个 PI 追加 STN 记录，多角度盘必须整体拒绝
+                InjectGuard.CheckNoMultiAngle(Path.Combine(bdmv5, "PLAYLIST", mplsName), s => sb5.AppendLine(s));
                 foreach (var clip in clips)
                 {
                     var m2ts = Path.Combine(bdmv5, "STREAM", clip + ".m2ts");
@@ -1798,15 +1876,16 @@ public partial class App : Application
                 if (File.Exists(tmpM)) File.Delete(tmpM);
                 sb5.AppendLine($"{mplsName}: {pis} 个 PI 已追加 0x{np5:X4}");
             }
-            catch (Exception ex) { sb5.AppendLine("ERROR: " + ex); }
+            catch (Exception ex) { sb5.AppendLine("ERROR: " + ex); exit5 = 2; }
             WriteReport(e.Args[5], sb5.ToString());
-            Shutdown(0);
+            Shutdown(exit5);
             return;
         }
         // 肉酱盘逐 clip 注入： BDTool.exe --injectclips <BDMV> <mpls> <sup> <输出目录> <PID十六进制> <报告> [最多处理数]
         if (e.Args.Length >= 7 && e.Args[0] == "--injectclips")
         {
             var sb4 = new StringBuilder();
+            int exit4 = 0;
             try
             {
                 var bdmv = e.Args[1];
@@ -1832,22 +1911,25 @@ public partial class App : Application
                     // 但部分盘 clip 内 PTS 基准很大，PTS×300 与源 ATS 差了整数个 ATS 回绕周期，
                     // 需要实测 (首视频 PES ATS, PTS) 算出排期位移，否则字幕段全部落在 clip 之后被丢弃。
                     var align = ClipPtAlignment.Compute(srcClip);
+                    // PMT PID 从源 CLPI 的 ProgramInfo 读（读不到回退 0x0100），不再硬编码
+                    ushort pmtPid4 = ClpiFile.ReadPmtPid(Path.Combine(bdmv, "CLIPINF", sl.Clip + ".clpi"));
+                    if (pmtPid4 == 0) pmtPid4 = 0x0100;
                     long basePts = 0;
                     var spec = new TrackSpec
                     {
                         Kind = TrackKind.Subtitle, Pid = newPid, Language = "zho",
                         DelayMs = 0, Path = sl.SupPath,
                     };
-                    var r4 = M2tsSplicer.Splice(srcClip, dstClip, 0x0100, new HashSet<ushort>(),
+                    var r4 = M2tsSplicer.Splice(srcClip, dstClip, pmtPid4, new HashSet<ushort>(),
                         new List<TrackSpec> { spec }, basePts, align.DueShiftPts);
                     done++;
                     sb4.AppendLine($"{sl.Clip}: {sl.SegmentCount} 段  基准 {basePts}  {align.Text}  {r4.Message}  ({sw4.Elapsed.TotalSeconds:F0}s)");
                 }
                 sb4.AppendLine($"完成 {done}/{slices.Count} 个 clip，总耗时 {sw4.Elapsed.TotalSeconds:F0}s");
             }
-            catch (Exception ex) { sb4.AppendLine("ERROR: " + ex); }
+            catch (Exception ex) { sb4.AppendLine("ERROR: " + ex); exit4 = 2; }
             WriteReport(e.Args[6], sb4.ToString());
-            Shutdown(0);
+            Shutdown(exit4);
             return;
         }
         // 肉酱盘字幕拆分： BDTool.exe --split <mpls> <sup> <输出目录> <报告>

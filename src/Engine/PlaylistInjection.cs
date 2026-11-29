@@ -18,6 +18,9 @@ public static class PlaylistInjection
     public static List<ClipSlice> SplitByClip(string mplsPath, string supPath, string outDir,
                                               Action<string>? log = null)
     {
+        // 多角度守卫：后续按 clip 逐个注入，但 STN 是各角度共享的；多角度盘必须整体拒绝
+        InjectGuard.CheckNoMultiAngle(mplsPath, s => log?.Invoke(s));
+
         var tl = PlaylistTimeline.Build(mplsPath);
         var segs = PgsReader.ReadSegments(supPath);
         Directory.CreateDirectory(outDir);

@@ -202,6 +202,9 @@ public static class GuiTasks
                     if (!File.Exists(srcClip)) { Say($"✗ {sl.Clip}.m2ts 不存在，跳过"); continue; }
                     var dstClip = Path.Combine(outBdmv, "STREAM", sl.Clip + ".m2ts");
                     var align = ClipPtAlignment.Compute(srcClip);
+                    // PMT PID 从源 CLPI 的 ProgramInfo 读（读不到回退 0x0100），不再硬编码
+                    ushort pmtPidGui = ClpiFile.ReadPmtPid(Path.Combine(srcBdmv, "CLIPINF", sl.Clip + ".clpi"));
+                    if (pmtPidGui == 0) pmtPidGui = 0x0100;
                     var spec = new TrackSpec
                     {
                         Kind = TrackKind.Subtitle,
@@ -210,7 +213,7 @@ public static class GuiTasks
                         DelayMs = 0,
                         Path = sl.SupPath,
                     };
-                    var sr = M2tsSplicer.Splice(srcClip, dstClip, 0x0100, new HashSet<ushort>(),
+                    var sr = M2tsSplicer.Splice(srcClip, dstClip, pmtPidGui, new HashSet<ushort>(),
                         new List<TrackSpec> { spec }, 0, align.DueShiftPts);
                     injected.Add(sl.Clip);
                     Say($"  {sl.Clip}: {sl.SegmentCount} 段字幕  {align.Text}  {sr.Message}");

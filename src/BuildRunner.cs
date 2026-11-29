@@ -162,8 +162,15 @@ public static class BuildRunner
                 s => L(s), o.Token,
                 () =>
                 {
-                    if (!File.Exists(clipOut)) return 30;
-                    long written = new FileInfo(clipOut).Length;
+                    // 事务式输出：成品在提交前叫 <clip>.m2ts.<tag>.bdtmp，进度按它估算
+                    var dir = Path.GetDirectoryName(clipOut);
+                    var probe = File.Exists(clipOut)
+                        ? clipOut
+                        : (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)
+                            ? null
+                            : Directory.GetFiles(dir, Path.GetFileName(clipOut) + ".*.bdtmp").FirstOrDefault());
+                    if (probe == null || !File.Exists(probe)) return 30;
+                    long written = new FileInfo(probe).Length;
                     return 30 + (int)Math.Min(65, written * 65 / Math.Max(1, srcClip));
                 },
                 (p, _) => P(p, "重封装中"));

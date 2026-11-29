@@ -109,6 +109,7 @@ public static partial class SelfTest
             RunClpi3d(c, tempDir);
             RunStructure(c, tempDir, kiki);
             RunUdf(c, tempDir);
+            RunCompat(c, tempDir, kiki);
         }
         catch (Exception ex)
         {

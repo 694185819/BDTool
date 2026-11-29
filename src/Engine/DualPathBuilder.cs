@@ -65,14 +65,24 @@ public static class DualPathBuilder
 
         var r = new DualPathResult();
         var logSink = log ?? (_ => { });
+        var tx = new FileTransaction();
         try
         {
-            BuildCore(sourceBdmv, workBdmv, playlistName, tracks, newPidBase, remove, r, logSink);
+            BuildCore(sourceBdmv, workBdmv, playlistName, tracks, newPidBase, remove, r, logSink, tx);
+            tx.Commit();
+            SafeLog(logSink, "[双路] 事务提交：全部产物已改名落盘（m2ts / SSIF / CLPI / MPLS）");
         }
         catch (Exception ex)
         {
-            Warn(r, logSink, $"双路注入异常中止：{ex.GetType().Name}: {ex.Message}");
+            // 事务式输出：任何一步失败都整体回滚，工作目录保持注入前的状态（不再是 warning 后继续）
+            if (!tx.Committed)
+            {
+                tx.Rollback();
+                SafeLog(logSink, $"[双路] 已回滚：删除全部临时产物（{tx.StagedCount} 个），工作目录保持注入前状态，未留下半成品");
+            }
+            Warn(r, logSink, $"双路注入中止（已回滚，未留下半成品）：{ex.GetType().Name}: {ex.Message}");
             SafeLog(logSink, ex.ToString());
+            throw;
         }
         return r;
     }
@@ -81,7 +91,8 @@ public static class DualPathBuilder
 
     private static void BuildCore(string sourceBdmv, string workBdmv, string playlistName,
                                   List<TrackSpec> tracks, ushort newPidBase,
-                                  HashSet<ushort>? remove, DualPathResult r, Action<string> log)
+                                  HashSet<ushort>? remove, DualPathResult r, Action<string> log,
+                                  FileTransaction tx)
     {
         var srcRoot = ResolveBdmvDir(sourceBdmv)
             ?? throw new DirectoryNotFoundException($"源 BDMV 目录无效（未找到含 PLAYLIST 的 BDMV）：{sourceBdmv}");
@@ -99,6 +110,9 @@ public static class DualPathBuilder
         var playlist = MplsParser.Parse(mplsForParse);
         if (playlist.PlayItems.Count == 0)
             throw new InvalidDataException($"播放列表 {playlistName} 不含 PlayItem，无法注入");
+
+        // 多角度守卫：STN_table 由所有角度共享，而各角度 clip 不同；只改角度 0 会让切角度后轨道消失
+        InjectGuard.CheckNoMultiAngle(mplsForParse, s => SafeLog(log, s));
 
         // ---- 轨道归一化：补 PID、查重、查与既有流编号冲突 ----
         var existingPids = new HashSet<ushort>();
@@ -187,7 +201,8 @@ public static class DualPathBuilder
             var inputClpi = File.Exists(srcClpi) ? srcClpi : (File.Exists(workClpi) ? workClpi : null);
             var dstClpi = workClpi;
 
-            ushort pmtPid = inputClpi != null ? ReadPmtPid(inputClpi) : (ushort)0x0100;
+            ushort pmtPid = inputClpi != null ? ClpiFile.ReadPmtPid(inputClpi) : (ushort)0x0100;
+            if (pmtPid == 0) pmtPid = 0x0100;
             long basePts = -1;
             try { basePts = M2tsProbe.FirstPesPts(inputM2ts, videoPids[0]); } catch { /* 探测失败走默认基准 */ }
             if (basePts < 0) basePts = 180000;
@@ -202,14 +217,9 @@ public static class DualPathBuilder
             r.Details.Add($"clip {clip}：{(hasSsif ? "双路（m2ts + ssif）" : "单路（m2ts）")}，PMT=0x{pmtPid:X4}，基准 PTS={basePts}，"
                         + $"排期位移={align2d.DueShiftPts}（{align2d.Text}）");
 
-            // ---- 2D 路径：m2ts ----
+            // ---- 2D 路径：m2ts（写临时文件；失败直接抛出，由 Build 统一回滚） ----
             var m2Stat = SplicePath("2D 路径", inputM2ts, workM2ts, pmtPid, removeSet, specs, basePts,
-                                    align2d.DueShiftPts, r, log);
-            if (m2Stat == null)
-            {
-                Warn(r, log, $"clip {clip} 的 m2ts 注入失败，跳过它的 CLPI / MPLS 更新");
-                continue;
-            }
+                                    align2d.DueShiftPts, r, log, tx);
             okPaths++;
 
             // ---- 3D 路径：SSIF 重新交织（注入后的 base m2ts + 原 SSIF 的 dependent 视图，按原块结构重装块） ----
@@ -218,28 +228,27 @@ public static class DualPathBuilder
             SsifBuildResult? ssifResult = null;
             if (hasSsif)
             {
-                ssifResult = RebuildSsif("3D 路径", workM2ts, inputSsif!, workSsif, m2Stat.SrcPackets, videoPids[0], r, log);
-                if (ssifResult != null) okPaths++;
-                else Warn(r, log, $"clip {clip} 的 SSIF 重新交织失败：3D 播放路径未更新（2D 路径已完成）");
+                ssifResult = RebuildSsif("3D 路径", m2Stat.StagedPath, inputSsif!, workSsif, m2Stat.SrcPackets,
+                                         videoPids[0], r, log, tx);
+                okPaths++;
             }
 
-            // ---- CLPI：ProgramInfo 追加流 + EP_map 全表重建（按新 m2ts 的包号） ----
-            bool clpiOk = UpdateClpi(clip, inputClpi, dstClpi, removeSet, specs, workM2ts, videoPids, r, log, audioMeta);
+            // ---- CLPI：ProgramInfo 追加流 + EP_map 全表重建（按新 m2ts 的包号；写临时文件） ----
+            string stagedClpi = UpdateClpi(clip, inputClpi, dstClpi, removeSet, specs, m2Stat.StagedPath,
+                                           videoPids, r, log, audioMeta, tx);
 
             // ---- 3D 扩展块：重新交织改变了 base 视图的 extent 边界，需同步 base CLPI 的 0x00020004；
             //      dependent-view CLPI 的 Extent_Start_Point / ProgramInfo_SS / CPI_SS 都不依赖注入内容
             //      （dep 流与 dep 块表都原样保留），这里用重建 SSIF 的实际块表核对并给出论证 ----
-            if (ssifResult != null && clpiOk)
-                UpdateClpi3D(clip, dstClpi, workM2ts, ssifResult, inputSsif!, srcRoot, dstRoot, r, log);
-            else if (ssifResult != null)
-                Warn(r, log, $"clip {clip} 的 CLPI 未更新，跳过 3D 扩展块（Extent_Start_Point）同步");
+            if (ssifResult != null)
+                UpdateClpi3D(clip, tx, stagedClpi, dstRoot, m2Stat.StagedPath, ssifResult, inputSsif!, srcRoot, r, log);
 
             injected.Add(clip);
         }
 
-        // ---- MPLS：更新所有“只引用已注入 clip”的播放列表（2D 与 3D 各一份） ----
+        // ---- MPLS：更新所有“只引用已注入 clip”的播放列表（2D 与 3D 各一份；写临时文件） ----
         if (injected.Count > 0)
-            UpdatePlaylists(dstRoot, injected, specs, removeSet, r, log, audioMeta);
+            UpdatePlaylists(dstRoot, injected, specs, removeSet, r, log, audioMeta, tx);
 
         r.Ok = okPaths;
         var summary = $"[双路] 完成：成功路径 {r.Ok} 条（{(r.Is3D ? "2D + 3D 双路" : "仅 2D 单路")}），"
@@ -391,120 +400,105 @@ public static class DualPathBuilder
         public string Label = "";
         public string SrcPath = "";
         public string DstPath = "";
+        /// <summary>事务临时文件路径（提交前所有产物都写在这里）。</summary>
+        public string StagedPath = "";
         public long SrcPackets;
         public long OutPackets;
         public long Inserted;
         public long Removed;
-        public long PmtRewrites;
+        public int PmtRewrites;
+        public long PmtPacketDelta;
         public readonly List<string> Problems = new();
     }
 
-    /// <summary>把一组轨道注入一条 m2ts 路径：写临时文件 → 自检 → 覆盖目标。</summary>
-    private static PathStat? SplicePath(string label, string srcPath, string dstPath, ushort pmtPid,
-                                        HashSet<ushort> remove, List<TrackSpec> specs, long basePts,
-                                        long dueShiftPts, DualPathResult r, Action<string> log)
+    /// <summary>
+    /// 把一组轨道注入一条 m2ts 路径：先写事务临时文件 → 自检；任何问题直接抛出（由 Build 统一回滚），
+    /// 不再“记 warning 后继续”。成功时只把临时文件登记进事务，最终改名由 <see cref="FileTransaction.Commit"/> 完成。
+    /// </summary>
+    private static PathStat SplicePath(string label, string srcPath, string dstPath, ushort pmtPid,
+                                       HashSet<ushort> remove, List<TrackSpec> specs, long basePts,
+                                       long dueShiftPts, DualPathResult r, Action<string> log, FileTransaction tx)
     {
         var stat = new PathStat { Label = label, SrcPath = srcPath, DstPath = dstPath };
-        string? tmp = null;
-        try
+        long srcLen = new FileInfo(srcPath).Length;
+        stat.SrcPackets = srcLen / RecordSize;
+
+        long addedBytes = 0;
+        foreach (var t in specs)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(dstPath))!);
-            long srcLen = new FileInfo(srcPath).Length;
-            stat.SrcPackets = srcLen / RecordSize;
-
-            long addedBytes = 0;
-            foreach (var t in specs)
-            {
-                try { addedBytes += new FileInfo(t.Path).Length; } catch { }
-                if (!string.IsNullOrWhiteSpace(t.Path2))
-                    try { addedBytes += new FileInfo(t.Path2).Length; } catch { }
-            }
-            long need = srcLen + addedBytes + (64L << 20);
-            if (SameRoot(srcPath, dstPath)) need += srcLen;   // 源与目标同盘：临时文件与源同时存在
-            if (!HasFreeSpace(dstPath, need, out var avail))
-            {
-                Warn(r, log, $"✗ {label}跳过：目标盘空间不足（预计需要 {Gb(need)}，可用 {Gb(avail)}）");
-                return null;
-            }
-
-            SafeLog(log, $"[双路] {label}开始：{Path.GetFileName(srcPath)}  {stat.SrcPackets:N0} 包 / {Gb(srcLen)}"
-                         + $"（可用 {Gb(avail)}）");
-            var sw = Stopwatch.StartNew();
-
-            tmp = dstPath + ".injecting";
-            TryDelete(tmp);
-            M2tsSplicer.Result res;
-            try
-            {
-                res = M2tsSplicer.Splice(srcPath, tmp, pmtPid, remove, specs, basePts, dueShiftPts);
-            }
-            catch (Exception ex)
-            {
-                TryDelete(tmp);
-                Warn(r, log, $"✗ {label}失败：{ex.Message}");
-                return null;
-            }
-
-            stat.Inserted = res.InsertedPackets;
-            stat.Removed = res.RemovedPackets;
-            stat.PmtRewrites = res.PmtRewrites;
-            stat.OutPackets = new FileInfo(tmp).Length / RecordSize;
-            long newLen = new FileInfo(tmp).Length;
-
-            long expected = stat.SrcPackets - stat.Removed + stat.Inserted;
-            if (stat.OutPackets != expected)
-                stat.Problems.Add($"输出包数 {stat.OutPackets:N0} ≠ 期望 {expected:N0}（源 {stat.SrcPackets:N0}，插入 {stat.Inserted:N0}，删除 {stat.Removed:N0}）");
-            if (stat.PmtRewrites == 0)
-                stat.Problems.Add("PMT 未被改写（新轨道可能不会被播放器识别）");
-
-            // ---- 自检：全量扫描输出，确认新 PID 有包、同步字节正常 ----
-            var scan = InjectGuard.Scan(tmp, syncSampleEvery: 1000);
-            long newPidPackets = 0;
-            foreach (var pid in specs.Select(x => x.Pid).Distinct().OrderBy(x => x))
-            {
-                scan.ByPid.TryGetValue(pid, out var c);
-                newPidPackets += c;
-                if (c <= 0) stat.Problems.Add($"新增 PID 0x{pid:X4} 未写入任何包");
-            }
-            if (newPidPackets != stat.Inserted)
-                stat.Problems.Add($"新增 PID 合计 {newPidPackets:N0} 包 ≠ 插入计数 {stat.Inserted:N0}（源里可能已有同号 PID）");
-            if (scan.SyncSampled == 0)
-                stat.Problems.Add("同步字节抽检没有样本");
-            else if (scan.SyncBad > 0)
-                stat.Problems.Add($"同步字节抽检 {scan.SyncSampled:N0} 条中有 {scan.SyncBad:N0} 条错误");
-
-            // ---- 覆盖同名文件 ----
-            MakeWritable(dstPath);
-            File.Move(tmp, dstPath, true);
-            tmp = null;
-            sw.Stop();
-
-            long delta = stat.OutPackets - stat.SrcPackets;
-            var line = $"[双路] {label}完成：{Path.GetFileName(dstPath)}  {stat.SrcPackets:N0} 包 → {stat.OutPackets:N0} 包"
-                     + $"（{Signed(delta)}，插入 {stat.Inserted:N0} 包 / 删除 {stat.Removed:N0} 包），"
-                     + $"{Gb(srcLen)} → {Gb(newLen)}，PMT 改写 {stat.PmtRewrites:N0} 次，耗时 {sw.Elapsed.TotalSeconds:F0}s";
-            SafeLog(log, line);
-            r.Details.Add(line);
-
-            if (stat.Problems.Count == 0)
-            {
-                var okLine = $"[双路] {label}自检：包数 / 新 PID / 同步字节 全部一致 ✓";
-                SafeLog(log, okLine);
-                r.Details.Add(okLine);
-            }
-            else
-            {
-                foreach (var p in stat.Problems)
-                    Warn(r, log, $"{label}自检未通过：{p}");
-            }
-            return stat;
+            try { addedBytes += new FileInfo(t.Path).Length; } catch { }
+            if (!string.IsNullOrWhiteSpace(t.Path2))
+                try { addedBytes += new FileInfo(t.Path2).Length; } catch { }
         }
-        catch (Exception ex)
+        long need = srcLen + addedBytes + (64L << 20);
+        if (SameRoot(srcPath, dstPath)) need += srcLen;   // 源与目标同盘：临时文件与源同时存在
+        if (!HasFreeSpace(dstPath, need, out var avail))
+            throw new InvalidOperationException(
+                $"{label}无法开始：目标盘空间不足（预计需要 {Gb(need)}，可用 {Gb(avail)}）");
+
+        SafeLog(log, $"[双路] {label}开始：{Path.GetFileName(srcPath)}  {stat.SrcPackets:N0} 包 / {Gb(srcLen)}"
+                     + $"（可用 {Gb(avail)}）");
+        var sw = Stopwatch.StartNew();
+
+        stat.StagedPath = tx.Stage(dstPath);
+        var res = M2tsSplicer.Splice(srcPath, stat.StagedPath, pmtPid, remove, specs, basePts, dueShiftPts);
+
+        stat.Inserted = res.InsertedPackets;
+        stat.Removed = res.RemovedPackets;
+        stat.PmtRewrites = res.PmtRewrites;
+        stat.PmtPacketDelta = res.PmtPacketDelta;
+        stat.OutPackets = new FileInfo(stat.StagedPath).Length / RecordSize;
+        long newLen = new FileInfo(stat.StagedPath).Length;
+
+        long expected = stat.SrcPackets - stat.Removed + stat.Inserted + res.PmtPacketDelta;
+        if (stat.OutPackets != expected)
+            stat.Problems.Add($"输出包数 {stat.OutPackets:N0} ≠ 期望 {expected:N0}（源 {stat.SrcPackets:N0}，"
+                              + $"插入 {stat.Inserted:N0}，删除 {stat.Removed:N0}，PMT 重切 {Signed(res.PmtPacketDelta)}）");
+        if (res.PmtSectionsParsed == 0)
+            stat.Problems.Add("源里没有解析到 PMT（无法同步改写 PMT）");
+        else if (specs.Count > 0 && res.PmtRewrites == 0)
+            stat.Problems.Add("PMT 未被改写（新轨道可能不会被播放器识别）");
+
+        // ---- 自检：全量扫描输出，确认新 PID 有包、同步字节正常 ----
+        var scan = InjectGuard.Scan(stat.StagedPath, syncSampleEvery: 1000, pmtPid);
+        long newPidPackets = 0;
+        foreach (var pid in specs.Select(x => x.Pid).Distinct().OrderBy(x => x))
         {
-            if (tmp != null) TryDelete(tmp);
-            Warn(r, log, $"✗ {label}异常：{ex.GetType().Name}: {ex.Message}");
-            return null;
+            scan.ByPid.TryGetValue(pid, out var c);
+            newPidPackets += c;
+            if (c <= 0) stat.Problems.Add($"新增 PID 0x{pid:X4} 未写入任何包");
         }
+        if (newPidPackets != stat.Inserted)
+            stat.Problems.Add($"新增 PID 合计 {newPidPackets:N0} 包 ≠ 插入计数 {stat.Inserted:N0}（源里可能已有同号 PID）");
+        if (scan.SyncSampled == 0)
+            stat.Problems.Add("同步字节抽检没有样本");
+        else if (scan.SyncBad > 0)
+            stat.Problems.Add($"同步字节抽检 {scan.SyncSampled:N0} 条中有 {scan.SyncBad:N0} 条错误");
+        if (scan.PmtErrors.Count > 0)
+            stat.Problems.Add("输出 PMT 解析错误：" + scan.PmtErrors[0]);
+
+        sw.Stop();
+        long delta = stat.OutPackets - stat.SrcPackets;
+        var line = $"[双路] {label}完成（临时文件，待提交）：{Path.GetFileName(dstPath)}  "
+                 + $"{stat.SrcPackets:N0} 包 → {stat.OutPackets:N0} 包"
+                 + $"（{Signed(delta)}，插入 {stat.Inserted:N0} 包 / 删除 {stat.Removed:N0} 包），"
+                 + $"{Gb(srcLen)} → {Gb(newLen)}，PMT 改写 {stat.PmtRewrites:N0} 段（重切 Δ{Signed(res.PmtPacketDelta)}），"
+                 + $"耗时 {sw.Elapsed.TotalSeconds:F0}s";
+        SafeLog(log, line);
+        r.Details.Add(line);
+
+        if (stat.Problems.Count == 0)
+        {
+            var okLine = $"[双路] {label}自检：包数 / 新 PID / 同步字节 / PMT 解析 全部一致 ✓";
+            SafeLog(log, okLine);
+            r.Details.Add(okLine);
+        }
+        else
+        {
+            foreach (var p in stat.Problems) SafeLog(log, $"✗ {label}自检未通过：" + p);
+            throw new InvalidDataException($"{label} 自检未通过（{stat.Problems[0]}）");
+        }
+        return stat;
     }
 
     // ================= 3D 路径：SSIF 重新交织 =================
@@ -520,126 +514,115 @@ public static class DualPathBuilder
     /// </summary>
     /// <param name="origBasePackets">注入前 base m2ts 的包数（用于估算 dependent 视图大小、检查目标盘空间）</param>
     /// <param name="baseVideoPid">base 视图主视频 PID（--ssifcheck 复核用）</param>
-    private static SsifBuildResult? RebuildSsif(string label, string newBaseM2ts, string originalSsif, string dstSsif,
-                                    long origBasePackets, ushort baseVideoPid, DualPathResult r, Action<string> log)
+    private static SsifBuildResult RebuildSsif(string label, string newBaseM2ts, string originalSsif, string dstSsif,
+                                    long origBasePackets, ushort baseVideoPid, DualPathResult r, Action<string> log,
+                                    FileTransaction tx)
     {
-        string? tmp = null;
         var sw = Stopwatch.StartNew();
+        long srcSsifLen = new FileInfo(originalSsif).Length;
+        long newBaseLen = new FileInfo(newBaseM2ts).Length;
+        long depBytes = Math.Max(0, srcSsifLen - origBasePackets * RecordSize);
+        long need = depBytes + newBaseLen + (256L << 20);     // 输出 SSIF + 临时 dep 流
+        if (SameRoot(originalSsif, dstSsif)) need += srcSsifLen;
+        if (!HasFreeSpace(dstSsif, need, out var avail))
+            throw new InvalidOperationException($"{label}无法开始：目标盘空间不足（预计需要 {Gb(need)}，可用 {Gb(avail)}）");
+
+        SafeLog(log, $"[双路] {label}开始：重新交织 {Path.GetFileName(dstSsif)}"
+                     + $"（新 base {newBaseLen / RecordSize:N0} 包 + 原 dep 约 {depBytes / RecordSize:N0} 包，可用 {Gb(avail)}）");
+
+        long srcPackets = srcSsifLen / RecordSize;
+        var staged = tx.Stage(dstSsif);
+        var res = SsifRebuilder.Rebuild(newBaseM2ts, originalSsif, staged, s => SafeLog(log, s));
+
+        // ---- 自检：包数账目 / 块结构 / 块上限 ----
+        long outLen = new FileInfo(staged).Length;
+        long outPackets = outLen / RecordSize;
+        long expectPackets = newBaseLen / RecordSize + res.DepPackets;
+        var problems = new List<string>();
+        if (outPackets != expectPackets)
+            problems.Add($"输出包数 {outPackets:N0} ≠ 新 base {newBaseLen / RecordSize:N0} + dep {res.DepPackets:N0} = {expectPackets:N0}");
+        if (res.Packets != outPackets)
+            problems.Add($"重新交织统计 {res.Packets:N0} ≠ 输出包数 {outPackets:N0}");
+        if (res.BasePackets != newBaseLen / RecordSize)
+            problems.Add($"base 视图 {res.BasePackets:N0} ≠ 新 m2ts 包数 {newBaseLen / RecordSize:N0}");
+        if (res.BaseBlocks == 0 || res.DepBlocks == 0 || res.BaseBlocks != res.DepBlocks)
+            problems.Add($"交织块数异常：base {res.BaseBlocks:N0} / dep {res.DepBlocks:N0}（应为相等的非零值）");
+        if (res.DepBlockMaxPackets != res.OrigDepBlockMaxPackets)
+            problems.Add($"dep 块最大 {res.DepBlockMaxPackets:N0} ≠ 原盘 {res.OrigDepBlockMaxPackets:N0}（dep 块结构被改动）");
+        if (res.OrigBaseBlockMaxPackets > 0 && res.BaseBlockMaxPackets > res.OrigBaseBlockMaxPackets * 1.05)
+            problems.Add($"base 块最大 {res.BaseBlockMaxPackets:N0} 超过原盘 {res.OrigBaseBlockMaxPackets:N0} 的 +5%（交织节奏被破坏）");
+        foreach (var w in res.Warnings) problems.Add(w);
+
+        sw.Stop();
+        var line = $"[双路] {label}完成（临时文件，待提交）：{Path.GetFileName(dstSsif)}  {srcPackets:N0} 包 → {outPackets:N0} 包"
+                 + $"（= 新 base {res.BasePackets:N0} + dep {res.DepPackets:N0}），交织块 base {res.BaseBlocks:N0} / dep {res.DepBlocks:N0}，"
+                 + $"{Gb(srcSsifLen)} → {Gb(outLen)}，耗时 {sw.Elapsed.TotalSeconds:F0}s";
+        SafeLog(log, line);
+        r.Details.Add(line);
+
+        if (problems.Count == 0)
+        {
+            var okLine = $"[双路] {label}自检：包数账目 / 块交替 / 6144 字节块对齐 / dep 视图原样保留 / 块上限 全部通过 ✓";
+            SafeLog(log, okLine);
+            r.Details.Add(okLine);
+        }
+        else
+        {
+            foreach (var p in problems) SafeLog(log, $"✗ {label}自检未通过：" + p);
+            throw new InvalidDataException($"{label} 自检未通过（{problems[0]}）");
+        }
+
+        // ---- 复核：用 --ssifcheck 的全量校验再扫一遍输出（base 视图逐包 188 字节 + ATS 时间轴 + 交织块） ----
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(dstSsif))!);
-            long srcSsifLen = new FileInfo(originalSsif).Length;
-            long newBaseLen = new FileInfo(newBaseM2ts).Length;
-            long depBytes = Math.Max(0, srcSsifLen - origBasePackets * RecordSize);
-            long need = depBytes + newBaseLen + (256L << 20);     // 输出 SSIF + 临时 dep 流
-            if (SameRoot(originalSsif, dstSsif)) need += srcSsifLen;
-            if (!HasFreeSpace(dstSsif, need, out var avail))
+            var swChk = Stopwatch.StartNew();
+            var chk = SsifCheck.Run(staged, newBaseM2ts, baseVideoPid);
+            swChk.Stop();
+            if (chk.Ok)
             {
-                Warn(r, log, $"✗ {label}跳过：目标盘空间不足（预计需要 {Gb(need)}，可用 {Gb(avail)}）");
-                return null;
-            }
-
-            SafeLog(log, $"[双路] {label}开始：重新交织 {Path.GetFileName(dstSsif)}"
-                         + $"（新 base {newBaseLen / RecordSize:N0} 包 + 原 dep 约 {depBytes / RecordSize:N0} 包，可用 {Gb(avail)}）");
-            tmp = dstSsif + ".rebuilding";
-            TryDelete(tmp);
-
-            var res = SsifRebuilder.Rebuild(newBaseM2ts, originalSsif, tmp, s => SafeLog(log, s));
-
-            // ---- 自检：包数账目 / 块结构 / 块上限 ----
-            long outLen = new FileInfo(tmp).Length;
-            long outPackets = outLen / RecordSize;
-            long expectPackets = newBaseLen / RecordSize + res.DepPackets;
-            var problems = new List<string>();
-            if (outPackets != expectPackets)
-                problems.Add($"输出包数 {outPackets:N0} ≠ 新 base {newBaseLen / RecordSize:N0} + dep {res.DepPackets:N0} = {expectPackets:N0}");
-            if (res.Packets != outPackets)
-                problems.Add($"重新交织统计 {res.Packets:N0} ≠ 输出包数 {outPackets:N0}");
-            if (res.BasePackets != newBaseLen / RecordSize)
-                problems.Add($"base 视图 {res.BasePackets:N0} ≠ 新 m2ts 包数 {newBaseLen / RecordSize:N0}");
-            if (res.BaseBlocks == 0 || res.DepBlocks == 0 || res.BaseBlocks != res.DepBlocks)
-                problems.Add($"交织块数异常：base {res.BaseBlocks:N0} / dep {res.DepBlocks:N0}（应为相等的非零值）");
-            if (res.DepBlockMaxPackets != res.OrigDepBlockMaxPackets)
-                problems.Add($"dep 块最大 {res.DepBlockMaxPackets:N0} ≠ 原盘 {res.OrigDepBlockMaxPackets:N0}（dep 块结构被改动）");
-            if (res.OrigBaseBlockMaxPackets > 0 && res.BaseBlockMaxPackets > res.OrigBaseBlockMaxPackets * 1.05)
-                problems.Add($"base 块最大 {res.BaseBlockMaxPackets:N0} 超过原盘 {res.OrigBaseBlockMaxPackets:N0} 的 +5%（交织节奏被破坏）");
-            foreach (var w in res.Warnings) problems.Add(w);
-
-            MakeWritable(dstSsif);
-            File.Move(tmp, dstSsif, true);
-            tmp = null;
-            sw.Stop();
-
-            var line = $"[双路] {label}完成：{Path.GetFileName(dstSsif)}  {res.SourcePackets:N0} 包 → {outPackets:N0} 包"
-                     + $"（= 新 base {res.BasePackets:N0} + dep {res.DepPackets:N0}），交织块 base {res.BaseBlocks:N0} / dep {res.DepBlocks:N0}，"
-                     + $"{Gb(srcSsifLen)} → {Gb(outLen)}，耗时 {sw.Elapsed.TotalSeconds:F0}s";
-            SafeLog(log, line);
-            r.Details.Add(line);
-
-            if (problems.Count == 0)
-            {
-                var okLine = $"[双路] {label}自检：包数账目 / 块交替 / 6144 字节块对齐 / dep 视图原样保留 / 块上限 全部通过 ✓";
-                SafeLog(log, okLine);
-                r.Details.Add(okLine);
+                var chkLine = $"[双路] {label}复核：--ssifcheck 通过（base 视图逐包一致 + ATS 时间轴正常 + 交织块交替；"
+                            + $"base 视频 {chk.BaseVideoPackets:N0} 包，{swChk.Elapsed.TotalSeconds:F0}s）✓";
+                SafeLog(log, chkLine);
+                r.Details.Add(chkLine);
             }
             else
             {
-                foreach (var p in problems) Warn(r, log, $"{label}自检未通过：{p}");
+                var msg = $"{label}复核：--ssifcheck 判定结构有问题（{chk.Summary}）：base 视频 {chk.BaseVideoPackets:N0} 包、"
+                        + $"ATS 时间轴{(chk.AtsPlausible ? "正常" : "异常")}、交织结构{(chk.AlternationOk ? "正常" : "异常")}。"
+                        + "可用 --ssifcheck <ssif> <m2ts> <报告> 查看完整报告";
+                SafeLog(log, "✗ " + msg);
+                throw new InvalidDataException(msg);
             }
-
-            // ---- 复核：用 --ssifcheck 的全量校验再扫一遍输出（base 视图逐包 188 字节 + ATS 时间轴 + 交织块） ----
-            try
-            {
-                var swChk = Stopwatch.StartNew();
-                var chk = SsifCheck.Run(dstSsif, newBaseM2ts, baseVideoPid);
-                swChk.Stop();
-                if (chk.Ok)
-                {
-                    var chkLine = $"[双路] {label}复核：--ssifcheck 通过（base 视图逐包一致 + ATS 时间轴正常 + 交织块交替；"
-                                + $"base 视频 {chk.BaseVideoPackets:N0} 包，{swChk.Elapsed.TotalSeconds:F0}s）✓";
-                    SafeLog(log, chkLine);
-                    r.Details.Add(chkLine);
-                }
-                else
-                {
-                    Warn(r, log, $"{label}复核：--ssifcheck 判定结构有问题（{chk.Summary}）：base 视频 {chk.BaseVideoPackets:N0} 包、"
-                               + $"ATS 时间轴{(chk.AtsPlausible ? "正常" : "异常")}、交织结构{(chk.AlternationOk ? "正常" : "异常")}。"
-                               + "可用 --ssifcheck <ssif> <m2ts> <报告> 查看完整报告");
-                }
-            }
-            catch (Exception ex)
-            {
-                Warn(r, log, $"{label}复核：--ssifcheck 执行失败（{ex.GetType().Name}: {ex.Message}），已跳过（结构自检已通过）");
-            }
-            return res;
         }
+        catch (InvalidDataException) { throw; }
         catch (Exception ex)
         {
-            if (tmp != null) TryDelete(tmp);
-            Warn(r, log, $"✗ {label}异常：{ex.GetType().Name}: {ex.Message}");
-            return null;
+            throw new InvalidDataException($"{label}复核：--ssifcheck 执行失败（{ex.GetType().Name}: {ex.Message}）");
         }
+        return res;
     }
 
     // ================= CLPI / MPLS 更新 =================
 
-    private static bool UpdateClpi(string clip, string? inputClpi, string dstClpi,
-                                   HashSet<ushort> remove, List<TrackSpec> specs,
-                                   string newM2ts, ushort[] videoPids,
-                                   DualPathResult r, Action<string> log,
-                                   Dictionary<string, AudioMeta> audioMeta)
+    /// <summary>
+    /// 更新 CLPI：ProgramInfo 追加/删除流 + EP_map 全表重建；产物写进事务临时文件，
+    /// 任何一步失败直接抛出（不再“warning 后继续”）。返回事务里的临时 CLPI 路径（3D 扩展块继续在其上修改）。
+    /// </summary>
+    private static string UpdateClpi(string clip, string? inputClpi, string dstClpi,
+                                     HashSet<ushort> remove, List<TrackSpec> specs,
+                                     string newM2ts, ushort[] videoPids,
+                                     DualPathResult r, Action<string> log,
+                                     Dictionary<string, AudioMeta> audioMeta,
+                                     FileTransaction tx)
     {
-        if (inputClpi == null)
-        {
-            Warn(r, log, $"clip {clip} 缺少 CLPI，已跳过 CLPI 更新（播放器可能不识别新轨道）");
-            return false;
-        }
+        if (inputClpi == null || !File.Exists(inputClpi))
+            throw new InvalidDataException($"clip {clip} 缺少 CLPI：无法更新 ProgramInfo/EP_map，拒绝产出结构不一致的成品");
         var temps = new List<string>();
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(dstClpi))!);
+            var stage = tx.Stage(dstClpi);
             var tag = Guid.NewGuid().ToString("N")[..8];
-            string Tmp(string kind) { var p = dstClpi + "." + kind + tag + ".t"; temps.Add(p); return p; }
+            string Tmp(string kind) { var p = stage + "." + kind + tag + ".t"; temps.Add(p); return p; }
 
             string cur = inputClpi;
             if (remove.Count > 0)
@@ -668,23 +651,14 @@ public static class DualPathBuilder
             long total = new FileInfo(newM2ts).Length / RecordSize;
             var final = Tmp("e");
             var msg = ClpiRebuild.Rebuild(cur, final, scanEx, total);
-            foreach (var f in temps.Where(f => !string.Equals(f, final, StringComparison.OrdinalIgnoreCase)))
-                TryDelete(f);
-            MakeWritable(dstClpi);
-            File.Move(final, dstClpi, true);
-            temps.Clear();
+            File.Copy(final, stage, true);
 
-            var line = $"[双路] CLPI 已更新：{clip}.clpi  新增 {specs.Count} 条流"
+            var line = $"[双路] CLPI 已更新（临时文件，待提交）：{clip}.clpi  新增 {specs.Count} 条流"
                      + (remove.Count > 0 ? $" / 删除 {remove.Count} 条" : "")
                      + $"，{msg}，扫描 {sw.Elapsed.TotalSeconds:F0}s";
             SafeLog(log, line);
             r.Details.Add(line);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            Warn(r, log, $"clip {clip} 的 CLPI 更新失败：{ex.Message}");
-            return false;
+            return stage;
         }
         finally
         {
@@ -705,17 +679,14 @@ public static class DualPathBuilder
     ///   的逐字节结果写进报告 —— 不静默跳过，也不做无依据的改写。</item>
     /// </list>
     /// </summary>
-    private static void UpdateClpi3D(string baseClip, string baseClpiPath, string newBaseM2ts,
-                                     SsifBuildResult ssif, string originalSsif, string srcRoot, string dstRoot,
+    private static void UpdateClpi3D(string baseClip, FileTransaction tx, string baseClpiPath, string dstRoot,
+                                     string newBaseM2ts, SsifBuildResult ssif, string originalSsif, string srcRoot,
                                      DualPathResult r, Action<string> log)
     {
         try
         {
             if (ssif.Blocks.Count == 0)
-            {
-                Warn(r, log, "重建 SSIF 没有可用块表，跳过 3D CLPI 扩展块更新");
-                return;
-            }
+                throw new InvalidDataException("重建 SSIF 没有可用块表：无法同步 3D CLPI 扩展块，拒绝产出半 3D 成品");
             long basePackets = new FileInfo(newBaseM2ts).Length / RecordSize;
             long depPackets = ssif.DepPackets;
             string ssifName = Path.GetFileName(originalSsif);
@@ -724,16 +695,13 @@ public static class DualPathBuilder
 
             // ---- 1) base clip：0x00020004 Extent_Start_Point ----
             if (!File.Exists(baseClpiPath))
-            {
-                Warn(r, log, $"clip {baseClip} 没有可用 CLPI，跳过 base Extent_Start_Point 更新");
-            }
-            else
+                throw new InvalidDataException($"clip {baseClip} 缺少更新后的 CLPI：无法同步 base Extent_Start_Point");
             {
                 var baseModel = ClpiFile.Parse(File.ReadAllBytes(baseClpiPath));
                 if (baseModel.ExtentStartPoint == null)
-                {
-                    Warn(r, log, $"base CLPI {baseClip}.clpi 没有 0x00020004 Extent_Start_Point，跳过（该盘未登记 base extent）");
-                }
+                    throw new InvalidDataException(
+                        $"base CLPI {baseClip}.clpi 没有 0x00020004 Extent_Start_Point："
+                        + "该盘未登记 base extent，无法保证 SSIF 交织结构与 CLPI 一致，拒绝产出半 3D 成品");
                 else if (baseModel.ExtentStartPoint.Spn.SequenceEqual(baseStarts))
                 {
                     var same = $"[双路] base CLPI 0x00020004 无需更新：Extent_Start_Point {baseStarts.Count:N0} 条"
@@ -792,14 +760,16 @@ public static class DualPathBuilder
 
             if (depClpi == null)
             {
-                Warn(r, log, $"未找到与重建 SSIF 的 dependent 块表匹配的 dependent-view CLPI"
-                           + $"（Extent_Start_Point {depStarts.Count:N0} 条）；dependent 流未被改动，2D 路径与 base CLPI 已更新");
-                return;
+                throw new InvalidDataException(
+                    $"未找到与重建 SSIF 的 dependent 块表匹配的 dependent-view CLPI"
+                    + $"（Extent_Start_Point {depStarts.Count:N0} 条）：无法同步 dependent 视图，拒绝产出半 3D 成品");
             }
 
             string depName = Path.GetFileName(depClpi);
             var depSrc = File.ReadAllBytes(depClpi);
-            var rtTmp = Path.Combine(dstRoot, "CLIPINF", "." + depName + ".rt.t");
+            var dstDep = Path.Combine(dstRoot, "CLIPINF", depName);
+            var depStage = tx.Stage(dstDep);
+            var rtTmp = Path.Combine(Path.GetDirectoryName(depStage)!, "." + depName + ".rt.t");
             try
             {
                 var rr = Clpi3d.Rebuild(depClpi, rtTmp, new Clpi3d.RebuildInput { ExtentStartPoints = depStarts });
@@ -807,34 +777,21 @@ public static class DualPathBuilder
                          + (rr.ByteIdentical
                              ? $"无需变更（Extent_Start_Point {depStarts.Count:N0} 条与重建 SSIF 的 dep 块表逐项一致；"
                                + "ProgramInfo_SS / CPI_SS 只描述 dep 视图本身，注入不改变它；重建往返与原盘逐字节相同 ✓）"
-                             : $"重建结果与原 CLPI 不同（{rr.OldLength:N0}→{rr.NewLength:N0} 字节），已按重建结果更新");
+                             : $"重建结果与原 CLPI 不同（{rr.OldLength:N0}→{rr.NewLength:N0} 字节），将按重建结果更新");
                 SafeLog(log, line);
                 r.Details.Add(line);
 
-                var dstDep = Path.Combine(dstRoot, "CLIPINF", depName);
                 if (rr.ByteIdentical)
-                {
-                    // 工作目录缺这份 CLPI（或内容不同）时补齐；内容与原盘一致，不算“变更”
-                    bool same = File.Exists(dstDep) && File.ReadAllBytes(dstDep).AsSpan().SequenceEqual(depSrc);
-                    if (!same)
-                    {
-                        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(dstDep))!);
-                        MakeWritable(dstDep);
-                        File.WriteAllBytes(dstDep, depSrc);
-                    }
-                }
+                    File.WriteAllBytes(depStage, depSrc);
                 else
-                {
-                    MakeWritable(dstDep);
-                    Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(dstDep))!);
-                    File.Move(rtTmp, dstDep, true);
-                }
+                    File.Copy(rtTmp, depStage, true);
             }
             finally { TryDelete(rtTmp); }
         }
         catch (Exception ex)
         {
-            Warn(r, log, $"3D CLPI 扩展块更新失败：{ex.GetType().Name}: {ex.Message}");
+            SafeLog(log, $"✗ 3D CLPI 扩展块更新失败（{ex.GetType().Name}: {ex.Message}），将整体回滚");
+            throw;
         }
     }
 
@@ -842,7 +799,7 @@ public static class DualPathBuilder
     private static void UpdatePlaylists(string dstRoot, HashSet<string> injected,
                                         List<TrackSpec> specs, HashSet<ushort> remove,
                                         DualPathResult r, Action<string> log,
-                                        Dictionary<string, AudioMeta> audioMeta)
+                                        Dictionary<string, AudioMeta> audioMeta, FileTransaction tx)
     {
         var dir = Path.Combine(dstRoot, "PLAYLIST");
         if (!Directory.Exists(dir)) return;
@@ -863,13 +820,16 @@ public static class DualPathBuilder
                 continue;
             }
 
+            // 该播放列表会被改写 → 同样必须拒绝多角度（STN 共享、各角度 clip 不同）
+            InjectGuard.CheckNoMultiAngle(file, s => SafeLog(log, s));
+
             var temps = new List<string>();
             try
             {
                 var tag = Guid.NewGuid().ToString("N")[..8];
                 string Tmp(string kind) { var p = Path.Combine(dir, "." + Path.GetFileName(file) + "." + kind + tag + ".t"); temps.Add(p); return p; }
 
-                // 先链式改到临时文件，全部成功后再覆盖工作目录里的播放列表
+                // 先链式改到临时文件，全部成功后再写进事务临时文件（提交时统一改名）
                 string cur = file;
                 if (remove.Count > 0)
                 {
@@ -897,10 +857,10 @@ public static class DualPathBuilder
                         cur = t;
                     }
                 }
-                MakeWritable(file);
-                File.Copy(cur, file, true);
+                var stage = tx.Stage(file);
+                File.Copy(cur, stage, true);
 
-                var line = $"[双路] 播放列表已更新：{Path.GetFileName(file)}  {pl.PlayItems.Count} 段"
+                var line = $"[双路] 播放列表已更新（临时文件，待提交）：{Path.GetFileName(file)}  {pl.PlayItems.Count} 段"
                          + $"（{(pl.SubPathCount > 0 ? $"3D SubPath={pl.SubPathCount}" : "2D")}，"
                          + $"新增 {specs.Count} 条{(remove.Count > 0 ? $" / 删除 {remove.Count} 条" : "")}）";
                 SafeLog(log, line);
@@ -908,7 +868,8 @@ public static class DualPathBuilder
             }
             catch (Exception ex)
             {
-                Warn(r, log, $"播放列表 {Path.GetFileName(file)} 更新失败：{ex.Message}");
+                SafeLog(log, $"✗ 播放列表 {Path.GetFileName(file)} 更新失败：{ex.Message}，将整体回滚");
+                throw;
             }
             finally
             {

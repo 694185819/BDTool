@@ -33,6 +33,44 @@ public static class ClpiFile
 
     private static int BE16(byte[] b, int o) => (b[o] << 8) | b[o + 1];
 
+    /// <summary>
+    /// 从 CLPI 的 ProgramInfo 读 PMT PID（读不到返回 0，由调用方回退 0x0100）。
+    /// 零售盘实测样本（43 张 + UHD DV）全部是 0x0100，但不做硬编码假设——
+    /// 主注入链路统一从 CLPI 取，避免遇到 PMT PID 不同的盘时又退化成"PMT 不重写"。
+    /// </summary>
+    public static ushort ReadPmtPid(string clpiPath)
+    {
+        try
+        {
+            using var fs = new FileStream(clpiPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var head = new byte[HeaderSize];
+            if (ReadFull(fs, head, head.Length) < head.Length) return 0;
+            int progAddr = (head[12] << 24) | (head[13] << 16) | (head[14] << 8) | head[15];
+            if (progAddr <= 0) return 0;
+            fs.Seek(progAddr, SeekOrigin.Begin);
+            var pi = new byte[14];
+            if (ReadFull(fs, pi, pi.Length) < pi.Length) return 0;
+            int pmt = (pi[10] << 8) | pi[11];
+            return pmt > 0 ? (ushort)pmt : (ushort)0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    private static int ReadFull(Stream s, byte[] buf, int count)
+    {
+        int total = 0;
+        while (total < count)
+        {
+            int n = s.Read(buf, total, count - total);
+            if (n <= 0) break;
+            total += n;
+        }
+        return total;
+    }
+
     private static int Bits(byte[] b, long bitPos, int n)
     {
         int v = 0;

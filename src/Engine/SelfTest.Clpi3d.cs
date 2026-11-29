@@ -319,15 +319,35 @@ public static partial class SelfTest
         });
 
         // ---- 真实盘回归（只读解析，素材存在时）----
+        // 注意：K:/H: 挂载的可能是别的盘（例如 MGVC 盘的 00003.clpi 也存在）；
+        // 必须确认 application_type=8（dependent view）才算找到可用素材，否则跳过。
         string? realDep = null;
+        var rejectLog = new List<string>();
         foreach (var bdmv in new[] { @"K:\BDMV", @"H:\BDMV", @"I:\BDTest\_clpi3d_tmp\iso\BDMV" })
         {
             var cand = Path.Combine(bdmv, "CLIPINF", "00003.clpi");
-            if (File.Exists(cand)) { realDep = cand; break; }
+            if (!File.Exists(cand)) continue;
+            try
+            {
+                var m = ClpiFile.Parse(cand);
+                if (!m.IsDependentView)
+                {
+                    rejectLog.Add($"{cand}: application_type 不是 8");
+                    continue;
+                }
+                realDep = cand;
+                break;
+            }
+            catch (Exception ex)
+            {
+                rejectLog.Add($"{cand}: {Flatten(ex.Message)}");
+            }
         }
         if (realDep == null)
         {
-            c.Skip("R11 真实盘 3D dependent CLPI 只读回归", "找不到挂载的龙之谷 00003.clpi（K:/H: 未挂载）");
+            c.Skip("R11 真实盘 3D dependent CLPI 只读回归",
+                   "没有可用的 dependent-view 00003.clpi"
+                   + (rejectLog.Count > 0 ? "（" + string.Join("；", rejectLog.Take(3)) + "）" : "（K:/H: 未挂载）"));
         }
         else
         {

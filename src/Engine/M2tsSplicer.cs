@@ -39,7 +39,18 @@ public sealed class M2tsSplicer
         public int InsertedSets;
         public int InsertedAudioFrames;
         public int InsertedPackets;
+        /// <summary>PMT 实际发生条目增删的次数（跨包 PMT 也计入）。</summary>
         public int PmtRewrites;
+        /// <summary>解析到的 PMT section 出现次数（每个出现含 1..N 个 TS 包）。</summary>
+        public int PmtSectionsParsed;
+        /// <summary>输出 PMT 记录数 − 源 PMT 记录数（重新切包导致包数变化时非 0）。</summary>
+        public long PmtPacketDelta;
+        /// <summary>源文件里 PMT 占用的 192 字节记录总数。</summary>
+        public long SourcePmtRecords;
+        /// <summary>输出文件里 PMT 占用的 192 字节记录总数。</summary>
+        public long OutPmtRecords;
+        /// <summary>输出 PMT 声明的 ES PID（排好序；供调用方自检与 STN 对比）。</summary>
+        public List<ushort> PmtDeclaredPids = new();
         public long SourcePackets;
         public long RemovedPackets;
         public long Clamped;
@@ -265,11 +276,45 @@ public sealed class M2tsSplicer
         var pendingGroups = new Queue<PendingGroup>();
         long srcLen = new FileInfo(srcPath).Length;
 
+        // ---- PMT 改写前提 ----
+        // 新增/删除流必须同步改写 PMT；跨包 PMT（零售 UHD 盘 426 字节 = 3 个 TS 包，且续包可能与其他流
+        // 交织）统一走“预扫出完整 section → 重建 → 按源 PMT 包的位置逐包替换/重切”的路径。
+        // 无法安全处理时一律抛异常中止，绝不静默输出“TS 里加了流、PMT 里却没有”的坏盘。
+        bool pmtMustChange = adds.Count > 0 || remove.Count > 0;
+        if (pmtMustChange && pmtPid == 0)
+            throw new InvalidDataException("要新增/删除流时必须指定 PMT PID（传 0 无法同步改写 PMT，拒绝输出坏盘）");
+        if (pmtMustChange && remove.Contains(pmtPid))
+            throw new InvalidDataException($"拒绝删除 PMT PID 0x{pmtPid:X4}");
+
         // ---- 剪辑出点推算（只读，不改变任何输出字节）----
         // PMT 里的视频 PID，以及各视频 PID 的 PES PTS 统计；EOF 排空时用它判断“时间轴结束时间”。
         var videoPids = new HashSet<ushort>();
-        bool pmtScanned = false;
         var videoPts = new Dictionary<ushort, (long Count, long Min, long Max)>();
+
+        // 预扫 PMT：拿到完整 section（跨包/交织都支持）并一次性算出改写后的新 section。
+        // 这样主循环遇到每个 PMT 出现时只需按“源 PMT 包的位置”逐包替换，不必依赖续包相邻。
+        PmtPlan? pmtPlan = null;
+        if (pmtPid != 0)
+        {
+            pmtPlan = PreScanPmt(srcPath, pmtPid, adds, remove);
+            foreach (var e in pmtPlan.Source.Entries)
+            {
+                if (PmtSection.IsVideoStreamType(e.StreamType)) videoPids.Add(e.Pid);
+            }
+        }
+        var pmtDeclared = pmtPlan != null ? new HashSet<ushort>(pmtPlan.Source.Pids) : new HashSet<ushort>();
+        int pmtSectionsParsed = 0, pmtSectionsChanged = 0;
+        long pmtSrcRecords = 0, pmtOutRecords = 0;
+        long pmtPacketDelta = 0;
+        byte pmtSrcCcNext = 0;
+        bool pmtSrcCcValid = false;
+        byte pmtOutCcNext = 0;
+        bool pmtOutCcValid = false;
+        int pmtContLeft = 0;         // 当前 PMT 出现还差几个续包
+        int pmtWritten = 0;          // 当前 PMT 出现已写出几个包
+        int pmtSrcN = 0;             // 当前 PMT 出现的源 TS 包数
+        byte[] pmtCollect = Array.Empty<byte>();
+        int pmtCollectHave = 0, pmtCollectTotal = 0;
 
         using (var fi = new FileStream(srcPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20))
         using (var fo = new FileStream(dstPath, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20))
@@ -278,13 +323,10 @@ public sealed class M2tsSplicer
             var outRec = new byte[Pkt];
             long ext = -1, interval = 385, outCursor = -1, count = 0;
 
-            while (true)
+            // 读入一条 192 字节记录并推进 ATS 时序（首条建基准，后续按 30 位回绕展开）
+            void AdvanceAts(byte[] r)
             {
-                if (ReadFull(fi, rec, Pkt) < Pkt) break;
-                count++;
-
-
-                long raw = ((long)(rec[0] & 0x3F) << 24) | ((long)rec[1] << 16) | ((long)rec[2] << 8) | rec[3];
+                long raw = ((long)(r[0] & 0x3F) << 24) | ((long)r[1] << 16) | ((long)r[2] << 8) | r[3];
                 if (ext < 0)
                 {
                     if (Environment.GetEnvironmentVariable("BDTOOL_DEBUG") == "1")
@@ -295,16 +337,41 @@ public sealed class M2tsSplicer
                                 Console.Error.WriteLine($"[DBG {Path.GetFileName(dstPath)}] 字幕 {stz.Bursts.Count} 段 Due 首={stz.Bursts[0].Due} 末={stz.Bursts[^1].Due} Lead={LeadTicks}");
                     }
                     ext = raw; outCursor = raw;
+                    return;
+                }
+                long diff = raw - (ext & (WrapTick - 1));
+                if (diff < -(WrapTick / 2)) diff += WrapTick;
+                else if (diff > WrapTick / 2) diff -= WrapTick;
+                ext += diff;
+                if (diff > 50 && diff < 20000) interval = (interval * 15 + diff) / 16;
+            }
 
-                }
-                else
+            // 一次 PMT 出现的最后一个包已写出：校验收集到的 section 与模板一致，必要时补写多出的新包
+            void FinishPmtOccurrence()
+            {
+                var plan = pmtPlan!;
+                if (pmtCollectHave < pmtCollectTotal)
+                    throw new InvalidDataException($"PMT section 不完整：只收集到 {pmtCollectHave}/{pmtCollectTotal} 字节");
+                if (!pmtCollect.AsSpan(0, pmtCollectTotal).SequenceEqual(plan.Source.Bytes))
+                    throw new InvalidDataException(
+                        $"PMT 内容在 clip 中途变化（源记录 {count} 收集到的 section 与预扫模板不一致）——"
+                        + "暂不支持，拒绝静默输出坏盘");
+                while (pmtWritten < plan.NewPackets)
                 {
-                    long diff = raw - (ext & (WrapTick - 1));
-                    if (diff < -(WrapTick / 2)) diff += WrapTick;
-                    else if (diff > WrapTick / 2) diff -= WrapTick;
-                    ext += diff;
-                    if (diff > 50 && diff < 20000) interval = (interval * 15 + diff) / 16;
+                    outCursor++;
+                    WriteRecord(fo, outRec, outCursor, plan.Packet(pmtWritten, pmtOutCcNext));
+                    pmtOutCcNext = (byte)((pmtOutCcNext + 1) & 0x0F);
+                    pmtWritten++;
+                    pmtOutRecords++;
                 }
+                pmtPacketDelta += plan.NewPackets - pmtSrcN;
+            }
+
+            while (true)
+            {
+                if (ReadFull(fi, rec, Pkt) < Pkt) break;
+                count++;
+                AdvanceAts(rec);
 
                 if (remove.Count > 0 && remove.Contains((ushort)TsPid(rec)))
                 {
@@ -496,18 +563,89 @@ public sealed class M2tsSplicer
                 outCursor = outAts;
                 long low = outAts & (WrapTick - 1);
 
-                if (pmtPid != 0 && (rec[5] & 0x40) != 0 && TsPid(rec) == pmtPid)
+                if (pmtPid != 0 && TsPid(rec) == pmtPid)
                 {
-                    // 顺带记录源 PMT 里的视频 PID（只读，供 EOF 推算剪辑出点）
-                    if (!pmtScanned && TryReadVideoPids(rec, videoPids))
-                        pmtScanned = true;
+                    // ================= PMT（可跨包、续包可与其他流交织） =================
+                    // 改写后的 PMT 按“源 PMT 包的位置”逐包替换：首包位置写新包 #0、每个续包位置写新包 #1..#，
+                    // 新包数多于源包数时多出的包紧跟最后一个源续包写出（TS 允许 PMT 与其他流交织）；
+                    // 新包数少于源包数时多出的源续包不写。任何结构异常一律中止，绝不静默写坏。
+                    var plan = pmtPlan!;
+                    bool isPusi = (rec[5] & 0x40) != 0;
+                    int afc = (rec[7] >> 4) & 0x03;
+                    int payload = afc == 0x03 ? 9 + rec[8] : afc == 0x01 ? 8 : -1;
+                    if (payload < 0 || payload >= Pkt)
+                        throw new InvalidDataException($"PMT 包（源记录 {count}）没有有效负载，无法安全改写 PMT");
+                    byte srcCc = (byte)(rec[7] & 0x0F);
+                    if (pmtSrcCcValid && srcCc != pmtSrcCcNext)
+                        throw new InvalidDataException(
+                            $"PMT PID 0x{pmtPid:X4} 连续性计数器不连续：源记录 {count} CC={srcCc}（期望 {pmtSrcCcNext}），无法安全改写 PMT");
+                    pmtSrcCcNext = (byte)((srcCc + 1) & 0x0F);
+                    pmtSrcCcValid = true;
+                    pmtSrcRecords++;
 
-                    if (RewritePmt(rec, outRec, low, adds, pmtPid, remove))
+                    if (isPusi)
                     {
-                        result.PmtRewrites++;
-                        fo.Write(outRec, 0, Pkt);
+                        // ---- 新的一次 PMT 出现：校验首包与预扫模板一致，开始收集完整 section ----
+                        if (pmtContLeft > 0)
+                            throw new InvalidDataException(
+                                $"PMT section 在源记录 {count} 处重新开始，但上一次 section 还差 {pmtContLeft} 个续包——无法安全改写 PMT");
+                        int ptr = rec[payload];
+                        int secStart = payload + 1 + ptr;
+                        if (secStart + 3 > Pkt)
+                            throw new InvalidDataException($"PMT 首包（源记录 {count}）pointer_field={ptr} 越过记录末尾，无法安全改写 PMT");
+                        if (rec[secStart] != 0x02)
+                            throw new InvalidDataException(
+                                $"PMT 首包（源记录 {count}）的 section 起点 table_id=0x{rec[secStart]:X2}（期望 0x02），无法安全改写 PMT");
+                        int secLen = ((rec[secStart + 1] & 0x0F) << 8) | rec[secStart + 2];
+                        int total = 3 + secLen;
+                        if (total < 12)
+                            throw new InvalidDataException($"PMT section_length={secLen} 非法（源记录 {count}），无法安全改写 PMT");
+                        if (total != plan.Source.Length)
+                            throw new InvalidDataException(
+                                $"PMT section 在 clip 中途变化：section_length={secLen}（预扫模板 {plan.Source.Length - 3}）——"
+                                + "暂不支持，拒绝静默输出坏盘");
+                        int firstAvail = Pkt - secStart;
+                        int prefixLen = Math.Min(total, firstAvail);
+                        int cmpLen = Math.Min(prefixLen, plan.FirstPrefix.Length);
+                        if (!plan.FirstPrefix.AsSpan(0, cmpLen).SequenceEqual(rec.AsSpan(secStart, cmpLen)))
+                            throw new InvalidDataException(
+                                $"PMT 内容在 clip 中途变化（源记录 {count} 的首包与预扫模板不一致）——暂不支持，拒绝静默输出坏盘");
+                        pmtSrcN = total <= firstAvail ? 1 : 1 + (total - firstAvail + 183) / 184;
+                        pmtContLeft = pmtSrcN - 1;
+                        pmtCollect = new byte[total];
+                        pmtCollectTotal = total;
+                        pmtCollectHave = prefixLen;
+                        Array.Copy(rec, secStart, pmtCollect, 0, prefixLen);
+                        pmtSectionsParsed++;
+                        if (plan.Changed) pmtSectionsChanged++;
+
+                        byte ccOut = pmtOutCcValid ? pmtOutCcNext : srcCc;
+                        WriteRecord(fo, outRec, outAts, plan.Packet(0, ccOut));
+                        pmtOutCcNext = (byte)((ccOut + 1) & 0x0F);
+                        pmtOutCcValid = true;
+                        pmtWritten = 1;
+                        pmtOutRecords++;
+                        if (pmtSrcN == 1) FinishPmtOccurrence();
                         continue;
                     }
+
+                    // ---- 续包：按源位置写下一个改写后的包；多余源续包丢弃 ----
+                    if (pmtContLeft <= 0)
+                        throw new InvalidDataException(
+                            $"源记录 {count} 出现孤立的 PMT 续包（不跟随在 PMT 首包之后），无法安全改写 PMT");
+                    int nBytes = Math.Min(pmtCollectTotal - pmtCollectHave, Pkt - payload);
+                    Array.Copy(rec, payload, pmtCollect, pmtCollectHave, nBytes);
+                    pmtCollectHave += nBytes;
+                    pmtContLeft--;
+                    if (pmtWritten < plan.NewPackets)
+                    {
+                        WriteRecord(fo, outRec, outAts, plan.Packet(pmtWritten, pmtOutCcNext));
+                        pmtOutCcNext = (byte)((pmtOutCcNext + 1) & 0x0F);
+                        pmtWritten++;
+                        pmtOutRecords++;
+                    }
+                    if (pmtContLeft == 0) FinishPmtOccurrence();
+                    continue;
                 }
 
                 outRec[0] = (byte)((low >> 24) & 0x3F);
@@ -517,6 +655,19 @@ public sealed class M2tsSplicer
                 Array.Copy(rec, 4, outRec, 4, 188);
                 fo.Write(outRec, 0, Pkt);
             }
+
+            // 新增/删除流却一次 PMT 都没解析到：绝不能当成成功（源里的 PMT PID 可能不是调用方传的那个）
+            if (pmtMustChange && pmtSectionsParsed == 0)
+                throw new InvalidDataException(
+                    $"源 clip 里没有找到 PMT PID 0x{pmtPid:X4}（已扫描 {count:N0} 条记录）："
+                    + "无法同步修改 PMT，拒绝静默输出坏盘（请从 CLPI 的 ProgramInfo 读取正确的 PMT PID）");
+
+            result.PmtSectionsParsed = pmtSectionsParsed;
+            result.PmtRewrites = pmtSectionsChanged;
+            result.SourcePmtRecords = pmtSrcRecords;
+            result.OutPmtRecords = pmtOutRecords;
+            result.PmtPacketDelta = pmtPacketDelta;
+            result.PmtDeclaredPids = pmtDeclared.OrderBy(x => x).ToList();
 
             // ---- 收尾：排空 pending 队列 ----
             // 缺陷：源数据读完后主循环直接退出，队列里最后一段（本盘实测 2,220 包 / 约 0.6 s 音轨）
@@ -625,7 +776,9 @@ public sealed class M2tsSplicer
             result.SourcePackets = count;
             result.Message += $"源 {count} 包，字幕 {result.InsertedSets} 段，音轨 {result.InsertedAudioFrames} 帧，"
                             + $"插入 {result.InsertedPackets} 包，删除 {result.RemovedPackets} 包，"
-                            + $"PMT {result.PmtRewrites} 次，强制偏移 {result.Clamped} 次"
+                            + $"PMT 改写 {pmtSectionsChanged}/{pmtSectionsParsed} 段"
+                            + $"（记录 {pmtSrcRecords:N0}→{pmtOutRecords:N0}，Δ{result.PmtPacketDelta:+#;-#;0}），"
+                            + $"强制偏移 {result.Clamped} 次"
                             + (flushed > 0 ? $"，末尾补写 {flushed} 包" : "")
                             + (dropped > 0
                                 ? $"，出点 PTS {timelineEndPts} 以外丢弃 {dropped} 包"
@@ -647,6 +800,136 @@ public sealed class M2tsSplicer
                 foreach (var stx in states) if (stx.IsSub) droppedBursts += stx.Bursts.Count - stx.BurstIdx;
                 if (droppedBursts > 0) result.Message += $"；未插入字幕段 {droppedBursts}$";
                 return result;
+    }
+
+    /// <summary>预扫出来的 PMT 改写计划（源 section / 新 section / 重新切好的包）。</summary>
+    private sealed class PmtPlan
+    {
+        public PmtSection Source = new();
+        /// <summary>源 PMT 首包里可见的 section 前缀（每次出现时用于快速校验内容未变）。</summary>
+        public byte[] FirstPrefix = Array.Empty<byte>();
+        public byte[] NewSection = Array.Empty<byte>();
+        /// <summary>重新切好的 188 字节 TS 包（CC 占位 0，写时按实际 CC 重写）。</summary>
+        public List<byte[]> Packets = new();
+        public int SourcePackets;
+        public int NewPackets;
+        public bool Changed;
+        public int RemovedEntries, AddedEntries;
+
+        /// <summary>取第 index 个包并按 cc 写入连续性计数器。</summary>
+        public byte[] Packet(int index, byte cc)
+        {
+            var pkt = (byte[])Packets[index].Clone();
+            pkt[3] = (byte)(0x10 | (cc & 0x0F));
+            return pkt;
+        }
+    }
+
+    /// <summary>预扫上限：PMT 正常在文件开头 1 秒内出现；超过 384MB 还没找齐就按“PMT 不可用”中止。</summary>
+    private const long PmtPreScanRecordLimit = 2_000_000;
+
+    /// <summary>
+    /// 预扫源文件，收集**第一个完整的 PMT section**（跨包 / 续包与其他流交织都支持），
+    /// 并一次性算出改写后的 section 与重新切包结果。
+    /// 找不到 / 结构非法 / section 残缺时抛 <see cref="InvalidDataException"/>（调用方据此中止，不产出坏盘）。
+    /// </summary>
+    private static PmtPlan PreScanPmt(string srcPath, ushort pmtPid,
+                                      List<(ushort Pid, byte Type, byte[]? EsInfo)> adds,
+                                      HashSet<ushort> remove)
+    {
+        var plan = new PmtPlan();
+        byte[] section = Array.Empty<byte>();
+        int total = -1, have = 0, firstAvail = 0;
+        bool collecting = false;
+        byte expectCc = 0;
+        bool ccValid = false;
+        long scanned = 0;
+
+        using var fs = new FileStream(srcPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
+        var rec = new byte[Pkt];
+        while (true)
+        {
+            if (ReadFull(fs, rec, Pkt) < Pkt) break;
+            scanned++;
+            int pid = TsPid(rec);
+            if (pid != pmtPid)
+            {
+                if (scanned > PmtPreScanRecordLimit) break;
+                continue;
+            }
+            int afc = (rec[7] >> 4) & 0x03;
+            int payload = afc == 0x03 ? 9 + rec[8] : afc == 0x01 ? 8 : -1;
+            byte cc = (byte)(rec[7] & 0x0F);
+            bool pusi = (rec[5] & 0x40) != 0;
+
+            if (pusi)
+            {
+                if (payload < 0 || payload + 1 >= Pkt)
+                    throw new InvalidDataException($"源 PMT 首包（记录 {scanned}）没有有效负载，无法解析 PMT");
+                if (ccValid && cc != expectCc)
+                    throw new InvalidDataException(
+                        $"PMT PID 0x{pmtPid:X4} 连续性计数器不连续：记录 {scanned} CC={cc}（期望 {expectCc}），源结构异常");
+                int ptr = rec[payload];
+                int secStart = payload + 1 + ptr;
+                if (secStart + 3 > Pkt || rec[secStart] != 0x02)
+                    throw new InvalidDataException($"源记录 {scanned} 的 PMT 首包里找不到 table_id=0x02 的 section 起点");
+                int secLen = ((rec[secStart + 1] & 0x0F) << 8) | rec[secStart + 2];
+                total = 3 + secLen;
+                if (total < 12)
+                    throw new InvalidDataException($"源 PMT section_length={secLen} 非法（记录 {scanned}）");
+                section = new byte[total];
+                firstAvail = Pkt - secStart;
+                have = Math.Min(total, firstAvail);
+                Array.Copy(rec, secStart, section, 0, have);
+                plan.FirstPrefix = section.AsSpan(0, have).ToArray();
+                collecting = true;
+                expectCc = (byte)((cc + 1) & 0x0F);
+                ccValid = true;
+            }
+            else
+            {
+                if (!collecting)
+                {
+                    // 出现在第一个完整 section 之前的孤立续包：只校验 CC，继续找首包
+                    if (ccValid && cc != expectCc)
+                        throw new InvalidDataException(
+                            $"PMT PID 0x{pmtPid:X4} 连续性计数器不连续：记录 {scanned} CC={cc}（期望 {expectCc}），源结构异常");
+                    expectCc = (byte)((cc + 1) & 0x0F);
+                    ccValid = true;
+                    if (scanned > PmtPreScanRecordLimit) break;
+                    continue;
+                }
+                if (payload < 0)
+                    throw new InvalidDataException($"源记录 {scanned} 的 PMT 续包没有负载");
+                if (cc != expectCc)
+                    throw new InvalidDataException(
+                        $"PMT 续包连续性计数器不连续：源记录 {scanned} CC={cc}（期望 {expectCc}），源结构异常");
+                expectCc = (byte)((cc + 1) & 0x0F);
+                int n = Math.Min(total - have, Pkt - payload);
+                Array.Copy(rec, payload, section, have, n);
+                have += n;
+            }
+
+            if (scanned > PmtPreScanRecordLimit) break;
+            if (collecting && have >= total)
+            {
+                if (!PmtSection.TryParse(section, out var parsed, out var err))
+                    throw new InvalidDataException($"源 PMT 解析失败（记录 {scanned}）：{err}；无法安全改写 PMT");
+                plan.Source = parsed!;
+                plan.SourcePackets = total <= firstAvail ? 1 : 1 + (total - firstAvail + 183) / 184;
+                plan.NewSection = parsed!.Build(adds, remove, out plan.RemovedEntries, out plan.AddedEntries);
+                plan.Changed = plan.RemovedEntries > 0 || plan.AddedEntries > 0;
+                plan.Packets = PmtSection.Packetize(plan.NewSection, pmtPid, 0, out _);
+                plan.NewPackets = plan.Packets.Count;
+                return plan;
+            }
+        }
+
+        long limitBytes = Math.Min(scanned, PmtPreScanRecordLimit) * Pkt;
+        throw new InvalidDataException(
+            $"在前 {limitBytes / 1024 / 1024} MB（{Math.Min(scanned, PmtPreScanRecordLimit):N0} 条记录）里"
+            + $"没有找到完整的 PMT（PID 0x{pmtPid:X4}）：无法同步修改 PMT，拒绝静默输出坏盘"
+            + "（请从 CLPI 的 ProgramInfo 读取正确的 PMT PID）");
     }
 
     private static int ReadFull(Stream s, byte[] buf, int size)
@@ -757,35 +1040,6 @@ public sealed class M2tsSplicer
         return true;
     }
 
-    /// <summary>从一条 PMT 包（PUSI）里收集视频 PID；PMT 跨包/解析失败返回 false（下次 PMT 再试）。</summary>
-    private static bool TryReadVideoPids(byte[] rec, HashSet<ushort> pids)
-    {
-        int afc = (rec[7] >> 4) & 0x03;
-        int payload = afc == 0x03 ? 9 + rec[8] : afc == 0x01 ? 8 : -1;
-        if (payload < 0 || payload + 4 > Pkt) return false;
-        int ptr = rec[payload];
-        int s = payload + 1 + ptr;
-        if (s + 12 > Pkt || rec[s] != 0x02) return false;
-        int secLen = ((rec[s + 1] & 0x0F) << 8) | rec[s + 2];
-        int secEnd = s + 3 + secLen;
-        if (secEnd > Pkt) return false;
-        int progInfoLen = ((rec[s + 10] & 0x0F) << 8) | rec[s + 11];
-        int p = s + 12 + progInfoLen;
-        int bodyEnd = secEnd - 4;
-        while (p + 5 <= bodyEnd)
-        {
-            int pid = ((rec[p + 1] & 0x1F) << 8) | rec[p + 2];
-            int infoLen = ((rec[p + 3] & 0x0F) << 8) | rec[p + 4];
-            if (IsVideoStreamType(rec[p])) pids.Add((ushort)pid);
-            p += 5 + infoLen;
-        }
-        return true;
-    }
-
-    /// <summary>PMT stream_type 中属于“主视频/依赖视点/VC-1”的编码类型。</summary>
-    private static bool IsVideoStreamType(byte type) =>
-        type is 0x01 or 0x02 or 0x10 or 0x1B or 0x20 or 0x24 or 0xEA;
-
     /// <summary>
     /// TrueHD 轨在 PMT 里的 ES_info（零售盘实测 11 字节）：
     ///   05 04 "AC-3"       —— registration_descriptor，Dolby 音频注册标识
@@ -876,132 +1130,4 @@ public sealed class M2tsSplicer
         return list;
     }
 
-    private static bool RewritePmt(byte[] rec, byte[] outRec, long ats, List<(ushort Pid, byte Type, byte[]? EsInfo)> adds,
-                                   ushort pmtPid, HashSet<ushort> remove)
-    {
-        if ((rec[5] & 0x40) == 0) return false;
-
-        int afc = (rec[7] >> 4) & 0x03;
-        int payload = afc == 0x03 ? 9 + rec[8] : afc == 0x01 ? 8 : -1;
-        if (payload < 0 || payload + 4 > 192 || payload >= 192) return false;
-
-        int ptr = rec[payload];
-        int secStart = payload + 1 + ptr;
-        if (secStart + 12 > 192 || rec[secStart] != 0x02) return false;
-
-        int secLen = ((rec[secStart + 1] & 0x0F) << 8) | rec[secStart + 2];
-        int secEnd = secStart + 3 + secLen;
-        if (secEnd > 192) return false;
-
-        int bodyStart = secStart + 3;
-        int bodyEnd = secEnd - 4;
-
-        int progInfoLen = ((rec[secStart + 10] & 0x0F) << 8) | rec[secStart + 11];
-        int esStart = secStart + 12 + progInfoLen;
-
-        int pcrPid = ((rec[secStart + 8] & 0x1F) << 8) | rec[secStart + 9];
-        if (remove.Contains((ushort)pcrPid))
-            throw new InvalidDataException($"拒绝删除 PCR PID 0x{pcrPid:X4}");
-
-        var kept = new List<byte[]>();
-        var keptPids = new HashSet<ushort>();
-        int anyRemoved = 0;
-        int p = esStart;
-        while (p + 5 <= bodyEnd)
-        {
-            int esPid = ((rec[p + 1] & 0x1F) << 8) | rec[p + 2];
-            int esInfo = ((rec[p + 3] & 0x0F) << 8) | rec[p + 4];
-            int total = 5 + esInfo;
-            if (p + total > bodyEnd) break;
-            if (remove.Contains((ushort)esPid)) anyRemoved++;
-            else
-            {
-                var buf = new byte[total];
-                Array.Copy(rec, p, buf, 0, total);
-                kept.Add(buf);
-                keptPids.Add((ushort)esPid);
-            }
-            p += total;
-        }
-
-        bool anyAdded = false;
-        foreach (var add in adds)
-        {
-            if (add.Pid == 0 || keptPids.Contains(add.Pid)) continue;
-            var info = add.EsInfo;
-            if (info is { Length: > 0 })
-            {
-                // TrueHD 的 0x83 条目按零售盘同样带 ES_info（旧分支保持 ES_info_length=0 不变）
-                var entry = new byte[5 + info.Length];
-                entry[0] = add.Type;
-                entry[1] = (byte)(0xE0 | ((add.Pid >> 8) & 0x1F));
-                entry[2] = (byte)(add.Pid & 0xFF);
-                entry[3] = (byte)(0xF0 | ((info.Length >> 8) & 0x0F));
-                entry[4] = (byte)(info.Length & 0xFF);
-                Array.Copy(info, 0, entry, 5, info.Length);
-                kept.Add(entry);
-            }
-            else
-            {
-                kept.Add(new byte[]
-                {
-                    add.Type,
-                    (byte)(0xE0 | ((add.Pid >> 8) & 0x1F)),
-                    (byte)(add.Pid & 0xFF),
-                    0xF0, 0x00,
-                });
-            }
-            anyAdded = true;
-        }
-
-        if (anyRemoved == 0 && !anyAdded) return false;
-
-        var body = new List<byte>();
-        for (int i = bodyStart; i < esStart; i++) body.Add(rec[i]);
-        foreach (var e in kept) body.AddRange(e);
-
-        int newSecLen = body.Count + 4;
-        var section = new List<byte>(newSecLen + 3)
-        {
-            0x02,
-            (byte)(0xB0 | ((newSecLen >> 8) & 0x0F)),
-            (byte)(newSecLen & 0xFF),
-        };
-        section.AddRange(body);
-
-        uint crc = Crc32Mpeg(section.ToArray());
-        section.Add((byte)(crc >> 24));
-        section.Add((byte)(crc >> 16));
-        section.Add((byte)(crc >> 8));
-        section.Add((byte)crc);
-
-        if (1 + section.Count > 184) return false;
-
-        long low = ats & (WrapTick - 1);
-        outRec[0] = (byte)((low >> 24) & 0x3F);
-        outRec[1] = (byte)((low >> 16) & 0xFF);
-        outRec[2] = (byte)((low >> 8) & 0xFF);
-        outRec[3] = (byte)(low & 0xFF);
-
-        for (int i = 4; i < 192; i++) outRec[i] = 0xFF;
-        outRec[4] = 0x47;
-        outRec[5] = (byte)(0x40 | ((pmtPid >> 8) & 0x1F));
-        outRec[6] = (byte)(pmtPid & 0xFF);
-        outRec[7] = (byte)(0x10 | (rec[7] & 0x0F));
-        outRec[8] = 0x00;
-        for (int i = 0; i < section.Count; i++) outRec[9 + i] = section[i];
-        return true;
-    }
-
-    private static uint Crc32Mpeg(byte[] data)
-    {
-        uint crc = 0xFFFFFFFF;
-        foreach (var b in data)
-        {
-            crc ^= (uint)b << 24;
-            for (int i = 0; i < 8; i++)
-                crc = (crc & 0x80000000) != 0 ? (crc << 1) ^ 0x04C11DB7 : crc << 1;
-        }
-        return crc;
-    }
 }

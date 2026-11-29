@@ -47,6 +47,10 @@ public sealed class PlayItem
     public string Codec { get; set; } = "";
     public int ConnectionCondition { get; set; }
     public bool MultiAngle { get; set; }
+    /// <summary>角度数（is_multi_angle=0 时为 1；多角度盘的 PI 为 2..N）。</summary>
+    public int AngleCount { get; set; } = 1;
+    /// <summary>该 PI 是否多角度（角度 2..N 的 clip 与角度 0 不同，注入/删流会让 STN 与各角度 clip 不一致）。</summary>
+    public bool IsMultiAngle => MultiAngle && AngleCount > 1;
     public long InTime { get; set; }
     public long OutTime { get; set; }
     public List<StreamEntry> Streams { get; } = new();
@@ -145,11 +149,17 @@ public static class MplsParser
 
             if (pi.MultiAngle)
             {
+                if (q + 2 > end)
+                    throw new InvalidDataException($"PI#{i + 1} 的 angle 块越界（偏移 {q} / PI 终点 {end}）");
                 int angleCount = b[q];
                 q += 1;              // angle_count
                 q += 1;              // is_different_audio / is_seamless_angle / reserved
+                if (angleCount < 1 || q + (angleCount - 1) * 10 > end)
+                    throw new InvalidDataException(
+                        $"PI#{i + 1} 的 angle 块长度非法（angle_count={angleCount}，偏移 {q} / PI 终点 {end}）");
                 q += (angleCount - 1) * 10;   // 每个角度: clip(5)+codec(4)+stc_id(1)
-                pl.Warnings.Add($"PI#{i + 1} 含 {angleCount} 个角度");
+                pi.AngleCount = angleCount;
+                pl.Warnings.Add($"PI#{i + 1} 含 {angleCount} 个角度（多角度盘：注入/删流会让 STN 与各角度 clip 不一致，工具将拒绝执行）");
             }
 
             try { ParseStn(b, q, end, pi, pl); }
@@ -163,6 +173,15 @@ public static class MplsParser
             pl.Warnings.Add("没有解析到任何 PlayItem");
 
         return pl;
+    }
+
+    /// <summary>返回播放列表里所有多角度 PI（PI 序号从 0 起 + 角度数）。空 = 全部单角度。</summary>
+    public static List<(int Index, int AngleCount)> MultiAnglePlayItems(Playlist pl)
+    {
+        var list = new List<(int, int)>();
+        for (int i = 0; i < pl.PlayItems.Count; i++)
+            if (pl.PlayItems[i].IsMultiAngle) list.Add((i, pl.PlayItems[i].AngleCount));
+        return list;
     }
 
     private static void ParseStn(byte[] b, int q, int piEnd, PlayItem pi, Playlist pl)
