@@ -1266,6 +1266,9 @@ public partial class App : Application
                             sr = lp.SampleRate;
                             coding = 0x80;
                             sb.AppendLine($"  LPCM: {lp.FrameCount:N0} 个 5ms 帧（{lp.FormatText}，{lp.DurationText}）");
+                            // 20bit / 7-8 声道没有零售真盘样本：报告里明确提示试听关键段落（提示级，不阻断）
+                            foreach (var w in lp.UnverifiedWarnings)
+                                sb.AppendLine("  " + w);
                         }
                         else if (Eac3File.LooksLikeEac3(t.Path)) { var ea = Eac3File.Load(t.Path); ch = ea.Channels; sr = ea.SampleRate; coding = 0x84; }
                         else { var a = Ac3File.Load(t.Path); ch = a.Channels; sr = a.SampleRate; coding = 0x81; }

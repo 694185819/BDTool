@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 
 namespace BDTool.Engine;
 
@@ -274,6 +274,9 @@ public sealed class M2tsSplicer
                     st.PmtEsInfo = LpcmFile.BuildEsInfo(lp.Channels, lp.SampleRate, lp.BitDepth);
                     result.Message += $"LPCM {t.Pid:X4}: {lp.FrameCount:N0} 个 5ms 帧（{lp.FormatText}，"
                                     + $"PES 0xBD，PTS 步进 {LpcmFile.Step90k}，{lp.DurationText}）; ";
+                    // 20bit / 7-8 声道没有零售真盘样本：消息里带一句短提示（--apply2 报告另有完整提示行）
+                    if (lp.UnverifiedShortWarning is { } unverified)
+                        result.Message += $"（⚠ {unverified}，建议注入后试听关键段落）; ";
                 }
                 else if (Eac3File.LooksLikeEac3(t.Path))
                 {

@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.Text;
 
 namespace BDTool.Engine;
@@ -54,6 +54,44 @@ public sealed class LpcmFile
     public double DurationSeconds => FrameCount * 5.0 / 1000.0;
     public string DurationText => TimeSpan.FromSeconds(DurationSeconds).ToString(@"hh\:mm\:ss\.fff");
     public string FormatText => $"{SampleRate}Hz / {Channels}ch / {BitDepth}bit" + (LfeExists ? " / LFE" : "");
+
+    /// <summary>20bit 与 7/8 声道没有零售真盘样本（只有 2ch/6ch 的 16/24bit 实测过）。</summary>
+    public bool IsUnverifiedSpec => BitDepth == 20 || Channels >= 7;
+
+    /// <summary>
+    /// 写进报告的“未验证规格”提示（20bit / ≥7 声道；两种都命中时返回两条，顺序固定）。
+    /// 这些规格没有零售真盘样本，因此即使做过自造样本 + 独立解码器核对，也仍提示试听关键段落。
+    /// 验证方法与结果见 docs/lpcm-verification.md。
+    /// </summary>
+    public string[] UnverifiedWarnings
+    {
+        get
+        {
+            if (!IsUnverifiedSpec) return Array.Empty<string>();
+            var list = new List<string>(2);
+            if (BitDepth == 20)
+                list.Add("⚠ 20bit LPCM：该规格未在零售真盘上验证过，建议注入后在播放器上试听关键段落"
+                         + "（提示级，不阻断注入；已用 tsMuxeR 2.7.0 独立解码核对，见 docs/lpcm-verification.md）");
+            if (Channels >= 7)
+                list.Add($"⚠ {Channels} 声道 LPCM：该规格未在零售真盘上验证过，建议注入后在播放器上试听关键段落"
+                         + "（提示级，不阻断注入；已用 ffmpeg pcm_bluray + tsMuxeR 独立解码核对，"
+                         + "见 docs/lpcm-verification.md）");
+            return list.ToArray();
+        }
+    }
+
+    /// <summary>一行式短提示（拼进注入消息，让 --apply2 之外的调用路径也能看到；无未验证规格时为 null）。</summary>
+    public string? UnverifiedShortWarning
+    {
+        get
+        {
+            if (!IsUnverifiedSpec) return null;
+            if (BitDepth == 20 && Channels >= 7) return $"20bit + {Channels} 声道 LPCM 未在零售真盘验证";
+            if (BitDepth == 20) return "20bit LPCM 未在零售真盘验证";
+            return $"{Channels} 声道 LPCM 未在零售真盘验证";
+        }
+    }
+
 
     private int SamplesPerFrame => SampleRate / 200;          // 5 ms
     private int SrcFrameBytes => SamplesPerFrame * Channels * BytesPerSample;

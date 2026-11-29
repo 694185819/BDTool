@@ -194,6 +194,11 @@ PID 0x0000=2253, 0x001F=201, 0x0100=9002, 0x1001=2002, 0x1011=2,206,277,
 **结论：>2ch 的真盘样本找到了（6ch 16bit / 24bit，4 个盘），20bit 真盘样本仍然没有。**
 6ch 的“解码 → 再注入 → 与零售逐字节比对”结果见 §3.3（另发现并修复了 LPCM PES flags1 与零售多数的 1 bit 差异）。
 
+> 2026-11-29 补充：20bit 与 7/8 声道（仍无零售真盘样本）已用**自造样本 + 独立解码器**核对通过——
+> 7/8 声道用 ffmpeg `pcm_bluray` + tsMuxeR 2.7.0 逐样本解码比对；20bit 用按 BD 规范/tsMuxeR 规则重写的
+> 独立解析器逐帧逐样本核对，并由 tsMuxeR 2.7.0 解回 WAV 与源逐字节一致。方法与结果见
+> `docs/lpcm-verification.md`；`--apply2` 报告现在会对这两类规格输出“提示级、不阻断注入”的 ⚠ 提示（自检 Z12）。
+
 ### 3.2 代码审查（`Engine/LpcmFile.cs`）
 
 对照 tsMuxeR `lpcmStreamReader.cpp encode`（`convertWavToPCM` / `decodeLPCMHeader` / `getTSDescriptor`）

@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.IO;
 using System.Text;
 
@@ -25,7 +25,13 @@ namespace BDTool.Engine;
 ///        Blu-ray 声道顺序）；
 ///   Z10 ffmpeg 解码回环（找不到 ffmpeg 时跳过）：注入 LPCM 后用 ffmpeg 的 pcm_bluray 解码，
 ///        解出的采样与源 WAV 逐样本相同（2ch 24bit / 6ch 24bit；20bit 由 Z8 按 tsMuxeR 规则逐字节验证，
-///        ffmpeg 的 pcm_bluray 本身不认 20bit——见 libavcodec/pcm-bluray.c 的 bits_per_samples 表）。
+///        ffmpeg 的 pcm_bluray 本身不认 20bit——见 libavcodec/pcm-bluray.c 的 bits_per_samples 表）；
+///        2026-11-29 起扩到 7/8 声道（BD 顺序 ↔ WAV 顺序的真正往返验证），并补 Z11/Z12：
+///   Z11 LPCM 20bit 全链路：注入 20bit WAV 后，用**独立于 LpcmFile.ReadFrame 的**最小 m2ts 重组器
+///        （192 字节记录→TS→PES）逐帧解析，按 BD 规范（5ms/帧、4 字节帧头、24bit 容器装左对齐 20bit）
+///        与源 WAV 逐样本比对，另独立校验 PMT（0x80 + 10 字节 ES_info 0xBF）与 CRC32；
+///   Z12 LPCM 未验证规格提示：20bit / ≥7 声道必须给出含“零售真盘/试听关键段落”的 ⚠ 提示，
+///        已验证的 16/24bit 2/6 声道不得误报（验证方法与结果见 docs/lpcm-verification.md）。
 /// </summary>
 public static partial class SelfTest
 {
@@ -667,7 +673,7 @@ public static partial class SelfTest
             }
         });
 
-        c.Item("Z10 ffmpeg 回环（找不到 ffmpeg 时跳过）：注入 LPCM 后 pcm_bluray 解码 = 源 WAV（2ch/6ch 24bit）", () =>
+        c.Item("Z10 ffmpeg 回环（找不到 ffmpeg 时跳过）：注入 LPCM 后 pcm_bluray 解码 = 源 WAV（2/6/7/8 声道 24bit）", () =>
         {
             var ffmpeg = FfmpegTool.Find("ffmpeg");
             if (ffmpeg == null)
@@ -675,7 +681,7 @@ public static partial class SelfTest
                 c.Skip("Z10 LPCM ffmpeg 解码回环", "找不到 ffmpeg");
                 return;
             }
-            foreach (var ch in new[] { 2, 6 })
+            foreach (var ch in new[] { 2, 6, 7, 8 })
             {
                 var tag = $"X10_{ch}ch";
                 int srcFrameBytes = 240 * ch * 3;
@@ -691,7 +697,7 @@ public static partial class SelfTest
                     }
                 var wav = Path.Combine(work, tag + ".wav");
                 WriteTestWav(wav, ch, 48000, 24, 0, pcm, extensible: true,
-                             channelMask: ch == 6 ? 0x3F : 0x3);
+                             channelMask: ch == 8 ? 0x63F : ch == 7 ? 0x637 : ch == 6 ? 0x3F : 0x3);
                 var src = Path.Combine(work, tag + "_src.m2ts");
                 var dst = Path.Combine(work, tag + "_dst.m2ts");
                 File.WriteAllBytes(src, BuildTrueHdOnlySourceClip(0x0100, 40));
@@ -730,6 +736,226 @@ public static partial class SelfTest
                 Must(mismatches == 0, $"{ch}ch：ffmpeg 解码样本与源 WAV 不一致：{firstDiff}");
             }
         });
+
+        c.Item("Z11 LPCM 20bit 全链路：注入后独立重组 PES 逐样本比对（不复用 LpcmFile.ReadFrame）+ PMT ES_info/CRC", () =>
+        {
+            const ushort pmtPid = 0x0100, newPid = 0x1107;
+            const int channels = 2, frames = 20, samplesPerFrame = 240, container = 3;
+            const int frameDataBytes = samplesPerFrame * channels * container;   // 1440（20bit 按 24bit 容器）
+            const int srcFrameBytes = frameDataBytes;
+            var pcm = new byte[srcFrameBytes * frames];
+            for (int s = 0; s < samplesPerFrame * frames; s++)
+                for (int ch = 0; ch < channels; ch++)
+                {
+                    int v20 = (s * 131 + ch * 50021) & 0xFFFFF;          // 20bit 有效值
+                    int v24 = v20 << 4;                                  // 左对齐进 24bit 容器（低 4 位为 0）
+                    int off = (s * channels + ch) * 3;
+                    pcm[off] = (byte)v24;
+                    pcm[off + 1] = (byte)(v24 >> 8);
+                    pcm[off + 2] = (byte)(v24 >> 16);
+                }
+            var wav = Path.Combine(work, "X11_20bit.wav");
+            WriteTestWav(wav, channels, 48000, 24, validBits: 20, pcm, extensible: true, channelMask: 0x3);
+            var lp = LpcmFile.Load(wav);
+            Must(lp.BitDepth == 20 && lp.BytesPerSample == 3 && lp.FrameCount == frames,
+                 $"20bit WAV 解析：bits={lp.BitDepth} bytes={lp.BytesPerSample} frames={lp.FrameCount}");
+
+            var src = Path.Combine(work, "X11_src.m2ts");
+            var dst = Path.Combine(work, "X11_dst.m2ts");
+            File.WriteAllBytes(src, BuildTrueHdOnlySourceClip(pmtPid, 40));
+            var res = M2tsSplicer.Splice(src, dst, pmtPid, new HashSet<ushort>(),
+                new List<TrackSpec> { new() { Kind = TrackKind.Audio, Pid = newPid, Path = wav } }, 0);
+            Must(res.InsertedAudioFrames == frames,
+                 $"20bit 注入帧数 {res.InsertedAudioFrames} ≠ {frames}（{Flatten(res.Message)}）");
+            Must(res.Message.Contains("未在零售真盘验证", StringComparison.Ordinal),
+                 "20bit 的注入消息里缺“未在零售真盘验证”提示：" + Flatten(res.Message));
+
+            // ---- 独立重组：192 字节记录 → TS → PES（不经 LpcmFile.ReadFrame，也不经 M2tsSplicer 的内部类） ----
+            var pesList = CollectPesRaw(dst, newPid);
+            Must(pesList.Count == frames, $"独立重组的 PES 数 {pesList.Count} ≠ {frames}");
+            for (int i = 0; i < pesList.Count; i++)
+            {
+                var pes = pesList[i];
+                int wantPesLen = 3 + 5 + 4 + frameDataBytes;                 // PES_packet_length = 1452
+                Must(pes.Length == 6 + wantPesLen, $"PES#{i} 总长 {pes.Length} ≠ {6 + wantPesLen}");
+                Must(pes[0] == 0 && pes[1] == 0 && pes[2] == 1 && pes[3] == 0xBD,
+                     $"PES#{i} 起始码/stream_id 不对：{pes[0]:X2} {pes[1]:X2} {pes[2]:X2} {pes[3]:X2}");
+                int plen = (pes[4] << 8) | pes[5];
+                Must(plen == wantPesLen, $"PES#{i} PES_packet_length={plen} ≠ {wantPesLen}");
+                Must(pes[6] == 0x84 && pes[7] == 0x80 && pes[8] == 5,
+                     $"PES#{i} flags1/2/header_len = {pes[6]:X2}/{pes[7]:X2}/{pes[8]}，应为 84/80/5");
+                long pts = ((long)((pes[9] >> 1) & 0x07) << 30)
+                           | ((long)pes[10] << 22)
+                           | ((long)((pes[11] >> 1) & 0x7F) << 15)
+                           | ((long)pes[12] << 7)
+                           | ((long)(pes[13] >> 1) & 0x7F);
+                Must(pts == i * 450L, $"PES#{i} PTS={pts} ≠ {i * 450}（5ms = 450 tick）");
+
+                int h = 14;
+                Must(pes[h] == 0x05 && pes[h + 1] == 0xA0,
+                     $"PES#{i} LPCM 帧头 payload_size={pes[h]:X2}{pes[h + 1]:X2}，20bit 应为 05 A0（24bit 容器口径）");
+                Must(pes[h + 2] == 0x31, $"PES#{i} LPCM 帧头 ch/sr=0x{pes[h + 2]:X2}，2ch/48k 应为 0x31");
+                Must(pes[h + 3] == 0x80,
+                     $"PES#{i} LPCM 帧头 bits 字节=0x{pes[h + 3]:X2}，20bit（code=2）应为 0x80");
+
+                // 逐样本：BD 大端 3 字节容器 = WAV 小端 3 字节容器翻转（20bit 左对齐在 24bit 容器里，原样搬运）
+                bool same = true;
+                string diff = "";
+                for (int s = 0; s < samplesPerFrame && same; s++)
+                    for (int ch = 0; ch < channels && same; ch++)
+                    {
+                        int so = i * srcFrameBytes + (s * channels + ch) * 3;
+                        int po = h + 4 + (s * channels + ch) * 3;
+                        if (pes[po] != pcm[so + 2] || pes[po + 1] != pcm[so + 1] || pes[po + 2] != pcm[so])
+                        {
+                            same = false;
+                            diff = $"帧{i} 样本{s} ch{ch}：BD={pes[po]:X2}{pes[po + 1]:X2}{pes[po + 2]:X2} "
+                                 + $"WAV={pcm[so + 2]:X2}{pcm[so + 1]:X2}{pcm[so]:X2}";
+                        }
+                    }
+                Must(same, $"20bit 逐样本比对失败：{diff}");
+            }
+
+            // ---- 独立 PMT 校验：stream_type 0x80 + 10 字节 HDMV LPCM ES_info（20bit → 末字节 0xBF）+ CRC ----
+            var pmt = FindPmtRaw(File.ReadAllBytes(dst), pmtPid);
+            Must(pmt != null, "独立解析：输出 m2ts 里找不到 PMT");
+            var pmtSec = pmt!;
+            uint wantCrc = MpegCrc32(pmtSec.AsSpan(0, pmtSec.Length - 4));
+            uint gotCrc = ((uint)pmtSec[^4] << 24) | ((uint)pmtSec[^3] << 16) | ((uint)pmtSec[^2] << 8) | pmtSec[^1];
+            Must(wantCrc == gotCrc, $"PMT CRC32 不符：算得 {wantCrc:X8}，文件里 {gotCrc:X8}");
+            int progInfoLen = ((pmtSec[10] & 0x0F) << 8) | pmtSec[11];
+            int esStart = 12 + progInfoLen;
+            int bodyEnd = 3 + (((pmtSec[1] & 0x0F) << 8) | pmtSec[2]) - 4;
+            bool foundPid = false;
+            for (int p = esStart; p + 5 <= bodyEnd;)
+            {
+                int pid = ((pmtSec[p + 1] & 0x1F) << 8) | pmtSec[p + 2];
+                int infoLen = ((pmtSec[p + 3] & 0x0F) << 8) | pmtSec[p + 4];
+                if (pid == newPid)
+                {
+                    foundPid = true;
+                    Must(pmtSec[p] == 0x80, $"PMT 里 0x{newPid:X4} 的 stream_type=0x{pmtSec[p]:X2}，LPCM 应为 0x80");
+                    var want = new byte[] { 0x05, 0x08, 0x48, 0x44, 0x4D, 0x56, 0xFF, 0x80, 0x31, 0xBF };
+                    Must(infoLen == want.Length, $"20bit LPCM ES_info_length={infoLen} ≠ {want.Length}");
+                    for (int k = 0; k < want.Length; k++)
+                        Must(pmtSec[p + 5 + k] == want[k],
+                             $"20bit LPCM ES_info 第 {k} 字节=0x{pmtSec[p + 5 + k]:X2} ≠ 0x{want[k]:X2}");
+                    break;
+                }
+                p += 5 + infoLen;
+            }
+            Must(foundPid, $"PMT 里没有新增的 PID 0x{newPid:X4}");
+        });
+
+        c.Item("Z12 LPCM 未验证规格提示：20bit / ≥7 声道给 ⚠ 提示，已验证的 16/24bit 2/6 声道不误报", () =>
+        {
+            var p16 = Path.Combine(work, "X12_16b2ch.wav");
+            WriteTestWav(p16, 2, 48000, 16, 0, new byte[240 * 2 * 2], extensible: false);
+            var lp16 = LpcmFile.Load(p16);
+            Must(!lp16.IsUnverifiedSpec && lp16.UnverifiedWarnings.Length == 0 && lp16.UnverifiedShortWarning == null,
+                 "16bit/2ch 是零售实测规格，不应误报未验证提示");
+
+            var p24 = Path.Combine(work, "X12_24b6ch.wav");
+            WriteTestWav(p24, 6, 48000, 24, 0, new byte[240 * 6 * 3], extensible: true, channelMask: 0x3F);
+            var lp24 = LpcmFile.Load(p24);
+            Must(!lp24.IsUnverifiedSpec && lp24.UnverifiedWarnings.Length == 0,
+                 "24bit/6ch 是零售实测规格，不应误报未验证提示");
+
+            var p20 = Path.Combine(work, "X12_20b2ch.wav");
+            WriteTestWav(p20, 2, 48000, 24, validBits: 20, new byte[240 * 2 * 3], extensible: true, channelMask: 0x3);
+            var lp20 = LpcmFile.Load(p20);
+            Must(lp20.IsUnverifiedSpec && lp20.UnverifiedWarnings.Length == 1,
+                 $"20bit/2ch 应给 1 条提示，实际 {lp20.UnverifiedWarnings.Length}");
+            string w20 = lp20.UnverifiedWarnings[0];
+            Must(w20.StartsWith("⚠ ", StringComparison.Ordinal), "20bit 提示应以 ⚠ 开头：" + w20);
+            Must(w20.Contains("20bit") && w20.Contains("零售真盘") && w20.Contains("试听关键段落"),
+                 "20bit 提示缺关键措辞（20bit / 零售真盘 / 试听关键段落）：" + w20);
+            Must(lp20.UnverifiedShortWarning?.Contains("20bit") == true, "20bit 短提示缺失");
+
+            var p8 = Path.Combine(work, "X12_24b8ch.wav");
+            WriteTestWav(p8, 8, 48000, 24, 0, new byte[240 * 8 * 3], extensible: true, channelMask: 0x63F);
+            var lp8 = LpcmFile.Load(p8);
+            Must(lp8.UnverifiedWarnings.Length == 1 && lp8.UnverifiedWarnings[0].Contains("8 声道"),
+                 "8 声道应给 1 条含“8 声道”的提示");
+            Must(lp8.UnverifiedWarnings[0].Contains("零售真盘") && lp8.UnverifiedWarnings[0].Contains("试听关键段落"),
+                 "8 声道提示缺关键措辞：" + lp8.UnverifiedWarnings[0]);
+
+            var p20s = Path.Combine(work, "X12_20b8ch.wav");
+            WriteTestWav(p20s, 8, 48000, 24, validBits: 20, new byte[240 * 8 * 3], extensible: true, channelMask: 0x63F);
+            var lp20s = LpcmFile.Load(p20s);
+            Must(lp20s.UnverifiedWarnings.Length == 2,
+                 $"20bit + 8 声道应给 2 条提示，实际 {lp20s.UnverifiedWarnings.Length}");
+            Must(lp20s.UnverifiedShortWarning?.Contains("20bit") == true
+                 && lp20s.UnverifiedShortWarning!.Contains("8 声道"),
+                 "20bit + 8 声道的短提示应同时包含两者：" + lp20s.UnverifiedShortWarning);
+        });
+    }
+
+    // ================================================================ Z11 用的独立解析（不复用 LpcmFile / M2tsSplicer 的代码）
+
+    /// <summary>
+    /// 独立重组的 PES 列表：192 字节记录 = 4 字节 ATS + 188 字节 TS。
+    /// PES 的 PUSI 载荷直接以 PES 起始码开始（pointer_field 只用于 PSI；零售 m2ts / ffmpeg / tsMuxeR 一致）。
+    /// </summary>
+    private static List<byte[]> CollectPesRaw(string path, ushort pid)
+    {
+        var bytes = File.ReadAllBytes(path);
+        var list = new List<byte[]>();
+        List<byte>? cur = null;
+        for (int off = 0; off + 192 <= bytes.Length; off += 192)
+        {
+            if (bytes[off + 4] != 0x47) throw new CheckFailed($"m2ts 记录 {off / 192} 的同步字节=0x{bytes[off + 4]:X2}");
+            var p = bytes.AsSpan(off + 4, 188);
+            if ((((p[1] & 0x1F) << 8) | p[2]) != pid) continue;
+            bool pusi = (p[1] & 0x40) != 0;
+            int afc = (p[3] >> 4) & 3;
+            int po = 4;
+            if ((afc & 2) != 0) po += 1 + p[4];
+            if ((afc & 1) == 0) continue;
+            if (pusi)
+            {
+                if (cur != null) list.Add(cur.ToArray());
+                cur = new List<byte>();
+            }
+            if (cur == null) throw new CheckFailed("PES 续包出现在起始包之前");
+            for (int k = po; k < 188; k++) cur.Add(p[k]);
+        }
+        if (cur != null) list.Add(cur.ToArray());
+        return list;
+    }
+
+    /// <summary>独立解析 PMT section（PID 的 PUSI 包 → pointer_field → 跨包拼接；返回含 CRC 的完整 section）。</summary>
+    private static byte[]? FindPmtRaw(byte[] bytes, ushort pmtPid)
+    {
+        for (int off = 0; off + 192 <= bytes.Length; off += 192)
+        {
+            if (bytes[off + 4] != 0x47) continue;
+            var p = bytes.AsSpan(off + 4, 188);
+            if ((((p[1] & 0x1F) << 8) | p[2]) != pmtPid || (p[1] & 0x40) == 0) continue;
+            int afc = (p[3] >> 4) & 3;
+            int po = 4;
+            if ((afc & 2) != 0) po += 1 + p[4];
+            if ((afc & 1) == 0) continue;
+            int start = po + 1 + p[po];              // PSI 才有 pointer_field
+            var sec = new List<byte>();
+            for (int k = start; k < 188; k++) sec.Add(p[k]);
+            if (sec.Count < 3) continue;
+            int need = 3 + (((sec[1] & 0x0F) << 8) | sec[2]);
+            for (int off2 = off + 192; sec.Count < need && off2 + 192 <= bytes.Length; off2 += 192)
+            {
+                if (bytes[off2 + 4] != 0x47) continue;
+                var q = bytes.AsSpan(off2 + 4, 188);
+                if ((((q[1] & 0x1F) << 8) | q[2]) != pmtPid || (q[1] & 0x40) != 0) continue;
+                int afc2 = (q[3] >> 4) & 3;
+                int po2 = 4;
+                if ((afc2 & 2) != 0) po2 += 1 + q[4];
+                if ((afc2 & 1) == 0) continue;
+                for (int k = po2; k < 188 && sec.Count < need; k++) sec.Add(q[k]);
+            }
+            if (sec.Count < need) return null;
+            return sec.GetRange(0, need).ToArray();
+        }
+        return null;
     }
 
     // ================================================================ LPCM 测试用 WAV
