@@ -323,7 +323,7 @@ public static partial class SelfTest
         // 必须确认 application_type=8（dependent view）才算找到可用素材，否则跳过。
         string? realDep = null;
         var rejectLog = new List<string>();
-        foreach (var bdmv in new[] { @"K:\BDMV", @"H:\BDMV", @"I:\BDTest\_clpi3d_tmp\iso\BDMV" })
+        foreach (var bdmv in new[] { @"K:\BDMV", @"H:\BDMV", @"L:\BDMV", @"I:\BDTest\_clpi3d_tmp\iso\BDMV" })
         {
             var cand = Path.Combine(bdmv, "CLIPINF", "00003.clpi");
             if (!File.Exists(cand)) continue;
@@ -347,7 +347,7 @@ public static partial class SelfTest
         {
             c.Skip("R11 真实盘 3D dependent CLPI 只读回归",
                    "没有可用的 dependent-view 00003.clpi"
-                   + (rejectLog.Count > 0 ? "（" + string.Join("；", rejectLog.Take(3)) + "）" : "（K:/H: 未挂载）"));
+                   + (rejectLog.Count > 0 ? "（" + string.Join("；", rejectLog.Take(3)) + "）" : "（K:/H:/L: 未挂载）"));
         }
         else
         {
