@@ -19,6 +19,7 @@ public partial class App : Application
         "--autochapters", "--autochapters-apply",
         "--trim",
         "--subsync",
+        "--extract", "--extract-pid", "--extract-all",
         "--check",
         "--check-update", "--update", "--apply-update",
     };
@@ -137,6 +138,9 @@ public partial class App : Application
             L.T("help.cmdSupShift"),
             L.T("help.cmdSubSync"),
             L.T("help.cmdSupHdr"),
+            L.T("help.cmdExtract"),
+            L.T("help.cmdExtractPid"),
+            L.T("help.cmdExtractAll"),
             L.T("help.cmdPidScan"),
             L.T("help.cmdRefs"),
             L.T("help.cmdMplsX"),
@@ -2262,6 +2266,26 @@ public partial class App : Application
             return;
         }
 
+        // 轨道提取保存（把蓝光盘里的轨道抽成标准文件）：
+        //   --extract     <BDMV> <mpls> <PIDhex> <输出文件> <报告>   按播放列表抽，自动按 PI 的 in/out 裁剪
+        //   --extract-pid <m2ts> <PIDhex> <输出文件> <报告>          直接从 m2ts 抽整条（类型自动识别）
+        //   --extract-all <BDMV> <mpls> <输出目录> <报告>            把该播放列表的全部轨道都抽出来
+        if (e.Args.Length >= 6 && e.Args[0] == "--extract")
+        {
+            RunExtract(e.Args);
+            return;
+        }
+        if (e.Args.Length >= 5 && e.Args[0] == "--extract-pid")
+        {
+            RunExtractPid(e.Args);
+            return;
+        }
+        if (e.Args.Length >= 5 && e.Args[0] == "--extract-all")
+        {
+            RunExtractAll(e.Args);
+            return;
+        }
+
         // 带参数但第一个参数不匹配任何已实现的命令：给一行提示后用退出码 2 结束，绝不打开 GUI
         if (e.Args.Length > 0)
         {
@@ -3015,6 +3039,250 @@ public partial class App : Application
         for (int i = 2; File.Exists(candidate) && i <= 99; i++)
             candidate = mplsPath + $".bak{i}";
         return candidate;
+    }
+
+    // ================================================================ 轨道提取保存（--extract / --extract-pid / --extract-all）
+
+    /// <summary>解析命令行 PID 参数（十六进制，可带 0x）。</summary>
+    private static ushort ParsePidArgument(string text)
+    {
+        if (!TrackExtractor.TryParsePid(text, out var pid))
+            throw new InvalidDataException($"PID 参数不是合法的十六进制数（例：1100 / 0x1100）：{text}");
+        return pid;
+    }
+
+    /// <summary>写报告 + 同时输出到控制台（UTF-8）。</summary>
+    private static void WriteExtractReport(string reportPath, string text)
+    {
+        try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+        Console.Write(text);
+        WriteReport(reportPath, text.EndsWith('\n') ? text : text + Environment.NewLine);
+    }
+
+    /// <summary>把提取警告追加到报告。</summary>
+    private static void AppendExtractWarnings(StringBuilder sb, ExtractResult? r)
+    {
+        if (r == null || r.Warnings.Count == 0) return;
+        sb.AppendLine();
+        sb.AppendLine($"警告（{r.Warnings.Count} 条）：");
+        foreach (var w in r.Warnings.Take(40)) sb.AppendLine("  ⚠ " + w);
+        if (r.Warnings.Count > 40) sb.AppendLine($"  …其余 {r.Warnings.Count - 40} 条未列出");
+    }
+
+    /// <summary>
+    /// `--extract &lt;BDMV&gt; &lt;mpls&gt; &lt;PIDhex&gt; &lt;输出文件&gt; &lt;报告&gt;`：
+    /// 按播放列表把一条轨道抽成标准文件；各 PI 按其 in/out 裁剪，PTS 映射到播放列表时间轴。
+    /// 类型优先取 STN 的 coding_type，取不到时用 PMT/流头识别。
+    /// </summary>
+    private void RunExtract(string[] args)
+    {
+        string outPath = args[4];
+        var sb = new StringBuilder();
+        var logLines = new List<string>();
+        ExtractResult? result = null;
+        int exit = 0;
+        try
+        {
+            var bdmvArg = args[1];
+            var mplsArg = args[2];
+            var pid = ParsePidArgument(args[3]);
+            var report = args[5];
+
+            var bdmv = Bdmv.Resolve(bdmvArg) ?? throw new InvalidDataException($"找不到 BDMV 目录：{bdmvArg}");
+            var mpls = TrackExtractor.PlaylistPath(bdmv, mplsArg);
+            var pl = MplsParser.Parse(mpls);
+            var track = TrackExtractor.ListPlaylistTracks(bdmv, mpls).FirstOrDefault(t => t.Pid == pid);
+            if (track is { Kind: null })
+                throw new InvalidDataException($"PID 0x{pid:X4} 的编码不受支持（coding_type=0x{track.CodingType:X2} / {track.Codec}）");
+
+            ExtractKind kind;
+            string kindSource;
+            if (track?.Kind is { } k)
+            {
+                kind = k;
+                kindSource = "播放列表 STN";
+            }
+            else
+            {
+                var pi = pl.PlayItems.FirstOrDefault(p => p.Streams.Any(s => s.Pid == pid)) ?? pl.PlayItems.FirstOrDefault()
+                         ?? throw new InvalidDataException("播放列表里没有 PlayItem");
+                var clip = Path.Combine(bdmv, "STREAM", pi.Clip + ".m2ts");
+                kind = TrackExtractor.DetectKind(clip, pid)
+                       ?? throw new InvalidDataException(
+                           $"无法识别 PID 0x{pid:X4} 的格式（播放列表 STN 与 PMT 里都没有，或编码不受支持）");
+                kindSource = "PMT / 流头识别";
+            }
+
+            sb.AppendLine("== 轨道提取报告 ==");
+            sb.AppendLine("命令      : --extract（按播放列表，自动按 PI 的 in/out 裁剪）");
+            sb.AppendLine($"源盘      : {bdmv}");
+            sb.AppendLine($"播放列表  : {Path.GetFileName(mpls)}（{pl.PlayItems.Count} PI / {pl.DurationText}）");
+            sb.AppendLine($"PID       : 0x{pid:X4}" + (track != null ? $"（{track.Codec}，语言 {track.Language}）" : ""));
+            sb.AppendLine($"类型      : {TrackExtractor.KindName(kind)}（{kindSource}）→ {TrackExtractor.Extension(kind)}");
+            sb.AppendLine($"输出      : {Path.GetFullPath(outPath)}");
+            sb.AppendLine();
+
+            result = TrackExtractor.ExtractFromPlaylist(bdmv, mpls, pid, kind, outPath,
+                log: s => { logLines.Add(s); Console.WriteLine("  " + s); });
+            sb.Append(result.Summary);
+            if (result.PayloadBytes <= 0)
+                throw new InvalidDataException("提取结果为空（没有写到任何载荷），请确认 PID 是否正确");
+            sb.AppendLine($"文件大小  : {new FileInfo(outPath).Length:N0} 字节");
+            sb.AppendLine("结果      : 成功 ✓");
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine();
+            sb.AppendLine("ERROR: " + ex.Message);
+            sb.AppendLine("结果      : 失败 ✗");
+            exit = 2;
+        }
+
+        AppendExtractWarnings(sb, result);
+        if (logLines.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("== 过程 ==");
+            foreach (var line in logLines.Take(300)) sb.AppendLine("  " + line);
+            if (logLines.Count > 300) sb.AppendLine($"  …另有 {logLines.Count - 300} 行未列出");
+        }
+        sb.AppendLine();
+        sb.AppendLine(exit == 0 ? $"结论：轨道已保存（{Path.GetFullPath(outPath)}）" : "结论：提取失败，未产出可用文件");
+        WriteExtractReport(args[5], sb.ToString());
+        Shutdown(exit);
+    }
+
+    /// <summary>
+    /// `--extract-pid &lt;m2ts&gt; &lt;PIDhex&gt; &lt;输出文件&gt; &lt;报告&gt;`：
+    /// 直接从一条 m2ts 抽整条轨道（类型自动识别：先 PMT，再按首个 PES 载荷嗅探）。
+    /// </summary>
+    private void RunExtractPid(string[] args)
+    {
+        string m2ts = args[1];
+        string outPath = args[3];
+        var sb = new StringBuilder();
+        ExtractResult? result = null;
+        int exit = 0;
+        try
+        {
+            var pid = ParsePidArgument(args[2]);
+            if (!File.Exists(m2ts)) throw new InvalidDataException($"m2ts 不存在：{m2ts}");
+            var kind = TrackExtractor.DetectKind(m2ts, pid)
+                       ?? throw new InvalidDataException(
+                           $"无法识别 PID 0x{pid:X4} 的格式：PMT 里没有该流，流头也不是 PGS/AC-3/E-AC-3/DTS/TrueHD/LPCM/AVC/HEVC"
+                           + "（IG 菜单、文字字幕、MPEG-2 / VC-1 视频暂不支持）");
+
+            sb.AppendLine("== 轨道提取报告 ==");
+            sb.AppendLine("命令      : --extract-pid（直接从 m2ts 抽整条）");
+            sb.AppendLine($"源文件    : {Path.GetFullPath(m2ts)}");
+            sb.AppendLine($"PID       : 0x{pid:X4}");
+            sb.AppendLine($"类型      : {TrackExtractor.KindName(kind)}（PMT / 流头识别）→ {TrackExtractor.Extension(kind)}");
+            sb.AppendLine($"输出      : {Path.GetFullPath(outPath)}");
+            sb.AppendLine();
+
+            result = TrackExtractor.Extract(m2ts, pid, kind, outPath, log: s => Console.WriteLine("  " + s));
+            sb.Append(result.Summary);
+            if (result.PayloadBytes <= 0)
+                throw new InvalidDataException("提取结果为空（没有写到任何载荷），请确认 PID 是否正确");
+            sb.AppendLine($"文件大小  : {new FileInfo(outPath).Length:N0} 字节");
+            sb.AppendLine("结果      : 成功 ✓");
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine();
+            sb.AppendLine("ERROR: " + ex.Message);
+            sb.AppendLine("结果      : 失败 ✗");
+            exit = 2;
+        }
+
+        AppendExtractWarnings(sb, result);
+        sb.AppendLine();
+        sb.AppendLine(exit == 0 ? $"结论：轨道已保存（{Path.GetFullPath(outPath)}）" : "结论：提取失败，未产出可用文件");
+        WriteExtractReport(args[4], sb.ToString());
+        Shutdown(exit);
+    }
+
+    /// <summary>
+    /// `--extract-all &lt;BDMV&gt; &lt;mpls&gt; &lt;输出目录&gt; &lt;报告&gt;`：
+    /// 把一个播放列表里所有可提取的轨道抽到输出目录，命名 &lt;mpls&gt;_&lt;pid&gt;_&lt;语言&gt;.&lt;扩展名&gt;。
+    /// 只扫每个 clip 一遍（多轨同时分流）。不支持的流（IG 菜单 / 文字字幕 / MPEG-2 / VC-1）列出后跳过。
+    /// </summary>
+    private void RunExtractAll(string[] args)
+    {
+        var sb = new StringBuilder();
+        var logLines = new List<string>();
+        List<ExtractAllItem>? items = null;
+        int exit = 0;
+        try
+        {
+            var bdmvArg = args[1];
+            var mplsArg = args[2];
+            var outDir = args[3];
+            var bdmv = Bdmv.Resolve(bdmvArg) ?? throw new InvalidDataException($"找不到 BDMV 目录：{bdmvArg}");
+            var mpls = TrackExtractor.PlaylistPath(bdmv, mplsArg);
+            var pl = MplsParser.Parse(mpls);
+
+            sb.AppendLine("== 轨道批量提取报告 ==");
+            sb.AppendLine("命令      : --extract-all（播放列表全部轨道）");
+            sb.AppendLine($"源盘      : {bdmv}");
+            sb.AppendLine($"播放列表  : {Path.GetFileName(mpls)}（{pl.PlayItems.Count} PI / {pl.DurationText}）");
+            sb.AppendLine($"输出目录  : {Path.GetFullPath(outDir)}");
+            sb.AppendLine();
+
+            items = TrackExtractor.ExtractAllFromPlaylist(bdmv, mpls, outDir,
+                log: s => { logLines.Add(s); Console.WriteLine("  " + s); });
+
+            sb.AppendLine("PID     类型             语言  文件                                        字节        时长        结果");
+            sb.AppendLine(new string('-', 120));
+            foreach (var it in items)
+            {
+                var file = it.OutputPath.Length > 0 ? Path.GetFileName(it.OutputPath) : "-";
+                var bytes = it.Result != null ? it.Result.PayloadBytes.ToString("N0") : "-";
+                var dur = it.Result != null
+                    ? TimeSpan.FromSeconds(Math.Max(0, it.Result.DurationSeconds)).ToString(@"hh\:mm\:ss\.fff")
+                    : "-";
+                var status = it.Error != null ? "✗ " + it.Error : "✓";
+                sb.AppendLine($"{("0x" + it.Pid.ToString("X4")),-8} {it.KindText,-16} {it.Language,-5} {file,-44} {bytes,11} {dur,11}  {status}");
+            }
+            var failed = items.Count(i => i.Error != null);
+            var ok = items.Count(i => i.Result != null);
+            sb.AppendLine();
+            sb.AppendLine($"汇总：成功 {ok} / 失败 {failed} / 共 {items.Count} 条（不支持的编码也计入失败并列出原因）");
+            exit = failed > 0 ? 2 : 0;
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine();
+            sb.AppendLine("ERROR: " + ex.Message);
+            exit = 2;
+        }
+
+        if (items != null)
+        {
+            var bad = items.Where(i => i.Result?.Warnings.Count > 0).ToList();
+            if (bad.Count > 0)
+            {
+                sb.AppendLine();
+                sb.AppendLine("== 警告 ==");
+                foreach (var it in bad.Take(12))
+                {
+                    sb.AppendLine($"[0x{it.Pid:X4} {it.KindText}]");
+                    foreach (var w in it.Result!.Warnings.Take(8)) sb.AppendLine("  ⚠ " + w);
+                }
+                if (bad.Count > 12) sb.AppendLine($"…另有 {bad.Count - 12} 条轨道有警告未列出");
+            }
+        }
+        if (logLines.Count > 0)
+        {
+            sb.AppendLine();
+            sb.AppendLine("== 过程 ==");
+            foreach (var line in logLines.Take(400)) sb.AppendLine("  " + line);
+            if (logLines.Count > 400) sb.AppendLine($"  …另有 {logLines.Count - 400} 行未列出");
+        }
+        sb.AppendLine();
+        sb.AppendLine(exit == 0 ? "结论：全部轨道已保存" : "结论：部分轨道未能提取（见上表）");
+        WriteExtractReport(args[4], sb.ToString());
+        Shutdown(exit);
     }
 
     private static void Dump(string path, string outFile)

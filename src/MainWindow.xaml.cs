@@ -124,6 +124,8 @@ public partial class MainWindow : Window
         BtnChapters.ToolTip = L.T("main.chaptersTip");
         BtnSupShift.Content = L.T("main.supShift");
         BtnSupShift.ToolTip = L.T("main.supShiftTip");
+        BtnExtract.Content = L.T("main.extract");
+        BtnExtract.ToolTip = L.T("main.extractTip");
         BtnBranchWizard.Content = L.T("main.branchWizard");
         BtnBranchWizard.ToolTip = L.T("main.branchWizardTip");
         TxtHint.Text = L.T("main.hint");
@@ -863,6 +865,9 @@ public partial class MainWindow : Window
         _currentPiIndex = _currentPlaylist?.PlayItems.IndexOf(pi) ?? 0;
         UpdateClipText();
         Grid1.ItemsSource = pi.Streams;
+        // 默认选中第一条轨道，让「提取选中轨道…」按钮可用
+        Grid1.SelectedIndex = pi.Streams.Count > 0 ? 0 : -1;
+        BtnExtract.IsEnabled = pi.Streams.Count > 0;
         BtnChapters.IsEnabled = _currentPlaylist != null && ResolveMplsPath(_currentPlaylist) is { } m && File.Exists(m);
 
         var v = pi.Streams.FirstOrDefault(s => s.Kind == "主视频");
@@ -1196,6 +1201,7 @@ public partial class MainWindow : Window
         BtnConvert.IsEnabled = !busy;
         BtnRemove.IsEnabled = !busy;
         BtnValidate.IsEnabled = !busy;
+        BtnExtract.IsEnabled = !busy && Grid1.SelectedItem is StreamEntry;
     }
 
     // ---------- 章节 / 字幕偏移 / 肉酱盘向导 ----------
@@ -1246,6 +1252,100 @@ public partial class MainWindow : Window
         var w = new SupShiftWindow(LogLine) { Owner = this };
         w.ShowDialog();
         if (w.Done) SetStatus("status.supShiftDone");
+    }
+
+    // ---------- 轨道提取保存（等价于命令行 --extract） ----------
+
+    /// <summary>
+    /// 「提取选中轨道…」：把轨道表里选中那条轨道按当前播放列表抽成标准文件。
+    /// 类型优先用 STN 的 coding_type，STN 没有（少数只登记在 PMT 的流）时用 TrackExtractor.DetectKind 嗅探；
+    /// 提取中进度显示在状态栏进度条，完成/警告写日志。
+    /// </summary>
+    private async void BtnExtract_Click(object sender, RoutedEventArgs e)
+    {
+        if (_bdmvRoot == null || _currentPlaylist == null)
+        {
+            LogLine(L.T("log.extractNeedLoad"));
+            return;
+        }
+        if (Grid1.SelectedItem is not StreamEntry se)
+        {
+            LogLine(L.T("log.extractNeedTrack"));
+            return;
+        }
+
+        var kind = TrackExtractor.KindFromCodingType(se.CodingType);
+        if (kind == null && _currentPi != null)
+        {
+            var clip = Path.Combine(_bdmvRoot, "STREAM", _currentPi.Clip + ".m2ts");
+            if (File.Exists(clip)) kind = TrackExtractor.DetectKind(clip, se.Pid);
+        }
+        if (kind == null)
+        {
+            LogLine(L.T("log.extractUnsupported", TrackExtractor.PidText(se.Pid), se.Codec));
+            return;
+        }
+
+        var ext = TrackExtractor.Extension(kind.Value);
+        var lang = string.IsNullOrWhiteSpace(se.Language) ? "und" : se.Language.Trim();
+        var mplsBase = Path.GetFileNameWithoutExtension(_currentPlaylist.Name);
+        var dlg = new SaveFileDialog
+        {
+            Title = L.T("dlg.extractTitle"),
+            Filter = L.T("dlg.extractFilter", ext),
+            FileName = $"{mplsBase}_{se.Pid:x4}_{lang}{ext}",
+            DefaultExt = ext,
+            AddExtension = true,
+        };
+        var lastDir = ReadSetting("LastExtract");
+        if (!string.IsNullOrEmpty(lastDir) && Directory.Exists(lastDir)) dlg.InitialDirectory = lastDir;
+        if (dlg.ShowDialog() != true) return;
+        WriteSetting("LastExtract", Path.GetDirectoryName(dlg.FileName) ?? "");
+
+        SetBusy(true);
+        Bar.Value = 0;
+        SetStatus("status.extract");
+        LogLine("");
+        LogLine(L.T("log.extractStart", TrackExtractor.KindName(kind.Value), TrackExtractor.PidText(se.Pid), dlg.FileName));
+        _cts = new CancellationTokenSource();
+        BtnCancel.IsEnabled = true;
+        try
+        {
+            var r = await Task.Run(() => TrackExtractor.ExtractFromPlaylist(
+                _bdmvRoot, _currentPlaylist.Name, se.Pid, kind.Value, dlg.FileName,
+                log: s => Dispatcher.Invoke(() => LogLine("  " + s)),
+                progress: (pct, _) => Dispatcher.Invoke(() =>
+                {
+                    Bar.Value = pct;
+                    SetProgressStatus(L.T("progress.extract"), pct);
+                }),
+                token: _cts.Token));
+            Bar.Value = 100;
+            LogLine(L.T("log.extractDone", Path.GetFileName(dlg.FileName), r.PayloadBytes, r.DurationSeconds));
+            if (r.VerifyText.Length > 0) LogLine("  " + r.VerifyText);
+            foreach (var w in r.Warnings.Take(10)) LogLine("  ⚠ " + w);
+            if (r.Warnings.Count > 10) LogLine($"  …其余 {r.Warnings.Count - 10} 条警告省略");
+            SetStatus("status.extractDone");
+        }
+        catch (OperationCanceledException)
+        {
+            LogLine(L.T("log.extractCancelled"));
+            SetStatus("status.ready");
+        }
+        catch (Exception ex)
+        {
+            LogLine(L.T("log.extractFail", ex.Message));
+            SetStatus("status.extractFail");
+        }
+        finally
+        {
+            Bar.Value = 0;
+            Bar.IsIndeterminate = false;
+            BtnCancel.IsEnabled = false;
+            _cts?.Dispose();
+            _cts = null;
+            SetBusy(false);
+        }
     }
 
     private void BtnBranchWizard_Click(object sender, RoutedEventArgs e)

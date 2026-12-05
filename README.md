@@ -1,4 +1,4 @@
-﻿[English](README.en.md) | [更新记录](CHANGELOG.md)
+[English](README.en.md) | [更新记录](CHANGELOG.md)
 
 # BDTool — 蓝光原盘编辑器
 
@@ -27,7 +27,7 @@
 |---|---|
 | `--help` | 分类命令速查，退出码 0 |
 | `--version` | 程序版本、编译时间、运行时 |
-| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / **TrueHD 注入后校验闭环（major sync CRC / 参数一致性 / AU 逐字节 / ffprobe）** / SUP 时间轴偏移 / PGS 边界规则 / PGS HDR 调色板 / 在线更新纯逻辑 / 静音 AC-3 合成 / SSIF 重新交织 / 结构修复（MPLS 2.1 STN_table_SS 同步与拒绝、二级引用重编号、index·MovieObject·BDJO）/ **MPLS 无损裁切（V 组：in/out 与时长、入点吸附 IRAP、mark 删除/前移、肉酱盘跨 PI、越界、多角度、SubPath/扩展块保护）** / **章节自动生成（W 组：黑场/静音/scene 解析与配对、最小间隔合并、EP_map 吸附与去重、作业文件→PlayListMarks 回读闭环、首章偏移）**（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
+| `--selftest <报告>` | 核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / **TrueHD 注入后校验闭环（major sync CRC / 参数一致性 / AU 逐字节 / ffprobe）** / SUP 时间轴偏移 / PGS 边界规则 / PGS HDR 调色板 / 在线更新纯逻辑 / 静音 AC-3 合成 / 轨道提取保存（AC 组：PGS/AC-3/DTS-HD/TrueHD/LPCM/视频 + 时间裁剪）/ SSIF 重新交织 / 结构修复（MPLS 2.1 STN_table_SS 同步与拒绝、二级引用重编号、index·MovieObject·BDJO）/ **MPLS 无损裁切（V 组：in/out 与时长、入点吸附 IRAP、mark 删除/前移、肉酱盘跨 PI、越界、多角度、SubPath/扩展块保护）** / **章节自动生成（W 组：黑场/静音/scene 解析与配对、最小间隔合并、EP_map 吸附与去重、作业文件→PlayListMarks 回读闭环、首章偏移）**（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2） |
 | `--dump <作业文件>` | 扫描盘结构，列出所有播放列表与其流（作业文件两行：BDMV 路径、报告路径） |
 | `--diag <BDMV> <报告>` | 盘类型诊断：单片盘 / 肉酱盘 / 3D 盘，附播放列表明细与 clip 复用统计 |
 | `--verify <BDMV> <报告>` | 完整性检查：每个 clip 实际包数 vs CLPI 声明，发现截断或替换 |
@@ -43,6 +43,9 @@
 | `--sup <作业文件>` | SUP 字幕文件信息（作业文件两行：SUP 路径、报告路径） |
 | `--sup-shift <输入SUP> <输出SUP> <偏移毫秒> <报告>` | SUP（PGS）字幕时间轴整体偏移：按显示集整组平移 PTS/DTS（负数 = 提前），整组时间 ≤ 0 的显示集连 PCS/ODS 一起丢弃；写完自检段字节与单调性 |
 | `--sup-hdr <输入SUP> <输出SUP> <报告> [--ref-white 203] [--peak 1000] [--bt709]` | 把 SDR 字幕调色板转成 UHD/HDR 用的 **BT.2020 + PQ** 调色板：只改 PDS 段里的 Y/Cr/Cb（alpha / 段结构 / PTS / ODS 原样），写完做字节级结构不变性自检；默认参考白 203 nits、容器峰值 1000 nits，`--bt709` 保持 BT.709 矩阵只做 PQ |
+| `--extract <BDMV> <mpls> <PID十六进制> <输出文件> <报告>` | **轨道提取保存**：按播放列表抽一条轨道并保存成标准文件（PGS→`.sup`、AC-3→`.ac3`、E-AC-3→`.eac3`、DTS/DTS-HD→`.dtshd`、TrueHD→`.thd`、LPCM→`.wav`、H.264→`.h264`、HEVC→`.hevc`）；按各 PI 的 in/out 裁剪、PTS 映射到播放列表时间轴；类型自动从 STN/PMT 识别，写完用项目里的解析器回读自检（退出码 0 = 成功） |
+| `--extract-pid <m2ts> <PID十六进制> <输出文件> <报告>` | 直接从一条 m2ts 抽整条轨道（类型自动识别：先 PMT，再按首个 PES 载荷嗅探；IG 菜单 / 文字字幕 / MPEG-2 / VC-1 不支持） |
+| `--extract-all <BDMV> <mpls> <输出目录> <报告>` | 把该播放列表的全部轨道抽到输出目录，命名 `<mpls>_<pid>_<语言>.<扩展名>`；每个 clip 只扫一遍（多轨同时分流），不支持的流列出后跳过 |
 | `--pidscan <m2ts> <报告>` | PID 包数统计 |
 | `--refs <BDMV> <报告>` | 引用检查：index 标题 → 影片对象 / BDJO → 播放列表（自动识别 BD-J 盘；MovieObject 里 PlayPL 的立即数与 GPR 数据流都会解析，动态目标单独标注） |
 | `--mplsx <mpls> <报告>` | MPLS 扩展段结构 dump：2.1 STN_table_SS（逐 PlayItem 的 PG/IG 项与 3D 标志）、2.2 SubPath（type 8/9 与 clip）、3.5 UHD 静态元数据（HDR 类型 / maxCLL / maxFALL）；无扩展段时明确指出 |
@@ -468,6 +471,35 @@ BDTool.exe --mplsx "X:\盘\BDMV\PLAYLIST\00002.mpls" mplsx.txt   # 扩展段结�
 
 ---
 
+### 12. 轨道提取保存（`--extract` / `--extract-pid` / `--extract-all`）
+
+把盘上的轨道抽成标准文件（源盘只读、全程流式处理，不整读大文件）：
+
+```
+# 按播放列表抽一条（自动按各 PI 的 in/out 裁剪，PTS 映射到播放列表时间轴）
+BDTool.exe --extract "X:\盘\BDMV" 00001.mpls 1200 "C:\out\00001_1200_jpn.sup" extract.txt
+
+# 直接从一条 m2ts 抽整条（类型自动识别：先 PMT，再按首个 PES 载荷嗅探）
+BDTool.exe --extract-pid "X:\盘\BDMV\STREAM\00001.m2ts" 1100 "C:\out\main.ac3" ac3.txt
+
+# 把播放列表的全部轨道抽到一个目录（命名 <mpls>_<pid>_<语言>.<扩展名>；每个 clip 只扫一遍）
+BDTool.exe --extract-all "X:\盘\BDMV" 00001.mpls "C:\out\tracks" all.txt
+```
+
+输出格式：PGS → `.sup`（PG + PTS + DTS + 段，能被 `--sup` / `SupFile` / `PgsReader` 解析）；
+AC-3 → `.ac3`、E-AC-3 → `.eac3`（裸 ES）；DTS / DTS-HD MA → `.dtshd`
+（`DTSHDHDR` 140 字节 + `STRMDATA` + `NAVI-TBL`，能被 `--dtsinfo` / `DtsFile` 解析）；
+TrueHD / MLP → `.thd`（裸 AU 流；同一 PID 的 AC-3 伴轨 `0F 81 76` 自动剔除）；
+LPCM → `.wav`（正确的 WAV 头、大端转小端、Blu-ray 声道顺序还原成 WAV 顺序）；
+H.264 / HEVC → `.h264` / `.hevc`（Annex-B 裸 ES）。
+
+写完会用项目里的解析器回读自检（帧数 / AU 数 / 显示集数 / 时长 / major sync CRC 等），报告给出
+字节数、时长与回读结论；跨边界被裁到一半的 PGS 显示集会补完或整组丢弃，不会写出半截字幕。
+GUI 里选中轨道后点「提取选中轨道…」等价于 `--extract`（默认文件名 `<播放列表>_<PID>_<语言>.<扩展名>`，
+进度显示在状态栏进度条）。
+
+---
+
 ## 三、作业文件格式
 
 `--apply2`：
@@ -523,6 +555,7 @@ type|playitem|time|pid|duration
 | 视频 | H.264 / HEVC（含 UHD HDR10、杜比视界增强层仅透传） |
 | 音轨注入 | AC-3 / E-AC-3 / DTS / DTS-HD MA（`.dtshd` 容器自动剥头） / TrueHD（`.thd` `.truehd` `.mlp`） / TrueHD + AC-3 伴轨（`AUDPAIR`，同一 PID 双子流） |
 | 字幕注入 | SUP（PGS） |
+| 轨道提取保存 | PGS → `.sup`；AC-3 → `.ac3`；E-AC-3 → `.eac3`；DTS / DTS-HD HRA / MA → `.dtshd`（DTSHDHDR + STRMDATA + NAVI-TBL）；TrueHD / MLP → `.thd`；LPCM → `.wav`；H.264 → `.h264`；HEVC → `.hevc`（裸 Annex-B ES）。`--extract` 按播放列表 PI 的 in/out 裁剪，PTS 映射到播放列表时间轴；写完回读自检 |
 | 字幕 HDR 调色板 | `--sup-hdr`：SDR（BT.709/601）→ BT.2020 + PQ（只改 PDS 的 Y/Cr/Cb，参考白默认 203 nits；见“典型流程 §7”） |
 | 字幕转换 | 通过 `C:\BDTool\sub2sup`（需 `PYTHONPATH=src`） |
 | 3D | SSIF（MVC）可注入：2D 路径注入 m2ts，3D 路径用"新 m2ts + 原 dependent 视图"重新交织 SSIF（同一组新 PID；base 视图与 m2ts 逐包一致、dep 视图原样保留） |
@@ -572,6 +605,16 @@ type|playitem|time|pid|duration
 · DTS-HD MA 注入已验证无损，但只支持带核心帧的 MA 流
 · 杜比视界增强层（0x1015）只透传，不解析
 · 菜单（IG）修改能力已移除
+· 轨道提取保存（--extract / --extract-pid / --extract-all）只做解复用、不解密：AACS / BD+ / 总线加密盘
+  需要先用其它工具解密后再抽；BD-J 盘可以抽（播放列表里登记的轨道都能取），但 BD-J 的菜单/JAR 不处理
+· 轨道提取不支持 IG 菜单（0x91）、文字字幕（0x92）、MPEG-2 / VC-1 视频、MVC 依赖视点之外的其它视频编码；
+  --extract-all 会把不支持的流列出来并跳过（有跳过项时退出码 2）
+· 视频提取只产出 Annex-B 裸 ES（.h264 / .hevc），不含 SPS/PPS 之外的容器信息；播放列表跨 PI 拼接时
+  各 PI 的 PES 载荷直接串接，PTS 不写进裸流（需要按帧时间轴时请用 --epscan / ffprobe 另算）
+· 音轨提取的 .dtshd 容器头为最小合法形态（DTSHDHDR 140 字节 + STRMDATA + 空 NAVI-TBL）；
+  依赖完整 DTS-HD 头字段（如 CORE 采样率/码率、AUPR-HDR 原始样本数）的第三方工具可能读不到这些可选信息
+· 字幕时间范围裁剪以 PCS 的 PTS 判定显示集是否保留；跨 PI out 点最多向后补 1 秒，保证跨边界的
+  显示集能完整收尾（不会写出只有 PCS/ODS 没有 END 的半截字幕）
 · SUP 时间轴偏移（--sup-shift）只整体平移 PTS/DTS：不做画面内容对位检查，也不改变显示集内部的原始相对时序；
   平移后整组 ≤ 0 的显示集是整组丢弃（不保留半个显示集）
 · SUP HDR 调色板（--sup-hdr）只换调色板颜色、不改位图：与 SubtitleEdit 一致，alpha 不做线性光补偿
@@ -599,6 +642,10 @@ src/Engine/
   Ac3Creator.cs     --mkac3：TrueHD → AC-3 伴轨 + 报告校验
   SilentAc3.cs      --mkac3silent：免 ffmpeg 的静音 AC-3 合成（帧头 BSI / 双 CRC / 回读自检）
   PgsReader.cs      SUP 解析
+  TrackExtractor.cs 轨道提取保存（--extract / --extract-pid / --extract-all、GUI「提取选中轨道」）：
+                    流式 192 字节记录 → 按 PID 重组 PES → 字幕/音轨/视频分流成标准文件；
+                    PGS→SUP、DTS-HD→DTSHDHDR 容器、TrueHD 剔除 AC-3 伴轨、LPCM→WAV 声道/字节序还原；
+                    按 PES PTS 裁剪、播放列表 PI in/out 与时间轴映射、写后解析器回读自检
   SupFile.cs        SUP 信息
   SupShift.cs       SUP 时间轴整体偏移（按 PCS…END 切显示集、整组平移/丢弃、回读自检）
   PgsHdrPalette.cs  --sup-hdr：SDR 调色板 → BT.2020 + PQ（ST 2084）调色板，只改 PDS 的 Y/Cr/Cb；

@@ -1,4 +1,4 @@
-﻿[中文](README.md) | [Changelog](CHANGELOG.md)
+[中文](README.md) | [Changelog](CHANGELOG.md)
 
 # BDTool — Blu-ray Disc Editor
 
@@ -33,7 +33,7 @@ discs (SSIF/MVC), plus version checks and online self-update.
 |---|---|
 | `--help` | Categorized command reference; exit code 0 |
 | `--version` | Program version, build time, runtime |
-| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / **post-injection TrueHD verification loop (major sync CRC / parameter consistency / per-AU bytes / ffprobe)** / SUP timeline shift / PGS boundary rules / PGS HDR palette / online-update pure logic / silent AC-3 synthesis / SSIF re-interleave / structural fixes (MPLS 2.1 STN_table_SS sync & refusal, secondary-reference renumbering, index·MovieObject·BDJO) / **lossless MPLS trim (group V: in/out & duration, IRAP snapping, mark drop/shift, branching across PlayItems, out-of-range, multi-angle, SubPath/extension guards)** (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
+| `--selftest <report>` | Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / **post-injection TrueHD verification loop (major sync CRC / parameter consistency / per-AU bytes / ffprobe)** / SUP timeline shift / PGS boundary rules / PGS HDR palette / online-update pure logic / silent AC-3 synthesis / track extraction (group AC: PGS/AC-3/DTS-HD/TrueHD/LPCM/video + time range) / SSIF re-interleave / structural fixes (MPLS 2.1 STN_table_SS sync & refusal, secondary-reference renumbering, index·MovieObject·BDJO) / **lossless MPLS trim (group V: in/out & duration, IRAP snapping, mark drop/shift, branching across PlayItems, out-of-range, multi-angle, SubPath/extension guards)** (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure) |
 | `--dump <job file>` | Scan the disc structure and list every playlist with its streams (job file: two lines — BDMV path, report path) |
 | `--diag <BDMV> <report>` | Disc-type diagnosis: single-segment / seamless-branching / 3D, with playlist details and clip-reuse statistics |
 | `--verify <BDMV> <report>` | Integrity check: actual packet count per clip vs. the count declared in CLPI; detects truncation or replacement |
@@ -49,6 +49,9 @@ discs (SSIF/MVC), plus version checks and online self-update.
 | `--sup <job file>` | SUP subtitle file information (job file: two lines — SUP path, report path) |
 | `--sup-shift <input SUP> <output SUP> <offset ms> <report>` | Shift the whole SUP (PGS) timeline: move each display set's PTS/DTS as a unit (negative = earlier); display sets that end up at/before time 0 are dropped as a whole (PCS and ODS together), then segment bytes and monotonicity are self-checked |
 | `--sup-hdr <input SUP> <output SUP> <report> [--ref-white 203] [--peak 1000] [--bt709]` | Convert an SDR subtitle palette to a UHD/HDR **BT.2020 + PQ** palette: only the Y/Cr/Cb bytes of PDS segments change (alpha, segment structure, PTS and ODS stay identical), followed by a byte-level structural self-check; defaults are a 203-nit reference white and a 1000-nit peak, `--bt709` keeps the BT.709 matrix and only applies PQ |
+| `--extract <BDMV> <mpls> <PID hex> <output file> <report>` | **Track extraction**: extract one track by playlist into a standard file (PGS→`.sup`, AC-3→`.ac3`, E-AC-3→`.eac3`, DTS/DTS-HD→`.dtshd`, TrueHD→`.thd`, LPCM→`.wav`, H.264→`.h264`, HEVC→`.hevc`); cropped to each PI's in/out with PTS mapped onto the playlist timeline; the kind is auto-detected from STN/PMT and the result is re-read with the project's parsers as a self-check (exit 0 = success) |
+| `--extract-pid <m2ts> <PID hex> <output file> <report>` | Extract a whole track directly from one m2ts (kind auto-detected: PMT first, then PES payload sniffing; IG menus / text subtitles / MPEG-2 / VC-1 are not supported) |
+| `--extract-all <BDMV> <mpls> <output dir> <report>` | Extract every track of the playlist into the output directory as `<mpls>_<pid>_<language>.<ext>`; each clip is scanned once (all tracks demuxed in one pass), unsupported streams are listed and skipped |
 | `--pidscan <m2ts> <report>` | PID packet-count statistics |
 | `--refs <BDMV> <report>` | Reference check: index titles → movie objects / BDJO → playlists (BD-J aware; PlayPL immediates and GPR data flow are resolved, runtime-only targets are labelled dynamic) |
 | `--mplsx <mpls> <report>` | Dump the MPLS ExtensionData: 2.1 STN_table_SS (per-PlayItem PG/IG entries and 3D flags), 2.2 SubPath (type 8/9 and clip), 3.5 UHD static metadata (HDR type / maxCLL / maxFALL); reports "no ExtensionData" when absent |
@@ -578,6 +581,38 @@ BDTool.exe --mplsx "X:\disc\BDMV\PLAYLIST\00002.mpls" mplsx.txt   # dump Extensi
 
 ---
 
+### 2.12 Track extraction (`--extract` / `--extract-pid` / `--extract-all`)
+
+Extract tracks from a disc into standard files (the source disc stays read-only; everything is
+streamed, no whole-file reads):
+
+```
+# One track by playlist (cropped to each PI's in/out, PTS mapped onto the playlist timeline)
+BDTool.exe --extract "X:\disc\BDMV" 00001.mpls 1200 "C:\out\00001_1200_jpn.sup" extract.txt
+
+# A whole track directly from one m2ts (kind auto-detected: PMT first, then PES payload sniffing)
+BDTool.exe --extract-pid "X:\disc\BDMV\STREAM\00001.m2ts" 1100 "C:\out\main.ac3" ac3.txt
+
+# Every track of a playlist into a directory (<mpls>_<pid>_<language>.<ext>; each clip scanned once)
+BDTool.exe --extract-all "X:\disc\BDMV" 00001.mpls "C:\out\tracks" all.txt
+```
+
+Output formats: PGS → `.sup` (PG + PTS + DTS + segments; parses with `--sup` / `SupFile` /
+`PgsReader`); AC-3 → `.ac3`, E-AC-3 → `.eac3` (raw ES); DTS / DTS-HD MA → `.dtshd`
+(140-byte `DTSHDHDR` + `STRMDATA` + `NAVI-TBL`; parses with `--dtsinfo` / `DtsFile`);
+TrueHD / MLP → `.thd` (raw AU stream; the AC-3 companion substream `0F 81 76` on the same PID is
+dropped); LPCM → `.wav` (proper WAV header, big-endian → little-endian, Blu-ray channel order
+restored to WAV order); H.264 / HEVC → `.h264` / `.hevc` (Annex-B raw ES).
+
+Every extraction is re-read with the project's own parsers (frame/AU/display-set counts, duration,
+major sync CRC …) and the report lists byte counts, duration and the read-back verdict. PGS display
+sets that straddle a range boundary are either completed or dropped as a whole — never half-written.
+
+In the GUI, selecting a track and clicking "Extract Selected Track…" is equivalent to `--extract`
+(default name `<playlist>_<PID>_<language>.<ext>`, progress in the status-bar progress bar).
+
+---
+
 ## 3. Job file format
 
 `--apply2`:
@@ -635,6 +670,7 @@ type|playitem|time|pid|duration
 | Video | H.264 / HEVC (including UHD HDR10; the Dolby Vision enhancement layer is passed through only) |
 | Audio injection | AC-3 / E-AC-3 / DTS / DTS-HD MA (the `.dtshd` container header is stripped automatically) / TrueHD (`.thd` `.truehd` `.mlp`) / TrueHD + AC-3 companion pair (`AUDPAIR`, two substreams on one PID) |
 | Subtitle injection | SUP (PGS) |
+| Track extraction | PGS → `.sup`; AC-3 → `.ac3`; E-AC-3 → `.eac3`; DTS / DTS-HD HRA / MA → `.dtshd` (DTSHDHDR + STRMDATA + NAVI-TBL); TrueHD / MLP → `.thd`; LPCM → `.wav`; H.264 → `.h264`; HEVC → `.hevc` (raw Annex-B ES). `--extract` crops to the playlist PI in/out points and maps PTS onto the playlist timeline; the result is re-read for verification |
 | Subtitle HDR palette | `--sup-hdr`: SDR (BT.709/601) → BT.2020 + PQ (only the Y/Cr/Cb bytes of PDS segments change, 203-nit reference white by default; see workflow §2.7) |
 | Subtitle conversion | via `sub2sup/` (requires `PYTHONPATH=src`) |
 | 3D | SSIF (MVC) can be injected: the 2D path injects the m2ts, the 3D path re-interleaves the SSIF from the new m2ts plus the original dependent view (same new PID set; base view matches the m2ts packet for packet, dependent view preserved as-is) |
@@ -705,6 +741,20 @@ falls back to `und` when written.
   a core frame are supported
 · The Dolby Vision enhancement layer (0x1015) is passed through, not parsed
 · Menu (IG) editing has been removed
+· Track extraction (--extract / --extract-pid / --extract-all) only demuxes, it does not decrypt:
+  AACS / BD+ / bus-encrypted discs must be decrypted with another tool first. BD-J discs can be
+  extracted (the tracks listed in the playlists are available), but the BD-J menus / JARs are not handled
+· Track extraction does not support IG menus (0x91), text subtitles (0x92), MPEG-2 / VC-1 video or
+  video codecs other than the MVC dependent view; --extract-all lists and skips unsupported streams
+  (exit code 2 when something was skipped)
+· Video extraction produces Annex-B raw ES (.h264 / .hevc) only: no container-level timing is
+  written; when a playlist spans several PIs the PES payloads are concatenated and PTS is not part
+  of the raw stream (use --epscan / ffprobe to derive the frame timeline)
+· The extracted .dtshd container header is a minimal valid form (140-byte DTSHDHDR + STRMDATA +
+  empty NAVI-TBL): third-party tools that rely on the optional DTS-HD header fields (CORE sample
+  rate/bitrate, AUPR-HDR original sample count) may not find that information
+· Subtitle range trimming decides by the PCS PTS; it may read up to 1 second past a PI out point so
+  a display set crossing the boundary is completed (a PCS/ODS without END is never written)
 · The SUP timeline shift (--sup-shift) only moves PTS/DTS: it does not check whether the
   shifted subtitles now match the picture, and it does not change the original relative
   timing inside a display set; display sets that fall at/before time 0 are dropped as a
@@ -742,6 +792,11 @@ src/Engine/
   Ac3Creator.cs     --mkac3: TrueHD → AC-3 companion track + report verification
   SilentAc3.cs      --mkac3silent: ffmpeg-free silent AC-3 synthesis (frame BSI / dual CRC / read-back self-check)
   PgsReader.cs      SUP parsing
+  TrackExtractor.cs track extraction (--extract / --extract-pid / --extract-all, GUI "Extract Selected Track"):
+                    streaming 192-byte records → PES reassembly per PID → subtitle/audio/video sinks;
+                    PGS→SUP, DTS-HD→DTSHDHDR container, TrueHD drops the AC-3 companion, LPCM→WAV with
+                    channel-order/endianness restoration; PES PTS range cropping, playlist PI in/out
+                    mapping, post-write read-back verification
   SupFile.cs        SUP information
   SupShift.cs       SUP timeline shift (PCS…END display-set grouping, whole-set shift/drop, read-back self-check)
   PgsHdrPalette.cs  --sup-hdr: SDR palette → BT.2020 + PQ (ST 2084) palette, only PDS Y/Cr/Cb bytes change;

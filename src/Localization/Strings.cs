@@ -259,6 +259,10 @@ public static class Strings
         ["main.supShiftTip"] = (
             "把整份 SUP 的时间轴整体前移 / 后移若干毫秒，另存为新文件",
             "Shift a whole SUP timeline earlier/later by milliseconds and save it to a new file"),
+        ["main.extract"] = ("提取选中轨道…", "Extract Selected Track…"),
+        ["main.extractTip"] = (
+            "把轨道表里选中的字幕 / 音轨 / 视频从原盘抽成标准文件（SUP / AC-3 / E-AC-3 / DTS-HD / TrueHD / WAV / 裸视频），按当前播放列表的 in/out 裁剪",
+            "Extract the selected subtitle / audio / video track to a standard file (SUP / AC-3 / E-AC-3 / DTS-HD / TrueHD / WAV / raw video), cropped to the current playlist's in/out points"),
         ["main.branchWizard"] = ("肉酱盘一键注入…", "Branching Inject…"),
         ["main.branchWizardTip"] = (
             "肉酱盘专用：复制盘结构 → 按 clip 拆字幕 → 逐 clip 注入 → 重建 CLPI / MPLS",
@@ -282,12 +286,16 @@ public static class Strings
         ["status.ac3Fail"] = ("AC-3 伴轨生成失败", "AC-3 companion creation failed"),
         ["status.chapterSaved"] = ("章节已保存", "Chapters saved"),
         ["status.supShiftDone"] = ("字幕偏移完成", "Subtitle shift complete"),
+        ["status.extract"] = ("提取轨道中…", "Extracting track…"),
+        ["status.extractDone"] = ("轨道提取完成", "Track extracted"),
+        ["status.extractFail"] = ("轨道提取失败", "Track extraction failed"),
         ["status.branchDone"] = ("肉酱盘注入完成", "Branching injection complete"),
         ["status.branchFailed"] = ("肉酱盘注入失败", "Branching injection failed"),
 
         ["progress.split"] = ("拆分字幕", "Splitting subtitles"),
         ["progress.inject"] = ("注入 clip", "Injecting clips"),
         ["progress.finish"] = ("重建 CLPI", "Rebuilding CLPI"),
+        ["progress.extract"] = ("提取中", "Extracting"),
 
         ["dlg.thdTitle"] = ("选择 TrueHD / MLP 音轨文件", "Select a TrueHD / MLP audio file"),
         ["dlg.thdFilter"] = (
@@ -297,6 +305,21 @@ public static class Strings
         ["dlg.ac3Filter"] = ("AC-3 (*.ac3)|*.ac3|所有文件 (*.*)|*.*", "AC-3 (*.ac3)|*.ac3|All files (*.*)|*.*"),
         ["dlg.supOutTitle"] = ("选择输出 SUP 路径", "Select the output SUP path"),
         ["dlg.supOutFilter"] = ("PGS 字幕 (*.sup)|*.sup|所有文件 (*.*)|*.*", "PGS subtitles (*.sup)|*.sup|All files (*.*)|*.*"),
+        ["dlg.extractTitle"] = ("保存提取出的轨道", "Save extracted track"),
+        ["dlg.extractFilter"] = (
+            "轨道文件 (*{0})|*{0}|所有文件 (*.*)|*.*",
+            "Track file (*{0})|*{0}|All files (*.*)|*.*"),
+        ["log.extractNeedLoad"] = ("请先打开 BDMV 并选中一个播放列表", "Open a BDMV and select a playlist first"),
+        ["log.extractNeedTrack"] = ("请先在轨道表里选中一条轨道", "Select a track in the track table first"),
+        ["log.extractUnsupported"] = (
+            "PID {0}（{1}）暂不支持提取（IG 菜单 / 文字字幕 / MPEG-2 / VC-1 等）",
+            "PID {0} ({1}) cannot be extracted (IG menu / text subtitle / MPEG-2 / VC-1 etc.)"),
+        ["log.extractStart"] = ("提取 {0}：PID {1} → {2} …", "Extracting {0}: PID {1} → {2} …"),
+        ["log.extractDone"] = (
+            "✔ 轨道已保存：{0}（{1:N0} 字节 / {2:F3} 秒）",
+            "✔ Track saved: {0} ({1:N0} bytes / {2:F3} s)"),
+        ["log.extractFail"] = ("✗ 轨道提取失败：{0}", "✗ Track extraction failed: {0}"),
+        ["log.extractCancelled"] = ("轨道提取已取消", "Track extraction cancelled"),
 
         ["log.addPair"] = (
             "＋ 音轨（TrueHD+AC3）{0}  语言 {1}  大小 {2}",
@@ -767,8 +790,8 @@ public static class Strings
             "  --version  显示程序版本、编译时间与运行时信息后退出",
             "  --version  Show program version, build time and runtime info, then exit"),
         ["help.cmdSelfTest"] = (
-            "  --selftest <报告>  核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / SUP 时间轴偏移 / PGS 边界规则 / PGS HDR 调色板 / 在线更新纯逻辑 / 静音 AC-3 合成（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2）",
-            "  --selftest <report>  Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / SUP timeline shift / PGS boundary rules / PGS HDR palette / online-update pure logic / silent AC-3 synthesis (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure)"),
+            "  --selftest <报告>  核心算法自检回归：EpScan / MPLS STN / PlayListMark 章节标记 / CLPI ProgramInfo / InjectGuard / 时间轴 / 同步字节 / TrueHD / TrueHD+AC-3 伴轨 / SUP 时间轴偏移 / PGS 边界规则 / PGS HDR 调色板 / 在线更新纯逻辑 / 静音 AC-3 合成 / 轨道提取保存（PGS/AC-3/DTS-HD/TrueHD/LPCM/视频 + 时间裁剪）（合成数据 + 真实盘只读副本，秒级；有失败时退出码 2）",
+            "  --selftest <report>  Core algorithm self-test: EpScan / MPLS STN / PlayListMark chapters / CLPI ProgramInfo / InjectGuard / timeline / sync bytes / TrueHD / TrueHD+AC-3 companion pair / SUP timeline shift / PGS boundary rules / PGS HDR palette / online-update pure logic / silent AC-3 synthesis / track extraction (PGS/AC-3/DTS-HD/TrueHD/LPCM/video + time range) (synthetic data + read-only copy of a real disc, takes seconds; exit code 2 on failure)"),
         ["help.cmdDump"] = (
             "  --dump <作业文件>  扫描盘结构，列出所有播放列表与其流（作业文件两行：BDMV 路径、报告路径）",
             "  --dump <job file>  Scan the disc structure and list all playlists and their streams (job file: 2 lines — BDMV path, report path)"),
@@ -823,6 +846,15 @@ public static class Strings
         ["help.cmdSupHdr"] = (
             "  --sup-hdr <输入SUP> <输出SUP> <报告> [--ref-white 203] [--peak 1000] [--bt709]  把 SDR 字幕调色板转成 UHD/HDR 用的 BT.2020 + PQ 调色板：只改 PDS 段里的 Y/Cr/Cb（alpha / 段结构 / PTS / ODS 原样），写完做字节级结构不变性自检；默认参考白 203 nits、峰值 1000 nits，--bt709 保持 BT.709 矩阵只做 PQ",
             "  --sup-hdr <input SUP> <output SUP> <report> [--ref-white 203] [--peak 1000] [--bt709]  Convert an SDR subtitle palette to a UHD/HDR BT.2020 + PQ palette: only the Y/Cr/Cb bytes of PDS segments change (alpha, segment structure, PTS and ODS stay byte-identical), followed by a byte-level structural self-check; defaults are a 203-nit reference white and a 1000-nit peak, --bt709 keeps the BT.709 matrix and only applies PQ"),
+        ["help.cmdExtract"] = (
+            "  --extract <BDMV> <mpls> <PID十六进制> <输出文件> <报告>  按播放列表抽一条轨道并保存成标准文件：PGS→.sup、AC-3→.ac3、E-AC-3→.eac3、DTS/DTS-HD→.dtshd、TrueHD→.thd、LPCM→.wav、H.264→.h264、HEVC→.hevc；按各 PI 的 in/out 裁剪、PTS 映射到播放列表时间轴；类型自动从 STN/PMT 识别，写完用项目里的解析器回读自检（退出码 0 = 成功）",
+            "  --extract <BDMV> <mpls> <PID hex> <output file> <report>  Extract one track by playlist into a standard file: PGS→.sup, AC-3→.ac3, E-AC-3→.eac3, DTS/DTS-HD→.dtshd, TrueHD→.thd, LPCM→.wav, H.264→.h264, HEVC→.hevc; cropped to each PI's in/out with PTS mapped onto the playlist timeline; the kind is auto-detected from STN/PMT and the result is re-read with the project's parsers as a self-check (exit 0 = success)"),
+        ["help.cmdExtractPid"] = (
+            "  --extract-pid <m2ts> <PID十六进制> <输出文件> <报告>  直接从一条 m2ts 抽整条轨道（类型自动识别：先 PMT，再按首个 PES 载荷嗅探；IG 菜单 / 文字字幕 / MPEG-2 / VC-1 不支持）",
+            "  --extract-pid <m2ts> <PID hex> <output file> <report>  Extract a whole track directly from one m2ts (kind auto-detected: PMT first, then PES payload sniffing; IG menus / text subtitles / MPEG-2 / VC-1 are not supported)"),
+        ["help.cmdExtractAll"] = (
+            "  --extract-all <BDMV> <mpls> <输出目录> <报告>  把该播放列表的全部轨道抽到输出目录，命名 <mpls>_<pid>_<语言>.<扩展名>；每个 clip 只扫一遍（多轨同时分流），不支持的流列出后跳过",
+            "  --extract-all <BDMV> <mpls> <output dir> <report>  Extract every track of the playlist into the output directory as <mpls>_<pid>_<language>.<ext>; each clip is scanned once (all tracks demuxed in one pass), unsupported streams are listed and skipped"),
         ["help.cmdPidScan"] = (
             "  --pidscan <m2ts> <报告>  PID 包数统计",
             "  --pidscan <m2ts> <report>  PID packet count statistics"),

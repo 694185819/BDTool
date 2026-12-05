@@ -140,6 +140,7 @@ public static partial class SelfTest
             RunDiscCheck(c, tempDir);
             RunDolbyVision(c, tempDir);
             RunSubtitleAlign(c, tempDir);
+            RunTrackExtract(c, tempDir);
         }
         catch (Exception ex)
         {

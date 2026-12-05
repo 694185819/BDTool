@@ -24,7 +24,9 @@ public sealed class Eac3File
         {
             if (b[p] != 0x0B || b[p + 1] != 0x77) { p++; continue; }
 
-            int frmsiz = ((b[p + 2] & 0x03) << 8) | b[p + 3];
+            // frmsiz 是 11 位（strmtyp 2 bit + substreamid 3 bit + frmsiz 11 bit，见 ETSI TS 102 366 / FFmpeg ac3_parser）：
+            // 取 b[p+2] 的低 3 位（旧实现只取 2 位，>= 512 字节的帧会算错长度、按错误步长切帧）。
+            int frmsiz = ((b[p + 2] & 0x07) << 8) | b[p + 3];
             int frameBytes = (frmsiz + 1) * 2;
             if (p + frameBytes > b.Length) break;
 
