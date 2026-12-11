@@ -494,6 +494,16 @@ public partial class App : Application
         }
 
         // 启动图形界面并自动打开指定 BDMV（自动化验证 / 省一次选择目录；不带路径时等同无参数启动）
+        // UDF 结构遍历（只读，对比写入器差异）： BDTool.exe --udfwalk <iso> <报告>
+        if (e.Args.Length >= 3 && e.Args[0] == "--udfwalk")
+        {
+            var sb = new StringBuilder();
+            try { sb.Append(UdfWalk.Walk(e.Args[1])); }
+            catch (Exception ex) { sb.AppendLine("ERROR: " + ex); }
+            File.WriteAllText(e.Args[2], sb.ToString(), Encoding.UTF8);
+            Shutdown(0);
+            return;
+        }
         if (e.Args.Length > 0 && e.Args[0] == "--gui")
         {
             base.OnStartup(e);
