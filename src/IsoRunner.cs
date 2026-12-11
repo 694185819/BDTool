@@ -118,8 +118,11 @@ public static class IsoRunner
             }
 
             if (File.Exists(o.IsoPath)) File.Delete(o.IsoPath);
-            var log = o.IsoPath + ".log";
+            var log = Path.Combine(Path.GetTempPath(), "bdtool_imgburn_" + Environment.ProcessId + ".log");
             if (File.Exists(log)) File.Delete(log);
+            var strayIsoLog = o.IsoPath + ".log";
+            var strayMds = Path.ChangeExtension(o.IsoPath, ".mds");   // ImgBurn 生成的是 名字.mds
+            if (File.Exists(strayIsoLog)) { try { File.Delete(strayIsoLog); } catch { } L("已移除遗留的 ISO 日志"); }
 
             var backend = NormalizeBackend(o.Backend);
             // 实测：自研 UDF 写入器产出的镜像，部分播放器/CD2 会判为"无法识别的文件格式"；
@@ -239,7 +242,11 @@ public static class IsoRunner
             {
                 var line = File.ReadAllLines(log).FirstOrDefault(x => x.Contains("Image File System"));
                 if (line != null) L("ImgBurn: " + line[(line.IndexOf('I') + 1)..].Trim());
+                try { File.Delete(log); } catch { }   // 临时日志用完即删
             }
+
+            foreach (var stray in new[] { strayIsoLog, strayMds }) { try { if (File.Exists(stray)) File.Delete(stray); } catch { } }
+
 
             r.Ok = true;
             r.Backend = "imgburn";
