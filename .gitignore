@@ -65,3 +65,8 @@ report*.txt
 *.trimtmp
 *.bdtmp
 *.bdtmpbak
+
+# 临时对比产物
+cmp_job_*.txt
+cmp_rep_*.txt
+gui_*.png

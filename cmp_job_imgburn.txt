@@ -1,5 +1,0 @@
-﻿C:\udf_cmp_src
-C:\udf_cmp_imgburn.iso
-BDAREA
-C:\BDTool\cmp_rep_imgburn.txt
-BACKEND=imgburn
