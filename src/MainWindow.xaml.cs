@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -1713,7 +1713,7 @@ public partial class MainWindow : Window
         {
             RootFolder = _lastBuildRoot,
             IsoPath = dlg.FileName,
-            Label = "BDROM",
+            Label = "BDAREA",
             Log = s => Dispatcher.Invoke(() => LogLine(s)),
             Progress = (pct, msg) => Dispatcher.Invoke(() =>
             {

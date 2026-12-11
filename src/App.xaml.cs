@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -2237,13 +2237,13 @@ public partial class App : Application
                     if (line[..eq].Trim().Equals("BACKEND", StringComparison.OrdinalIgnoreCase))
                         backend = line[(eq + 1)..].Trim();
                 }
-                if (backend.Length > 0 && backend is not ("auto" or "udf" or "imgburn"))
+                if (backend.Length > 0 && backend is not ("auto" or "udf" or "imgburn" or "imapi2" or "bdmv2iso"))
                     sb.AppendLine($"⚠ 无法识别的 BACKEND={backend}，按 auto（先自写 UDF，失败回退 ImgBurn）处理");
                 var r = IsoRunner.Run(new IsoRunner.Options
                 {
                     RootFolder = L[0],
                     IsoPath = L[1],
-                    Label = L.Length > 2 ? L[2] : "BDROM",
+                    Label = L.Length > 2 ? L[2] : "BDAREA",
                     Backend = backend,
                     Log = s => sb.AppendLine(s),
                 });

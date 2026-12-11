@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.IO;
 using System.Text;
 using BDTool.Engine;
@@ -16,7 +16,9 @@ public static class IsoRunner
     {
         public string RootFolder = "";     // 含 BDMV 的目录
         public string IsoPath = "";
-        public string Label = "BDROM";
+        public string Label = "BDAREA";   // 实测：BDROM 会被部分播放器/CD2 判为无法识别
+    /// <summary>空值兜底：调用方传空串时也用 BDAREA（避免落到 BDROM）。</summary>
+    public string EffectiveLabel => string.IsNullOrWhiteSpace(Label) ? "BDAREA" : Label;
         /// <summary>后端：auto/udf（先自写，失败回退 ImgBurn）或 imgburn（只用 ImgBurn）。</summary>
         public string Backend = "auto";
         public Action<string>? Log;
@@ -56,6 +58,7 @@ public static class IsoRunner
         {
             "" or "auto" or "udf" => "udf",
             "imgburn" or "imagerun" => "imgburn",
+            "imapi2" or "bdmv2iso" => "imapi2",
             _ => "udf",
         };
     }
@@ -119,8 +122,31 @@ public static class IsoRunner
             if (File.Exists(log)) File.Delete(log);
 
             var backend = NormalizeBackend(o.Backend);
-            L($"后端：{(backend == "imgburn" ? "ImgBurn" : "自写 UDF 2.50（失败自动回退 ImgBurn）")}");
+            // 实测：自研 UDF 写入器产出的镜像，部分播放器/CD2 会判为"无法识别的文件格式"；
+            // 有 ImgBurn 时 auto 直接走 ImgBurn（卷标仍用 BDAREA）
+            var rawBackend = (o.Backend ?? "").Trim().ToLowerInvariant();
+            if (rawBackend is "" or "auto")
+            {
+                backend = FindImgBurn() != null ? "imgburn" : "imapi2";
+                L(backend == "imgburn"
+                    ? "后端：ImgBurn（自研 UDF 在部分播放器上兼容性不足，自动优先 ImgBurn）"
+                    : "后端：IMAPI2（未找到 ImgBurn，改用系统 imapi2fs）");
+            }
+            L($"后端：{backend switch { "imgburn" => "ImgBurn", "imapi2" => "IMAPI2（系统 imapi2fs）", _ => "自写 UDF 2.50（失败自动回退 ImgBurn）" }}");
 
+            if (backend == "imapi2")
+            {
+                var ires = Imapi2Iso.Write(o.RootFolder, o.IsoPath, o.EffectiveLabel, L);
+                if (!ires.Ok) { r.Ok = false; r.Summary = ires.Message; return r; }
+                VerifyUdfVersion(o.IsoPath, L);
+                r.Size = ires.Size;
+                r.Backend = "imapi2";
+                r.Ok = true;
+                r.Summary = ires.Message;
+                L("========== " + r.Summary + " ==========");
+                P(100, "完成");
+                return r;
+            }
             if (backend != "imgburn")
             {
                 try
@@ -171,7 +197,7 @@ public static class IsoRunner
                 "/MODE","BUILD","/BUILDMODE","IMAGEFILE",
                 "/SRC", o.RootFolder, "/DEST", o.IsoPath,
                 "/FILESYSTEM","UDF","/UDFREVISION","2.50",
-                "/VOLUMELABEL", o.Label,
+                "/VOLUMELABEL", o.EffectiveLabel,
                 "/ROOTFOLDER","YES",
                 "/START","/CLOSE","/NOIMAGEDETAILS","/NOSAVESETTINGS",
                 "/OVERWRITE","YES",
@@ -239,7 +265,7 @@ public static class IsoRunner
         if (o.ForceUdfFailure) throw new InvalidOperationException("测试注入：强制 UDF 后端失败");
         var ures = UdfWriter.Write(o.RootFolder, o.IsoPath, new UdfWriteOptions
         {
-            VolumeId = o.Label,
+            VolumeId = o.EffectiveLabel,
             Deterministic = true,
             Progress = (p, msg) => P(p, msg),
             Token = o.Token,

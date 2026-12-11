@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.Runtime.InteropServices;
 
 namespace BDTool.Engine;
@@ -388,6 +388,8 @@ public static class InjectGuard
 
         var newSet = new HashSet<ushort>(newPids);
         var removedSet = new HashSet<ushort>(removedPids);
+        // 同 PID 替换（删旧轨 + 加新轨用同一 PID）：基线应为 0，且不应要求该 PID 消失
+        var replacedSet = new HashSet<ushort>(newSet.Where(removedSet.Contains));
 
         // 新加入的每个 PID 的实际包数；合计必须等于拼接器报告的插入包数（防静默丢包）
         long addedTotal = 0;
@@ -395,7 +397,8 @@ public static class InjectGuard
         {
             outScan.ByPid.TryGetValue(pid, out var oc);
             srcScan.ByPid.TryGetValue(pid, out var sc);
-            long added = oc - sc;
+            long baseline = replacedSet.Contains(pid) ? 0 : sc;
+            long added = oc - baseline;
             addedTotal += added;
             if (oc <= 0 || added <= 0)
             {
@@ -455,7 +458,7 @@ public static class InjectGuard
         // 删除的 PID 必须从输出里彻底消失
         if (removedSet.Count > 0)
         {
-            var left = removedSet.Where(p => outScan.ByPid.ContainsKey(p)).OrderBy(p => p).ToList();
+            var left = removedSet.Where(p => !replacedSet.Contains(p) && outScan.ByPid.ContainsKey(p)).OrderBy(p => p).ToList();
             if (left.Count == 0)
             {
                 say($"[自检] 已删除 {removedSet.Count} 个 PID 确认清零 ✓");
@@ -585,7 +588,9 @@ public static class InjectGuard
             F($"输出实际 PID 集合与期望不一致：缺少 [{PidSetText(missingActual)}]，多出 [{PidSetText(extraActual)}]");
         }
 
-        var stillDeclared = removed.Where(p => dstDeclared.Contains(p)).ToList();
+        // 同 PID 替换：新轨本就应该继续被 PMT 声明，不算"残留"
+        var replacedInPmt = added.Intersect(removed).ToHashSet();
+        var stillDeclared = removed.Where(p => !replacedInPmt.Contains(p) && dstDeclared.Contains(p)).ToList();
         if (stillDeclared.Count > 0) F($"已删除的 PID 仍被 PMT 声明：{PidSetText(stillDeclared)}");
         var notDeclaredAdded = added.Where(p => !dstDeclared.Contains(p)).ToList();
         if (notDeclaredAdded.Count > 0) F($"新增的 PID 没有写进 PMT：{PidSetText(notDeclaredAdded)}");
@@ -645,7 +650,9 @@ public static class InjectGuard
 
         var badAdded = added.Where(p => !stn.Contains(p) || !pmt.Contains(p)).ToList();
         if (badAdded.Count > 0) F($"新增 PID 未同时出现在 STN 与 PMT：{PidSetText(badAdded)}");
-        var badRemoved = removed.Where(p => stn.Contains(p) || pmt.Contains(p)).ToList();
+        // 同 PID 替换的流本来就该继续出现在 STN/PMT 里（那是新轨），不算残留
+        var replacedPids = added.Intersect(removed).ToHashSet();
+        var badRemoved = removed.Where(p => !replacedPids.Contains(p) && (stn.Contains(p) || pmt.Contains(p))).ToList();
         if (badRemoved.Count > 0) F($"已删除 PID 仍出现在 STN 或 PMT：{PidSetText(badRemoved)}");
         if (badAdded.Count == 0 && badRemoved.Count == 0)
             say($"[STN 自检] 新增 {added.Count} / 删除 {removed.Count} 条流在 STN（PI#{piIndex + 1}，{stn.Count} 条）与 PMT（{pmt.Count} 条）中一致 ✓");

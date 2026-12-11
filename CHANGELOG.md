@@ -1,4 +1,30 @@
-﻿## v1.1.0
+﻿## v1.1.1
+
+### 修复
+
+- **同 PID 替换轨道被自检误判为失败**：`InjectGuard` 的四处校验（新增 PID 包数合计、已删除 PID 残留、PMT 声明、STN 声明）未区分"删旧轨 + 同 PID 加新轨"。替换场景下不该要求该 PID 消失，也不该用源包数做增量基线。修复后替换操作退出码为 0。
+- **ISO 卷标导致播放器无法识别**：默认卷标由 `BDROM` 改为 `BDAREA`（空值同样兜底）。实测同内容同写入器，仅卷标不同，`BDROM` 会被 CD2/播放器判为无法识别。
+- **ISO 默认后端改为 ImgBurn**：`auto` 时优先 ImgBurn（自研 UDF 仍保留为最后备选）。
+
+### 新增
+
+**IMAPI2 后端**（系统 `imapi2fs.dll`，与 BDMV2ISO 同机制）
+
+`
+BACKEND=imapi2      （别名 bdmv2iso）
+`
+
+要点：`FileSystemsToCreate = 4`（仅 UDF，设成 7 会带 ISO9660/Joliet，VRS 变 `CD001`）、
+`UDFRevision = 0x0250`（默认 0x0102 蓝光不认）、放开 `FreeMediaBlocks`（默认上限约 8.5 GB）。
+实测 22.07 GB 镜像 13 秒完成，11,571,040 块，与 BDMV2ISO 产出一致。
+
+### 已知问题
+
+自研 UDF 写入器产出的镜像，Windows 可挂载、内部自检通过，但部分播放器判为无法识别。
+暂以 ImgBurn / IMAPI2 作为可用的两条后端路径。
+
+---
+## v1.1.0
 
 新增**轨道提取保存**：把盘里的轨道抽成标准文件。
 
