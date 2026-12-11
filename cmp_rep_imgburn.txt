@@ -1,0 +1,9 @@
+﻿后端：ImgBurn
+UDF：跳过（BACKEND=imgburn）
+ImgBurn: C:\BDTool\ImgBurn\ImgBurn.exe
+源 0.00 GB → C:\udf_cmp_imgburn.iso
+ImgBurn 退出码 0
+ISO: 4,194,304 字节 (0.00 GB)
+UDF 标识: BEA01 → NSR03 → TEA01
+ImgBurn: 18:45:13 Image File System(s): UDF (2.50)
+完成：ISO 完成（ImgBurn，0.00 GB）

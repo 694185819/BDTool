@@ -180,6 +180,8 @@
                 <TextBlock x:Name="TxtDiscType" DockPanel.Dock="Left" Width="300" Margin="6,0,0,0"
                            VerticalAlignment="Center" Foreground="#0B6" FontWeight="SemiBold"
                            TextTrimming="CharacterEllipsis"/>
+                <ComboBox x:Name="CmbIsoBackend" DockPanel.Dock="Right" Width="128" Margin="8,0,0,0"
+                          VerticalAlignment="Center" SelectionChanged="CmbIsoBackend_SelectionChanged"/>
                 <Button x:Name="BtnCancel" DockPanel.Dock="Right" Padding="14,2"
                         Margin="8,0,0,0" Click="BtnCancel_Click" IsEnabled="False"/>
                 <Button x:Name="BtnIso" DockPanel.Dock="Right" Padding="14,2"

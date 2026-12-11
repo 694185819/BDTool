@@ -524,6 +524,14 @@ public static class Strings
             "Diagnosed automatically after opening BDMV: single-clip / seamless-branching / 3D disc (enable \"3D Dual-Path Injection\" when SSIF is detected)"),
         ["status.cancel"] = ("取消", "Cancel"),
         ["status.iso"] = ("封装 ISO…", "Build ISO…"),
+        ["iso.backend"] = ("封装后端", "ISO backend"),
+        ["iso.backend.tip"] = (
+            "auto：有 ImgBurn 用 ImgBurn，没有则用系统 IMAPI2；\n自研 UDF 为最后备选（部分播放器可能不识别）",
+            "auto: ImgBurn when available, otherwise system IMAPI2.\nBuilt-in UDF writer is a last resort (some players may reject it)."),
+        ["iso.backend.auto"] = ("自动", "Auto"),
+        ["iso.backend.imgburn"] = ("ImgBurn", "ImgBurn"),
+        ["iso.backend.imapi2"] = ("IMAPI2", "IMAPI2"),
+        ["iso.backend.udf"] = ("自研 UDF", "Built-in UDF"),
         ["status.isoTip"] = (
             "把构建出来的目录封装成 UDF 2.50 的 ISO（会自动补 CERTIFICATE 并检查空间）",
             "Package the built folder into a UDF 2.50 ISO (auto-creates CERTIFICATE and checks free space)"),

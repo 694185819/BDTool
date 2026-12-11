@@ -53,6 +53,7 @@ public partial class MainWindow : Window
         L.LanguageChanged += OnLanguageChanged;
         Closed += (_, _) => L.LanguageChanged -= OnLanguageChanged;
         ApplyLanguage();
+        InitIsoBackend();
 
         LogLine(L.T("log.welcome"));
         LogLine(L.T("log.welcome1"));
@@ -110,6 +111,7 @@ public partial class MainWindow : Window
         finally { _suppressLanguageEvent = false; }
 
         ApplyLanguage();
+        InitIsoBackend();
         LogLine(L.T("log.langChanged", L.LanguageSelfName(L.Language)));
     }
 
@@ -162,6 +164,7 @@ public partial class MainWindow : Window
 
         BtnCancel.Content = L.T("status.cancel");
         BtnIso.Content = L.T("status.iso");
+        RefreshIsoBackendItems();
         BtnIso.ToolTip = L.T("status.isoTip");
         TxtDiscType.ToolTip = L.T("status.discTip");
 
@@ -596,6 +599,54 @@ public partial class MainWindow : Window
     private static string? ReadSetting(string key) => L.ReadSetting(key);
 
     private static void WriteSetting(string key, string value) => L.WriteSetting(key, value);
+    // ---------- ISO 封装后端选择 ----------
+
+    private static readonly string[] IsoBackendKeys = { "auto", "imgburn", "imapi2", "udf" };
+    private bool _isoBackendReady;
+
+    private static string IsoBackendLabel(string key) => key switch
+    {
+        "imgburn" => L.T("iso.backend.imgburn"),
+        "imapi2" => L.T("iso.backend.imapi2"),
+        "udf" => L.T("iso.backend.udf"),
+        _ => L.T("iso.backend.auto"),
+    };
+
+    private void InitIsoBackend()
+    {
+        var saved = ReadSetting("IsoBackend");
+        int idx = Array.IndexOf(IsoBackendKeys, (saved ?? "").Trim().ToLowerInvariant());
+        if (idx < 0) idx = 0;
+        _isoBackendReady = true;
+        RefreshIsoBackendItems(idx);
+    }
+
+    private void RefreshIsoBackendItems(int? forceIndex = null)
+    {
+        if (!_isoBackendReady) return;
+        int keep = CmbIsoBackend.SelectedIndex;
+        if (forceIndex.HasValue) keep = forceIndex.Value;
+        if (keep < 0 || keep >= IsoBackendKeys.Length) keep = 0;
+
+        _isoBackendReady = false;
+        CmbIsoBackend.Items.Clear();
+        foreach (var k in IsoBackendKeys) CmbIsoBackend.Items.Add(IsoBackendLabel(k));
+        CmbIsoBackend.SelectedIndex = keep;
+        CmbIsoBackend.ToolTip = L.T("iso.backend.tip");
+        _isoBackendReady = true;
+    }
+
+    private string IsoBackendKey()
+    {
+        int i = CmbIsoBackend.SelectedIndex;
+        return i >= 0 && i < IsoBackendKeys.Length ? IsoBackendKeys[i] : "auto";
+    }
+
+    private void CmbIsoBackend_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_isoBackendReady) return;
+        WriteSetting("IsoBackend", IsoBackendKey());
+    }
 
     private async void Window_Drop(object sender, DragEventArgs e)
     {
@@ -1714,6 +1765,7 @@ public partial class MainWindow : Window
             RootFolder = _lastBuildRoot,
             IsoPath = dlg.FileName,
             Label = "BDAREA",
+            Backend = IsoBackendKey(),
             Log = s => Dispatcher.Invoke(() => LogLine(s)),
             Progress = (pct, msg) => Dispatcher.Invoke(() =>
             {
