@@ -262,6 +262,14 @@ public static class GuiTasks
                     Say($"⚠ 成品里缺少 PLAYLIST/{mplsName}，只注入 clip，未改播放列表");
                 }
 
+                // 盘内一致性：改过的 CLIPINF/PLAYLIST 同步到 BDMV\BACKUP；源盘 CERTIFICATE 带到成品根目录
+                try
+                {
+                    BackupSync.Sync(outBdmv, injected, new[] { Path.GetFileName(mplsPath) }, Say);
+                    BackupSync.CopyCertificate(srcBdmv, root, Say);
+                }
+                catch (Exception ex) { Say("BACKUP/CERTIFICATE 同步失败：" + ex.Message); }
+
                 if (Directory.Exists(backup)) Directory.Delete(backup, true);
                 Prog(100, "完成");
                 r.Ok = true;

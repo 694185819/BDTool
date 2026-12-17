@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 
 namespace BDTool.Engine;
 
@@ -118,7 +118,7 @@ public static class DiscDiagnosis
             var is3D = ssifCount > 0;
 
             // ---- 3. 主播放列表：含视频流且时长最长 ----
-            var main = FindMainPlaylist(playlists);
+            var main = FindMainPlaylist(playlists, bdmvDir);
             var mainClips = main == null ? new List<string>() : DistinctClips(main);
 
             // ---- 4. 明细 ----
@@ -217,16 +217,36 @@ public static class DiscDiagnosis
     }
 
     /// <summary>在已解析的播放列表中挑选主播放列表：含视频流且总时长最长。</summary>
-    private static Playlist? FindMainPlaylist(List<Playlist> playlists)
+    private static Playlist? FindMainPlaylist(List<Playlist> playlists, string bdmvDir)
     {
         Playlist? main = null;
+        double bestWeight = -1;
+        var streamDir = Path.Combine(bdmvDir, "STREAM");
         foreach (var pl in playlists)
         {
             var hasVideo = pl.PlayItems.Any(pi =>
                 pi.Streams.Any(s => s.Kind.Contains("视频", StringComparison.Ordinal)));
             if (!hasVideo) continue;
 
-            if (main == null || pl.DurationSeconds > main.DurationSeconds) main = pl;
+            // 权重 = 播放列表引用到的不同 clip 的文件大小合计。
+            // 有些盘带「把两个短片循环拼成长时长」的播放列表（例如 251 个 PlayItem、只用两个 45 秒 clip），
+            // 只看时长会把它误当主片；按实际 clip 大小选才能真正选到正片所在的播放列表。
+            double weight = 0;
+            foreach (var c in DistinctClips(pl))
+            {
+                try
+                {
+                    var f = new FileInfo(Path.Combine(streamDir, c + ".m2ts"));
+                    if (f.Exists) weight += f.Length;
+                }
+                catch { }
+            }
+            if (main == null || weight > bestWeight
+                || (Math.Abs(weight - bestWeight) < 1 && pl.DurationSeconds > main.DurationSeconds))
+            {
+                main = pl;
+                bestWeight = weight;
+            }
         }
         return main;
     }

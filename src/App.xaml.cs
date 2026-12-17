@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -806,8 +806,10 @@ public partial class App : Application
                 });
             // 第 14 行 = 1 时走 3D 双路注入（界面勾选「3D 双路注入」的等价入口）
             if (L.Length > 13 && L[13].Trim() == "1") o.Dual3D = true;
-            BuildRunner.Run(o);
-            Shutdown(0);
+            var gr = BuildRunner.Run(o);
+            Console.Error.WriteLine(gr.Ok ? "== guibuild 完成 : " + gr.Summary + " =="
+                                          : "== guibuild 失败 : " + gr.Summary + " ==");
+            Shutdown(gr.Ok ? 0 : 2);
             return;
         }
 

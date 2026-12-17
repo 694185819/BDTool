@@ -58,6 +58,18 @@ public static class BuildRunner
         var srcBdmv = o.SourceBdmv;
         var outBdmv = r.OutputBdmv;
 
+        // 多 PlayItem 播放列表（肉酱盘 / 循环式播放列表）：「开始构建」只改所选 PlayItem 的
+        // STN 与它引用到的 clip，会留下其余 PI 仍指向旧流的不一致 → 直接拒绝，
+        // 让用户改走「肉酱盘一键注入…」向导（或对单个 clip 用 --apply2）。
+        try
+        {
+            var plPre = MplsParser.Parse(Path.Combine(srcBdmv, "PLAYLIST", o.PlaylistFile));
+            if (plPre.PlayItems.Count > 1)
+                return Fail(r, $"播放列表 {o.PlaylistFile} 有 {plPre.PlayItems.Count} 个 PlayItem（多段/肉酱盘），"
+                             + "「开始构建」只按单段处理会留下不一致；请用「肉酱盘一键注入…」向导");
+        }
+        catch (Exception ex) { L("播放列表预检读取失败（继续）：" + ex.Message); }
+
         // 0. 上一次的产物改名备份，失败可回滚
         var backup = outBdmv + ".old";
         if (Directory.Exists(backup)) Directory.Delete(backup, true);
@@ -185,6 +197,15 @@ public static class BuildRunner
                 L("===== 构建报告 =====");
                 foreach (var line in File.ReadAllLines(reportPath)) L(line);
             }
+
+            // 盘内一致性收尾：改过的 CLIPINF/PLAYLIST 同步到 BDMV\BACKUP；源盘 CERTIFICATE 带到成品根目录
+            try
+            {
+                var synced = BackupSync.Sync(outBdmv, new[] { o.Clip }, new[] { o.PlaylistFile }, L);
+                var cert = BackupSync.CopyCertificate(srcBdmv, r.OutputRoot, L);
+                if (synced > 0 || cert) L("盘内一致性：BACKUP / CERTIFICATE 已同步");
+            }
+            catch (Exception ex) { L("BACKUP/CERTIFICATE 同步失败：" + ex.Message); }
 
             if (Directory.Exists(backup)) Directory.Delete(backup, true);
             r.Ok = true;
