@@ -189,14 +189,15 @@ public static class BuildRunner
 
             if (o.Token.IsCancellationRequested) return Fail(r, "已取消");
             L($"重封装退出码 {exit}");
-            if (exit != 0) return Fail(r, "重封装失败，退出码 " + exit);
-
-            P(96, "校验");
+            // 失败时也把报告打出来 —— 否则用户只看得到「退出码 2」，看不到真正原因（如 CLPI 结构非法）。
             if (File.Exists(reportPath))
             {
                 L("===== 构建报告 =====");
                 foreach (var line in File.ReadAllLines(reportPath)) L(line);
             }
+            if (exit != 0) return Fail(r, "重封装失败，退出码 " + exit);
+
+            P(96, "校验");
 
             // 盘内一致性收尾：改过的 CLIPINF/PLAYLIST 同步到 BDMV\BACKUP；源盘 CERTIFICATE 带到成品根目录
             try

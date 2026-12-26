@@ -574,8 +574,13 @@ public static class BdmvWriter
 
         int delta = -removed * 24;
         var outBytes = new List<byte>(b.Length + delta);
+        // ProgramInfo 结尾到 CPI 之间可能有对齐填充（如 178 字节的 ProgramInfo 后有 2 字节 00）。
+        // 必须原样保留：否则内容整体前移、而地址按 +24/-24 算 → CPI 指针错位（解析报 EP_map 头越界）。
+        int gapStart = progAddr + 4 + progLen;
+        int gapLen = Math.Max(0, cpiAddr - gapStart);
         for (int i = 0; i < progAddr; i++) outBytes.Add(b[i]);
         outBytes.AddRange(progBytes);
+        for (int i = gapStart; i < gapStart + gapLen; i++) outBytes.Add(b[i]);
         for (int i = cpiAddr; i < b.Length; i++) outBytes.Add(b[i]);
 
         var result = outBytes.ToArray();
@@ -719,8 +724,13 @@ public static class BdmvWriter
         W32(progBytes, 0, progLen + 24);
 
         var outBytes = new List<byte>(b.Length + 24);
+        // ProgramInfo 结尾到 CPI 之间可能有对齐填充（如 178 字节的 ProgramInfo 后有 2 字节 00）。
+        // 必须原样保留：否则内容整体前移、而地址按 +24/-24 算 → CPI 指针错位（解析报 EP_map 头越界）。
+        int gapStart = progAddr + 4 + progLen;
+        int gapLen = Math.Max(0, cpiAddr - gapStart);
         for (int i = 0; i < progAddr; i++) outBytes.Add(b[i]);
         outBytes.AddRange(progBytes);
+        for (int i = gapStart; i < gapStart + gapLen; i++) outBytes.Add(b[i]);
         for (int i = cpiAddr; i < b.Length; i++) outBytes.Add(b[i]);
 
         var result = outBytes.ToArray();
@@ -783,8 +793,13 @@ public static class BdmvWriter
         W32(progBytes, 0, progLen + entrySize);
 
         var outBytes = new List<byte>(b.Length + entrySize);
+        // ProgramInfo 结尾到 CPI 之间可能有对齐填充（如 178 字节的 ProgramInfo 后有 2 字节 00）。
+        // 必须原样保留：否则内容整体前移、而地址按 +24/-24 算 → CPI 指针错位（解析报 EP_map 头越界）。
+        int gapStart = progAddr + 4 + progLen;
+        int gapLen = Math.Max(0, cpiAddr - gapStart);
         for (int i = 0; i < progAddr; i++) outBytes.Add(b[i]);
         outBytes.AddRange(progBytes);
+        for (int i = gapStart; i < gapStart + gapLen; i++) outBytes.Add(b[i]);
         for (int i = cpiAddr; i < b.Length; i++) outBytes.Add(b[i]);
 
         var result = outBytes.ToArray();

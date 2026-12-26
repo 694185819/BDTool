@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.Text;
 
 namespace BDTool.Engine;
@@ -160,6 +160,52 @@ public static partial class SelfTest
             Must(m.RecordingRate == 6000000, $"TS_recording_rate 应保留 6000000，实际 {m.RecordingRate}");
             Must(m.SourcePackets == (uint)scan.TotalPackets, $"source_packets 应为 {scan.TotalPackets}，实际 {m.SourcePackets}");
             Must(m.ClipMarkLength == 14, $"ClipMark 应原样保留 14 字节，实际 {m.ClipMarkLength}");
+        });
+
+        c.Item("O4b CLPI 对齐填充：ProgramInfo 后带 00 填充（如 178 字节后 2 字节）时，追加流后 CPI 仍可解析", () =>
+        {
+            // 死亡诗社/移动的急救室 这类盘的 CLPI：ProgramInfo 长度不是 4 的倍数，后面补 2 字节 00 再放 CPI。
+            // 旧实现把 ProgramInfo 与新流直接拼在 CPI 前，没有保留这 2 字节 → CPI 指针错位，
+            // 重建时 ClpiFile.Parse 报「EP_map 头越界」。本测试锁住这个场景。
+            var padStream = new TestCpiStream { Pid = VideoPid, Coding = 0x1B, EpStreamType = 1 };
+            var padScan = scan.Entries[VideoPid];
+            for (int i = 0; i < padScan.Count; i++)
+                padStream.Fines.Add((Floor512(padScan[i].Pts), i + 7, 1, false));
+
+            var baseClpi = Path.Combine(tempDir, "O4b_base.clpi");
+            File.WriteAllBytes(baseClpi, BuildTestClpi(new[] { padStream }, 6000000, 5,
+                                                       new[] { (presentationStart: 524280u, presentationEnd: 236550695u) }));
+
+            static uint G32(byte[] a, int o) => (uint)((a[o] << 24) | (a[o + 1] << 16) | (a[o + 2] << 8) | a[o + 3]);
+            static void P32(byte[] a, int o, uint v)
+            {
+                a[o] = (byte)(v >> 24); a[o + 1] = (byte)(v >> 16); a[o + 2] = (byte)(v >> 8); a[o + 3] = (byte)v;
+            }
+
+            var bb = File.ReadAllBytes(baseClpi);
+            int progA = (int)G32(bb, 12), cpiA = (int)G32(bb, 16), markA = (int)G32(bb, 20), extA = (int)G32(bb, 24);
+            int gapAt = progA + 4 + (int)G32(bb, progA);
+            Must(gapAt == cpiA, "测试前提：BuildTestClpi 的 ProgramInfo 与 CPI 应首尾相接");
+
+            // 在 ProgramInfo 与 CPI 之间插入 2 字节 00 填充，并把 CPI / ClipMark / Extension 地址 +2
+            var padded = new byte[bb.Length + 2];
+            Array.Copy(bb, 0, padded, 0, gapAt);
+            Array.Copy(bb, gapAt, padded, gapAt + 2, bb.Length - gapAt);
+            P32(padded, 16, (uint)(cpiA + 2));
+            P32(padded, 20, (uint)(markA + 2));
+            if (extA > 0) P32(padded, 24, (uint)(extA + 2));
+            var paddedPath = Path.Combine(tempDir, "O4b_padded.clpi");
+            File.WriteAllBytes(paddedPath, padded);
+            Must(ClpiFile.Parse(paddedPath).Cpi.Count == 1, "带 2 字节填充的 CLPI 应可解析");
+
+            // 追加一条音轨流（ProgramInfo +24 → 又会出现新的填充），之后必须仍能解析
+            var outPath = Path.Combine(tempDir, "O4b_out.clpi");
+            BdmvWriter.AppendAudioToClpi(paddedPath, outPath, 0x1103, "chi", 2, 48000, 0x81);
+            var mo = ClpiFile.Parse(outPath);
+            Must(mo.Programs.Count == 1 && mo.Programs[0].Streams.Count == 2,
+                 $"追加后 ProgramInfo 应有 2 条流，实际 {mo.Programs[0].Streams.Count}");
+            Must(mo.Cpi.Count == 1, $"追加后 CPI 应仍可解析出 1 条 EP 流，实际 {mo.Cpi.Count}");
+            Must(mo.CpiAddress == cpiA + 2 + 24, $"CPI 地址应为 {cpiA + 2 + 24}，实际 {mo.CpiAddress}");
         });
 
         c.Item("O5 PTS 精确匹配失败必须报错（含 PID/PTS 上下文），不得就近取", () =>
@@ -385,9 +431,10 @@ public static partial class SelfTest
         foreach (var s in streams)
         {
             A16(s.Pid);
-            A8(5);                      // stream_coding_info 长度（coding_type + 4 字节属性）
+            A8(21);                     // stream_coding_info 长度 = 21（与零售盘一致 → 每项 24 字节）
             A8(s.Coding);
             A8(0x61); A8(0x30); A8(0); A8(0);
+            for (int i = 0; i < 16; i++) A8(0);   // 属性其余 16 字节（24 字节定长项）
         }
         int progLen = bytes.Count - progContentStart;
         bytes[progAt] = (byte)(progLen >> 24); bytes[progAt + 1] = (byte)(progLen >> 16);
