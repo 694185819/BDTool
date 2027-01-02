@@ -781,6 +781,8 @@ public partial class MainWindow : Window
         _currentPlaylist = null;
         _currentPi = null;
         _newTracks.Clear();
+        _lastBuildRoot = null;
+        BtnIso.IsEnabled = false;
         _treeRoot = null;
         _piNodes.Clear();
         _bdmvRoot = null;
@@ -901,6 +903,8 @@ public partial class MainWindow : Window
         switch (item.Tag)
         {
             case PlayItem pi:
+                if (item.Parent is not TreeViewItem { Tag: Playlist owner }) return;
+                _currentPlaylist = owner;
                 ShowPlayItem(pi);
                 break;
             case Playlist pl:
@@ -913,7 +917,7 @@ public partial class MainWindow : Window
     private void ShowPlayItem(PlayItem pi)
     {
         _currentPi = pi;
-        _currentPiIndex = _currentPlaylist?.PlayItems.IndexOf(pi) ?? 0;
+        _currentPiIndex = _currentPlaylist?.PlayItems.IndexOf(pi) ?? -1;
         UpdateClipText();
         Grid1.ItemsSource = pi.Streams;
         // 默认选中第一条轨道，让「提取选中轨道…」按钮可用
@@ -1578,6 +1582,16 @@ public partial class MainWindow : Window
 
         var path = dlg.FileName;
         bool isSup = path.EndsWith(".sup", StringComparison.OrdinalIgnoreCase);
+        if (isSup ? se.Kind != "字幕" || se.CodingType != 0x90 : se.Kind != "主音轨")
+        {
+            LogLine("仅支持以 SUP 替换普通 PGS 字幕，或以音频替换主音轨");
+            return;
+        }
+        if (se.Marked || _newTracks.Any(x => x.Replaces == se))
+        {
+            LogLine($"轨道 {se.PidText} 已标记删除或替换，请先撤销原操作");
+            return;
+        }
         var lang = LanguageDetect.Detect(path);
         SupFile? sup = isSup ? SupFile.Load(path) : null;
 
@@ -1587,7 +1601,7 @@ public partial class MainWindow : Window
             MediaKind = isSup ? "字幕" : "音轨",
             FileSize = new FileInfo(path).Length,
             Language = lang,
-            TargetPid = se.Pid,
+            Replaces = se,
             Sup = sup,
             SupWidth = sup?.Width ?? 0,
             SupHeight = sup?.Height ?? 0,
@@ -1601,8 +1615,6 @@ public partial class MainWindow : Window
         };
 
         _newTracks.Add(t);
-        se.Marked = true;
-        Grid1.Items.Refresh();
         LogLine(L.T("log.replaced", se.Pid, L.Display(se.Kind), t.FileName, lang));
     }
 
@@ -1624,7 +1636,9 @@ public partial class MainWindow : Window
         var outRoot = dlg.FolderName;
         WriteSetting("LastOutput", outRoot);
 
-        var remove = _currentPi.Streams.Where(s => s.Marked).Select(s => s.Pid).ToHashSet();
+        HashSet<ushort> remove;
+        try { remove = NewTrack.Removals(_currentPi, _newTracks); }
+        catch (InvalidOperationException ex) { LogLine(ex.Message); return; }
 
         if (remove.Count == 0 && _newTracks.Count == 0)
         {
@@ -1649,8 +1663,8 @@ public partial class MainWindow : Window
                 var used = _currentPi.Streams.Select(s => s.Pid).ToHashSet();
                 foreach (var x in tracks) used.Add(x.Pid);
                 ushort b = t.IsSubtitle ? (ushort)0x12A0 : (ushort)0x1100;
-                pid = b;
                 for (int i = 0; i < 32; i++) { if (!used.Contains((ushort)(b + i))) { pid = (ushort)(b + i); break; } }
+                if (pid == 0) { LogLine("没有空闲 PID，已中止构建"); return; }
             }
             var langCode = (t.Language ?? "").Trim().ToLowerInvariant();
             if (langCode.Length != 3)
@@ -1706,7 +1720,8 @@ public partial class MainWindow : Window
 
         _cts = new CancellationTokenSource();
         o.Token = _cts.Token;
-        _lastBuildRoot = outRoot;
+        _lastBuildRoot = null;
+        BtnIso.IsEnabled = false;
         BtnBuild.IsEnabled = false;
         BtnCancel.IsEnabled = true;
         Bar.Value = 0;

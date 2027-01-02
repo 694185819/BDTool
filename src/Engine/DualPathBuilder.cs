@@ -87,6 +87,15 @@ public static class DualPathBuilder
         return r;
     }
 
+    // 3D 路径当前不支持同 PID 替换。先检查原始请求，防止过滤新增项后只剩删除。
+    internal static void CheckReplacement(IEnumerable<TrackSpec> tracks, HashSet<ushort>? remove)
+    {
+        if (remove == null || remove.Count == 0) return;
+        foreach (var t in tracks)
+            if (t != null && t.Pid != 0 && remove.Contains(t.Pid))
+                throw new InvalidDataException($"3D 双路暂不支持同 PID 替换 0x{t.Pid:X4}，未执行删除");
+    }
+
     // ================= 主流程 =================
 
     private static void BuildCore(string sourceBdmv, string workBdmv, string playlistName,
@@ -119,18 +128,16 @@ public static class DualPathBuilder
         foreach (var pi in playlist.PlayItems)
             foreach (var s in pi.Streams) existingPids.Add(s.Pid);
 
+        CheckReplacement(tracks, remove);
         var specs = NormalizeTracks(tracks, newPidBase, existingPids, r, log);
+        if (specs.Count != tracks.Count)
+            throw new InvalidDataException("3D 双路有素材缺失或 PID 冲突，已中止整项操作");
 
         var removeSet = remove == null ? new HashSet<ushort>() : new HashSet<ushort>(remove);
         foreach (var pid in removeSet.Where(p => !existingPids.Contains(p)).ToList())
         {
             removeSet.Remove(pid);
             Warn(r, log, $"要删除的 PID 0x{pid:X4} 不在播放列表 {playlistName} 的流表里，已忽略");
-        }
-        foreach (var pid in removeSet.Where(p => specs.Any(s => s.Pid == p)).ToList())
-        {
-            removeSet.Remove(pid);
-            Warn(r, log, $"PID 0x{pid:X4} 同时出现在“新增”和“删除”里，已按新增处理");
         }
 
         if (specs.Count == 0 && removeSet.Count == 0)
@@ -186,8 +193,7 @@ public static class DualPathBuilder
             var inputM2ts = File.Exists(srcM2ts) ? srcM2ts : (File.Exists(workM2ts) ? workM2ts : null);
             if (inputM2ts == null)
             {
-                Warn(r, log, $"clip {clip} 缺少 m2ts（源与工作目录都没有），已跳过");
-                continue;
+                throw new FileNotFoundException($"clip {clip} 缺少 m2ts，双路注入中止");
             }
 
             var srcSsif = Path.Combine(srcRoot, "STREAM", "SSIF", clip + ".ssif");

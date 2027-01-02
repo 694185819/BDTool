@@ -16,13 +16,31 @@ public sealed class NewTrack : INotifyPropertyChanged
     private string _ac3Path = "";
 
     public string FilePath { get; init; } = "";
-    public string FileName => Path.GetFileName(FilePath);
+    public string FileName => Replaces == null ? Path.GetFileName(FilePath)
+        : $"[{Replaces.PidText}] ← {Path.GetFileName(FilePath)}";
     public string MediaKind { get; init; } = "字幕";
     public bool IsSubtitle => MediaKind == KindSubtitle;
     public bool IsAudioPair => MediaKind == KindAudioPair;
     public long FileSize { get; init; }
     /// <summary>替换已有轨道时指定目标 PID；0 表示新增。</summary>
-    public ushort TargetPid { get; init; }
+    public StreamEntry? Replaces { get; init; }
+    public ushort TargetPid => Replaces?.Pid ?? 0;
+
+    // 删除标记只代表用户明确勾选的删除。替换的删除部分在构建时由仍在列表的替换项派生。
+    internal static HashSet<ushort> Removals(PlayItem pi, IEnumerable<NewTrack> tracks)
+    {
+        var remove = pi.Streams.Where(s => s.Marked).Select(s => s.Pid).ToHashSet();
+        foreach (var t in tracks)
+        {
+            if (t.Replaces is not { } original) continue;
+            if (!pi.Streams.Contains(original))
+                throw new InvalidOperationException($"替换 {original.PidText} 属于其他播放项，请返回原播放项或移除替换");
+            if (!remove.Add(original.Pid))
+                throw new InvalidOperationException($"轨道 {original.PidText} 被重复替换或同时勾选删除");
+        }
+        return remove;
+    }
+
     public string Resolution { get; init; } = "";
     public string FrameRateText { get; init; } = "";
     public string DurationText { get; init; } = "";

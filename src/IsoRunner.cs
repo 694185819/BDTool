@@ -7,8 +7,7 @@ namespace BDTool;
 
 /// <summary>
 /// 生成 UDF 2.50 的蓝光 ISO，并独立校验 UDF 版本。
-/// 后端：默认先用自写 UDF（<see cref="UdfWriter"/>，不依赖 ImgBurn），
-/// 失败自动回退 ImgBurn；也可在作业文件里用 BACKEND=udf|imgburn 指定。
+/// 自动模式优先 ImgBurn，其次 IMAPI2。显式选择自写 UDF 时可回退 ImgBurn。
 /// </summary>
 public static class IsoRunner
 {
@@ -29,6 +28,17 @@ public static class IsoRunner
         internal bool ForceUdfFailure;
         /// <summary>自检用：覆盖 ImgBurn 路径（可指向不存在的文件以验证回退失败提示）。</summary>
         internal string? ImgBurnPathOverride;
+
+        internal Options Stage(string path)
+        {
+            var copy = (Options)MemberwiseClone();
+            copy.IsoPath = path;
+            copy.Progress = (pct, message) =>
+            {
+                if (pct < 100) Progress?.Invoke(pct, message);
+            };
+            return copy;
+        }
     }
 
     public sealed class Result
@@ -63,7 +73,62 @@ public static class IsoRunner
         };
     }
 
+    // 命令行报告在失败时也要写，必须先排除与镜像、作业文件及盘内路径冲突。
+    internal static void ValidateJobPaths(string root, string iso, string report, string job)
+    {
+        if (new[] { root, iso, report, job }.Any(string.IsNullOrWhiteSpace))
+            throw new InvalidDataException("ISO 作业缺少必要路径");
+        var output = DiscOutput.Physical(iso);
+        var log = DiscOutput.Physical(report);
+        var input = DiscOutput.Physical(job);
+        if (log.Equals(output, StringComparison.OrdinalIgnoreCase)
+            || input.Equals(output, StringComparison.OrdinalIgnoreCase)
+            || input.Equals(log, StringComparison.OrdinalIgnoreCase)
+            || DiscOutput.Contains(DiscOutput.Physical(root), log)
+            || (File.Exists(log) && (File.GetAttributes(log) & FileAttributes.ReparsePoint) != 0))
+            throw new InvalidDataException("ISO 作业、镜像和报告路径必须分开，报告须在成品目录之外");
+    }
+
     public static Result Run(Options o)
+    {
+        string? work = null;
+        try
+        {
+            o.Token.ThrowIfCancellationRequested();
+            var final = Path.GetFullPath(o.IsoPath);
+            var parent = Path.GetDirectoryName(final) ?? throw new IOException("ISO 输出路径无效");
+            if (DiscOutput.Contains(DiscOutput.Physical(o.RootFolder), DiscOutput.Physical(parent)))
+                throw new IOException("ISO 不能输出到成品目录内部");
+            if (!Directory.Exists(Path.Combine(o.RootFolder, "BDMV")))
+                throw new DirectoryNotFoundException("源目录下没有 BDMV");
+            if (Directory.Exists(final)) throw new IOException("ISO 输出路径指向目录");
+            bool replaceExisting = File.Exists(final);
+
+            // 同卷临时目录也隔离了 ImgBurn 的 .log/.mds。旧文件只在验证成功后替换。
+            var path = Path.Combine(parent, ".bdtool-iso-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(path);
+            work = path;
+            var staged = Path.Combine(work, "image.iso");
+            var result = RunStaged(o.Stage(staged));
+            if (!result.Ok) return result;
+            o.Token.ThrowIfCancellationRequested();
+            File.Move(staged, final, overwrite: replaceExisting);
+            try { o.Progress?.Invoke(100, "完成"); } catch { /* 已提交 */ }
+            return result;
+        }
+        catch (OperationCanceledException) { return new Result { Summary = "已取消" }; }
+        catch (Exception ex) { return new Result { Summary = ex.Message }; }
+        finally
+        {
+            if (work != null)
+            {
+                try { Directory.Delete(work, recursive: true); }
+                catch (Exception ex) { o.Log?.Invoke($"未能清理临时目录 {work}：{ex.Message}"); }
+            }
+        }
+    }
+
+    private static Result RunStaged(Options o)
     {
         var r = new Result();
         void L(string s) => o.Log?.Invoke(s);
@@ -109,21 +174,9 @@ public static class IsoRunner
                 Directory.CreateDirectory(cert);
                 File.WriteAllBytes(Path.Combine(cert, "BACKUP"), new byte[1]);
                 L("已补建 CERTIFICATE\\BACKUP（光盘识别所需）");
-                // 成品根目录只保留 BDMV / CERTIFICATE，清掉构建报告等杂物
-                foreach (var stray in new[] { "build_report.txt" })
-                {
-                    var p = Path.Combine(o.RootFolder, stray);
-                    if (File.Exists(p)) { File.Delete(p); L("已从根目录移除 " + stray); }
-                }
             }
 
-            if (File.Exists(o.IsoPath)) File.Delete(o.IsoPath);
-            var log = Path.Combine(Path.GetTempPath(), "bdtool_imgburn_" + Environment.ProcessId + ".log");
-            if (File.Exists(log)) File.Delete(log);
-            var strayIsoLog = o.IsoPath + ".log";
-            var strayMds = Path.ChangeExtension(o.IsoPath, ".mds");   // ImgBurn 生成的是 名字.mds
-            if (File.Exists(strayIsoLog)) { try { File.Delete(strayIsoLog); } catch { } L("已移除遗留的 ISO 日志"); }
-
+            var log = Path.Combine(Path.GetDirectoryName(o.IsoPath)!, "imgburn.log");
             var backend = NormalizeBackend(o.Backend);
             // 实测：自研 UDF 写入器产出的镜像，部分播放器/CD2 会判为"无法识别的文件格式"；
             // 有 ImgBurn 时 auto 直接走 ImgBurn（卷标仍用 BDAREA）
@@ -174,6 +227,7 @@ public static class IsoRunner
                 catch (Exception ex) when (!o.Token.IsCancellationRequested)
                 {
                     udfError = ex.Message;
+                    File.Delete(o.IsoPath); // 仅删除本次失败的临时镜像
                     L("⚠ UDF 后端失败：" + ex.Message);
                     L("回退 ImgBurn 后端…");
                 }
@@ -217,7 +271,7 @@ public static class IsoRunner
                 {
                     if (o.Token.IsCancellationRequested)
                     {
-                        try { p.Kill(true); } catch { }
+                        try { p.Kill(true); p.WaitForExit(); } catch { }
                         break;
                     }
                     long cur = File.Exists(o.IsoPath) ? new FileInfo(o.IsoPath).Length : 0;
@@ -229,6 +283,7 @@ public static class IsoRunner
                     return r;
                 }
                 L($"ImgBurn 退出码 {p.ExitCode}");
+                if (p.ExitCode != 0) throw new IOException($"ImgBurn 退出码 {p.ExitCode}");
             }
 
             if (!File.Exists(o.IsoPath)) throw new IOException("ISO 未生成");
@@ -244,9 +299,6 @@ public static class IsoRunner
                 if (line != null) L("ImgBurn: " + line[(line.IndexOf('I') + 1)..].Trim());
                 try { File.Delete(log); } catch { }   // 临时日志用完即删
             }
-
-            foreach (var stray in new[] { strayIsoLog, strayMds }) { try { if (File.Exists(stray)) File.Delete(stray); } catch { } }
-
 
             r.Ok = true;
             r.Backend = "imgburn";
@@ -293,7 +345,8 @@ public static class IsoRunner
             ids.Add(Encoding.ASCII.GetString(buf, 1, 5));
         }
         L("UDF 标识: " + string.Join(" → ", ids));
-        if (!ids.Contains("NSR03")) throw new InvalidDataException("UDF 版本不是 2.00 以上");
+        if (fs.Length % 2048 != 0 || !ids.SequenceEqual(new[] { "BEA01", "NSR03", "TEA01" }))
+            throw new InvalidDataException("ISO 扇区未对齐或 UDF 卷识别序列不完整");
     }
 
     private static string Gb(long bytes) => (bytes / 1024.0 / 1024 / 1024).ToString("F2") + " GB";

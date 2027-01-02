@@ -140,33 +140,39 @@ public static class GuiTasks
         {
             if (!Directory.Exists(srcBdmv)) throw new InvalidDataException("源 BDMV 不存在：" + srcBdmv);
             if (!File.Exists(mplsPath)) throw new InvalidDataException("播放列表不存在：" + mplsPath);
+            var expected = Path.Combine(srcBdmv, "PLAYLIST", Path.GetFileName(mplsPath));
+            if (!Path.GetExtension(mplsPath).Equals(".mpls", StringComparison.OrdinalIgnoreCase)
+                || !DiscOutput.Physical(expected).Equals(DiscOutput.Physical(mplsPath), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("所选播放列表不属于当前源盘，请重新选择");
             if (!File.Exists(supPath)) throw new InvalidDataException("字幕 SUP 不存在：" + supPath);
 
-            var root = string.IsNullOrWhiteSpace(job.OutputRoot)
-                ? Path.Combine(Path.GetDirectoryName(srcBdmv) ?? ".", "肉酱盘成品_" + DateTime.Now.ToString("yyyyMMdd_HHmm"))
-                : Path.GetFullPath(job.OutputRoot);
-            Directory.CreateDirectory(root);
-            var outBdmv = Path.Combine(root, "BDMV");
-            r.OutputBdmv = outBdmv;
-
-            // 输出目录不能就是源盘（会边读边写同一批文件）
-            if (string.Equals(outBdmv.TrimEnd('\\', '/'), srcBdmv.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("输出目录与源 BDMV 相同，请换一个成品目录");
-            if (srcBdmv.StartsWith(outBdmv.TrimEnd('\\', '/') + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("源 BDMV 位于输出目录内部，请换一个成品目录");
-
-            // 0. 复制盘结构（保留上一版为 BDMV.old，失败可回滚）
-            var backup = outBdmv + ".old";
-            if (Directory.Exists(backup)) Directory.Delete(backup, true);
-            if (Directory.Exists(outBdmv))
+            token.ThrowIfCancellationRequested();
+            var chosen = string.IsNullOrWhiteSpace(job.OutputRoot)
+                ? Path.Combine(Path.GetDirectoryName(srcBdmv) ?? ".", "肉酱盘成品_" + DateTime.Now.ToString("yyyyMMdd_HHmmss"))
+                : job.OutputRoot;
+            using (var output = new DiscOutput(srcBdmv, chosen, Say))
             {
-                try { Directory.Move(outBdmv, backup); Say("已把上一版改名到 BDMV.old"); }
-                catch (Exception ex) { Say("备份旧版失败：" + ex.Message); }
-            }
-            Directory.CreateDirectory(outBdmv);
+                var outBdmv = output.Bdmv;
+                r.OutputBdmv = output.FinalBdmv;
+                Directory.CreateDirectory(outBdmv);
+                Say($"成品目录：{output.Root}");
+                // 拆分后才知道哪些片段有数据。不能给没有对应字幕流的 PI 登记新 PID。
+                var playlist = MplsParser.Parse(mplsPath);
+                if (playlist.PlayItems.Any(pi => pi.Clip.Length != 5 || !pi.Clip.All(char.IsAsciiDigit)))
+                    throw new InvalidDataException("播放列表中的片段编号无效");
+                if (playlist.PlayItems.Any(pi => pi.Streams.Any(s => s.Pid == job.Pid)))
+                    throw new InvalidDataException($"PID 0x{job.Pid:X4} 已被占用，请选择空闲 PID");
+                var supDir = Path.Combine(output.Work, "_sup");
+                Say(L.T("log.branchSplit", Path.GetFileName(mplsPath), Path.GetFileName(supPath)));
+                var slices = PlaylistInjection.SplitByClip(mplsPath, supPath, supDir, s => Say("  " + s));
+                if (slices.Count == 0) throw new InvalidDataException("字幕没有落在任何 clip 内，未执行注入");
+                var covered = slices.Select(s => s.Clip).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var missing = playlist.PlayItems.Select(pi => pi.Clip).Where(id => !covered.Contains(id)).Distinct().ToArray();
+                if (missing.Length > 0)
+                    throw new InvalidDataException($"片段 {string.Join(", ", missing)} 没有字幕，不能给全部播放项追加同一条字幕流");
+                r.ClipCount = slices.Count;
+                token.ThrowIfCancellationRequested();
 
-            try
-            {
                 long srcTotal = 0;
                 foreach (var f in Directory.GetFiles(srcBdmv, "*", SearchOption.AllDirectories))
                     srcTotal += new FileInfo(f).Length;
@@ -174,32 +180,24 @@ public static class GuiTasks
                 Prog(0, "复制盘结构");
 
                 var rc = RunProcess("robocopy",
-                    $"\"{srcBdmv}\" \"{outBdmv}\" /E /NFL /NDL /NJH /NJS /NP",
+                    $"\"{srcBdmv}\" \"{outBdmv}\" /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NP",
                     log, token,
                     () => srcTotal <= 0 ? 100 : (int)Math.Min(100, DirSize(outBdmv) * 100 / srcTotal),
                     (p, _) => Prog(p * 25 / 100, $"复制盘结构 {p}%"));
-                if (token.IsCancellationRequested) { r.Summary = "已取消"; CleanupFailed(outBdmv, backup); return r; }
-                if (rc > 7) throw new IOException($"robocopy 复制盘结构失败，退出码 {rc}");
+                if (token.IsCancellationRequested) { r.Summary = "已取消"; return r; }
+                if (rc < 0 || rc > 7) throw new IOException($"robocopy 复制盘结构失败，退出码 {rc}");
                 Say(L.T("log.branchCopyDone", rc));
                 Prog(25, "复制盘结构 100%");
-
-                // 1. 拆分字幕（--split 等价）：每个 clip 一个 SUP，时间换算成 clip 内绝对 PTS
-                var supDir = Path.Combine(root, "_sup");
-                Say(L.T("log.branchSplit", Path.GetFileName(mplsPath), Path.GetFileName(supPath)));
-                Prog(28, "拆分字幕");
-                var slices = PlaylistInjection.SplitByClip(mplsPath, supPath, supDir, s => Say("  " + s));
-                if (slices.Count == 0) throw new InvalidDataException("字幕没有落在任何 clip 内，未执行注入");
-                r.ClipCount = slices.Count;
 
                 // 2. 逐 clip 注入（--injectclips 等价）：基准 PTS 传 0（split 已写入 clip 内绝对 PTS）；
                 //    排期位移按 clip 实测 ATS/PTS 对齐（部分盘 PTS×300 与源 ATS 差整数个 ATS 回绕周期）
                 var injected = new List<string>();
                 for (int i = 0; i < slices.Count; i++)
                 {
-                    if (token.IsCancellationRequested) { r.Summary = "已取消"; CleanupFailed(outBdmv, backup); return r; }
+                    if (token.IsCancellationRequested) { r.Summary = "已取消"; return r; }
                     var sl = slices[i];
                     var srcClip = Path.Combine(srcBdmv, "STREAM", sl.Clip + ".m2ts");
-                    if (!File.Exists(srcClip)) { Say($"✗ {sl.Clip}.m2ts 不存在，跳过"); continue; }
+                    if (!File.Exists(srcClip)) throw new IOException($"{sl.Clip}.m2ts 不存在");
                     var dstClip = Path.Combine(outBdmv, "STREAM", sl.Clip + ".m2ts");
                     var align = ClipPtAlignment.Compute(srcClip);
                     // PMT PID 从源 CLPI 的 ProgramInfo 读（读不到回退 0x0100），不再硬编码
@@ -226,11 +224,11 @@ public static class GuiTasks
                 var outMpls = Path.Combine(outBdmv, "PLAYLIST", mplsName);
                 for (int i = 0; i < injected.Count; i++)
                 {
-                    if (token.IsCancellationRequested) { r.Summary = "已取消"; CleanupFailed(outBdmv, backup); return r; }
+                    if (token.IsCancellationRequested) { r.Summary = "已取消"; return r; }
                     var clip = injected[i];
                     var m2ts = Path.Combine(outBdmv, "STREAM", clip + ".m2ts");
                     var clpi = Path.Combine(outBdmv, "CLIPINF", clip + ".clpi");
-                    if (!File.Exists(m2ts) || !File.Exists(clpi)) { Say($"✗ {clip} 缺 m2ts / clpi，跳过收尾"); continue; }
+                    if (!File.Exists(m2ts) || !File.Exists(clpi)) throw new IOException($"{clip} 缺 m2ts / clpi");
                     var tmp = clpi + ".pg";
                     BdmvWriter.AppendPgToClpi(clpi, tmp, job.Pid, lang);
                     var vids = ClpiFile.VideoPidsOf(clpi);        // 从 ProgramInfo 取全部视频 PID（多视频流盘也能覆盖）
@@ -249,7 +247,7 @@ public static class GuiTasks
                     int pis = MplsParser.Parse(outMpls).PlayItems.Count;
                     for (int i = 0; i < pis; i++)
                     {
-                        if (token.IsCancellationRequested) { r.Summary = "已取消"; CleanupFailed(outBdmv, backup); return r; }
+                        if (token.IsCancellationRequested) { r.Summary = "已取消"; return r; }
                         BdmvWriter.AppendPgToMpls(cur, tmpM, job.Pid, lang, i);
                         File.Copy(tmpM, cur, true);
                     }
@@ -259,28 +257,18 @@ public static class GuiTasks
                 }
                 else
                 {
-                    Say($"⚠ 成品里缺少 PLAYLIST/{mplsName}，只注入 clip，未改播放列表");
+                    throw new IOException($"成品缺少 PLAYLIST/{mplsName}");
                 }
 
-                // 盘内一致性：改过的 CLIPINF/PLAYLIST 同步到 BDMV\BACKUP；源盘 CERTIFICATE 带到成品根目录
-                try
-                {
-                    BackupSync.Sync(outBdmv, injected, new[] { Path.GetFileName(mplsPath) }, Say);
-                    BackupSync.CopyCertificate(srcBdmv, root, Say);
-                }
-                catch (Exception ex) { Say("BACKUP/CERTIFICATE 同步失败：" + ex.Message); }
-
-                if (Directory.Exists(backup)) Directory.Delete(backup, true);
+                BackupSync.Sync(outBdmv, injected, new[] { mplsName }, Say);
+                BackupSync.CopyCertificate(srcBdmv, output.Work, Say);
+                output.Publish(token);
                 Prog(100, "完成");
                 r.Ok = true;
                 r.Summary = L.T("log.branchDone", injected.Count, job.Pid, lang);
-                WriteBranchReport(root, job, injected, slices.Count, r.Summary);
+                r.ReportPath = output.Report;
+                WriteBranchReport(output, job, injected, slices.Count, r.Summary);
                 return r;
-            }
-            catch
-            {
-                CleanupFailed(outBdmv, backup);
-                throw;
             }
         }
         catch (Exception ex)
@@ -292,17 +280,7 @@ public static class GuiTasks
         }
     }
 
-    private static void CleanupFailed(string outBdmv, string backup)
-    {
-        try
-        {
-            if (Directory.Exists(outBdmv)) Directory.Delete(outBdmv, true);
-            if (Directory.Exists(backup)) Directory.Move(backup, outBdmv);
-        }
-        catch { /* 回滚失败不掩盖原始异常 */ }
-    }
-
-    private static void WriteBranchReport(string root, BranchJob job, List<string> clips, int totalSlices, string summary)
+    private static void WriteBranchReport(DiscOutput output, BranchJob job, List<string> clips, int totalSlices, string summary)
     {
         try
         {
@@ -315,10 +293,9 @@ public static class GuiTasks
             sb.AppendLine($"拆分段数  : {totalSlices} 个 clip 有字幕，注入 {clips.Count} 个 clip");
             foreach (var c in clips) sb.AppendLine("  已注入 " + c);
             sb.AppendLine("结果      : " + summary);
-            sb.AppendLine($"成品 BDMV : {Path.Combine(root, "BDMV")}");
+            sb.AppendLine($"成品 BDMV : {output.FinalBdmv}");
             sb.AppendLine("等价命令  : --split / --injectclips / --finish（PID / 语言 / SUP 与界面一致）");
-            var report = Path.Combine(root, "branch_injection_report.txt");
-            File.WriteAllText(report, sb.ToString(), new UTF8Encoding(false));
+            File.WriteAllText(output.Report, sb.ToString(), new UTF8Encoding(false));
         }
         catch { /* 报告写失败不影响成品 */ }
     }
@@ -350,7 +327,7 @@ public static class GuiTasks
         {
             if (token.IsCancellationRequested)
             {
-                try { p.Kill(true); } catch { }
+                try { p.Kill(true); p.WaitForExit(); } catch { }
                 break;
             }
             if (poll != null && report != null) report(poll(), "");

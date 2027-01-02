@@ -6,7 +6,7 @@ namespace BDTool.Engine;
 /// 构建后的盘内一致性收尾：
 ///   · 把被改写的 CLIPINF / PLAYLIST 文件同步到 BDMV\BACKUP（--check 的 BACKUP 项会逐字节比对）
 ///   · 把源盘根目录的 CERTIFICATE 一并带到成品目录（缺 CERTIFICATE 部分播放器/刻录工具判为不可识别）
-/// 失败不影响构建本身，只记日志。
+/// 复制异常交由构建任务处理，避免将不完整的目录发布成成品。
 /// </summary>
 public static class BackupSync
 {
@@ -25,6 +25,7 @@ public static class BackupSync
         catch (Exception ex)
         {
             log?.Invoke("[BACKUP] 同步失败：" + ex.Message);
+            throw;
         }
         return n;
     }
@@ -80,7 +81,7 @@ public static class BackupSync
         catch (Exception ex)
         {
             log?.Invoke("[CERTIFICATE] 复制失败：" + ex.Message);
-            return false;
+            throw;
         }
     }
 }

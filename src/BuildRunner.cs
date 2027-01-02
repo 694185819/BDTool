@@ -38,50 +38,31 @@ public static class BuildRunner
 
     public static Result Run(Options o)
     {
-        // BDFix 式策略：成品必须落在独立目录里；用户选的目录只当"容器"
-        var chosen = o.OutputRoot;
-        string root = chosen;
-        bool dirty = Directory.Exists(chosen) && Directory.EnumerateFileSystemEntries(chosen)
-            .Any(p => !Path.GetFileName(p).Equals("BDMV", StringComparison.OrdinalIgnoreCase)
-                   && !Path.GetFileName(p).Equals("CERTIFICATE", StringComparison.OrdinalIgnoreCase));
-        if (string.IsNullOrWhiteSpace(chosen) || dirty)
-        {
-            root = Path.Combine(string.IsNullOrWhiteSpace(chosen) ? "." : chosen,
-                                "成品_" + DateTime.Now.ToString("yyyyMMdd_HHmm"));
-            Directory.CreateDirectory(root);
-        }
-        var r = new Result { OutputBdmv = Path.Combine(root, "BDMV"), OutputRoot = root };
-        o.Log?.Invoke($"成品目录：{root}");
+        var r = new Result();
         void L(string s) => o.Log?.Invoke(s);
         void P(int pct, string msg) => o.Progress?.Invoke(Math.Clamp(pct, 0, 100), msg);
 
-        var srcBdmv = o.SourceBdmv;
-        var outBdmv = r.OutputBdmv;
-
-        // 多 PlayItem 播放列表（肉酱盘 / 循环式播放列表）：「开始构建」只改所选 PlayItem 的
-        // STN 与它引用到的 clip，会留下其余 PI 仍指向旧流的不一致 → 直接拒绝，
-        // 让用户改走「肉酱盘一键注入…」向导（或对单个 clip 用 --apply2）。
         try
         {
-            var plPre = MplsParser.Parse(Path.Combine(srcBdmv, "PLAYLIST", o.PlaylistFile));
-            if (plPre.PlayItems.Count > 1)
-                return Fail(r, $"播放列表 {o.PlaylistFile} 有 {plPre.PlayItems.Count} 个 PlayItem（多段/肉酱盘），"
-                             + "「开始构建」只按单段处理会留下不一致；请用「肉酱盘一键注入…」向导");
-        }
-        catch (Exception ex) { L("播放列表预检读取失败（继续）：" + ex.Message); }
+            o.Token.ThrowIfCancellationRequested();
+            var srcBdmv = Path.GetFullPath(o.SourceBdmv);
+            if (o.PlaylistFile != Path.GetFileName(o.PlaylistFile))
+                return Fail(r, "播放列表文件名无效");
+            var pl = MplsParser.Parse(Path.Combine(srcBdmv, "PLAYLIST", o.PlaylistFile));
+            if (pl.PlayItems.Count > 1)
+                return Fail(r, $"播放列表 {o.PlaylistFile} 有 {pl.PlayItems.Count} 个 PlayItem，请用「肉酱盘一键注入…」向导");
+            if (pl.PlayItems.Count != 1 || o.PiIndex != 0 ||
+                !string.Equals(pl.PlayItems[0].Clip, o.Clip, StringComparison.OrdinalIgnoreCase) ||
+                o.Clip.Length != 5 || !o.Clip.All(char.IsAsciiDigit))
+                return Fail(r, "播放列表与所选片段不一致，请重新选择");
+            if (o.Dual3D) DualPathBuilder.CheckReplacement(o.Tracks, o.Remove);
 
-        // 0. 上一次的产物改名备份，失败可回滚
-        var backup = outBdmv + ".old";
-        if (Directory.Exists(backup)) Directory.Delete(backup, true);
-        if (Directory.Exists(outBdmv))
-        {
-            try { Directory.Move(outBdmv, backup); L("已把上一版改名到 BDMV.old"); }
-            catch (Exception ex) { L("备份旧版失败：" + ex.Message); }
-        }
-        Directory.CreateDirectory(outBdmv);
-
-        try
-        {
+            using var output = new DiscOutput(srcBdmv, o.OutputRoot, L);
+            r.OutputRoot = output.Root;
+            r.OutputBdmv = output.FinalBdmv;
+            var outBdmv = output.Bdmv;
+            Directory.CreateDirectory(outBdmv);
+            L($"成品目录：{output.Root}");
             // 1. 复制结构（排除要被重封装的那个 clip）
             long srcTotal = 0;
             foreach (var f in Directory.GetFiles(srcBdmv, "*", SearchOption.AllDirectories))
@@ -91,12 +72,13 @@ public static class BuildRunner
             P(0, "复制盘结构");
 
             var rc = RunProcess("robocopy",
-                $"\"{srcBdmv}\" \"{outBdmv}\" /E /XF {o.Clip}.m2ts /NFL /NDL /NJH /NJS /NP",
+                $"\"{srcBdmv}\" \"{outBdmv}\" /E /R:2 /W:1 /XF {o.Clip}.m2ts /NFL /NDL /NJH /NJS /NP",
                 s => L(s), o.Token,
                 () => (int)(DirSize(outBdmv) * 100 / Math.Max(1, srcTotal)),
                 (p, _) => P(p * 30 / 100, $"复制盘结构 {p}%"));
 
             if (o.Token.IsCancellationRequested) return Fail(r, "已取消");
+            if (rc < 0 || rc >= 8) return Fail(r, $"复制盘结构失败，robocopy 退出码 {rc}");
             L($"复制完成（robocopy {rc}）");
             try
             {
@@ -110,7 +92,7 @@ public static class BuildRunner
             {
                 L("== 3D 双路注入模式 ==");
                 P(35, "3D 双路注入中");
-                var dualReport = o.OutputRoot.TrimEnd('\\', '/') + ".report.txt";
+                var dualReport = output.Report;
                 r.ReportPath = dualReport;
                 var dualLog = new StringBuilder();
                 var dr = DualPathBuilder.Build(srcBdmv, outBdmv, o.PlaylistFile, o.Tracks, 0x1200, o.Remove,
@@ -129,7 +111,11 @@ public static class BuildRunner
                 catch (Exception ex) { L("3D 双路报告写入失败：" + ex.Message); }
 
                 if (dr.Ok == 0) return Fail(r, "3D 双路注入失败");
-                if (Directory.Exists(backup)) Directory.Delete(backup, true);
+                BackupSync.Sync(outBdmv, new[] { o.Clip },
+                    Directory.EnumerateFiles(Path.Combine(outBdmv, "PLAYLIST"), "*.mpls")
+                        .Select(path => Path.GetFileName(path)), L);
+                BackupSync.CopyCertificate(srcBdmv, output.Work, L);
+                output.Publish(o.Token);
                 r.Ok = true;
                 r.Summary = dr.Is3D ? "3D 双路注入完成" : "单路注入完成";
                 P(100, "完成");
@@ -137,8 +123,8 @@ public static class BuildRunner
             }
 
             // 2. 写任务文件
-            var jobPath = Path.Combine(Path.GetTempPath(), "bdtool_job.txt");
-            var reportPath = o.OutputRoot.TrimEnd('\\', '/') + ".report.txt";   // 放在成品目录之外
+            var jobPath = Path.Combine(output.Work, "job.txt");
+            var reportPath = output.Report;
             r.ReportPath = reportPath;
             var lines = new List<string>
             {
@@ -199,21 +185,15 @@ public static class BuildRunner
 
             P(96, "校验");
 
-            // 盘内一致性收尾：改过的 CLIPINF/PLAYLIST 同步到 BDMV\BACKUP；源盘 CERTIFICATE 带到成品根目录
-            try
-            {
-                var synced = BackupSync.Sync(outBdmv, new[] { o.Clip }, new[] { o.PlaylistFile }, L);
-                var cert = BackupSync.CopyCertificate(srcBdmv, r.OutputRoot, L);
-                if (synced > 0 || cert) L("盘内一致性：BACKUP / CERTIFICATE 已同步");
-            }
-            catch (Exception ex) { L("BACKUP/CERTIFICATE 同步失败：" + ex.Message); }
-
-            if (Directory.Exists(backup)) Directory.Delete(backup, true);
+            BackupSync.Sync(outBdmv, new[] { o.Clip }, new[] { o.PlaylistFile }, L);
+            BackupSync.CopyCertificate(srcBdmv, output.Work, L);
+            output.Publish(o.Token);
             r.Ok = true;
             r.Summary = "构建完成";
             P(100, "完成");
             return r;
         }
+        catch (OperationCanceledException) { return Fail(r, "已取消"); }
         catch (Exception ex)
         {
             return Fail(r, ex.Message);
@@ -224,14 +204,7 @@ public static class BuildRunner
     {
         r.Ok = false;
         r.Summary = msg;
-        // 回滚：删掉半成品，恢复上一版
-        try
-        {
-            if (Directory.Exists(r.OutputBdmv)) Directory.Delete(r.OutputBdmv, true);
-            var backup = r.OutputBdmv + ".old";
-            if (Directory.Exists(backup)) Directory.Move(backup, r.OutputBdmv);
-        }
-        catch { }
+        // 预检阶段没有本次产物。进入构建后仅由 DiscOutput 清理私有目录。
         return r;
     }
 
@@ -262,7 +235,7 @@ public static class BuildRunner
         {
             if (token.IsCancellationRequested)
             {
-                try { p.Kill(true); } catch { }
+                try { p.Kill(true); p.WaitForExit(); } catch { }
                 break;
             }
             if (poll != null && report != null) report(poll(), "");

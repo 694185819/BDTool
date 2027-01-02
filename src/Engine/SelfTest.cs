@@ -132,6 +132,7 @@ public static partial class SelfTest
             RunClpi3d(c, tempDir);
             RunStructure(c, tempDir, kiki);
             RunUdf(c, tempDir);
+            RunOutputSafety(c, tempDir);
             RunCompat(c, tempDir, kiki);
             RunCompat2(c, tempDir);
             RunTrim(c, tempDir);

@@ -2233,9 +2233,23 @@ public partial class App : Application
         }
         if (e.Args.Length >= 2 && e.Args[0] == "--iso")
         {
-            var L = File.ReadAllLines(e.Args[1]);
-            var rep = L.Length > 3 ? L[3] : "iso_report.txt";
+            string[] L;
+            string rep;
+            try
+            {
+                L = File.ReadAllLines(e.Args[1]);
+                if (L.Length < 2) throw new InvalidDataException("ISO 作业缺少源目录或目标文件");
+                rep = L.Length > 3 ? L[3] : "iso_report.txt";
+                IsoRunner.ValidateJobPaths(L[0], L[1], rep, e.Args[1]);
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(ex.Message);
+                Shutdown(2);
+                return;
+            }
             var sb = new StringBuilder();
+            bool ok = false;
             try
             {
                 // 作业文件第 5 行起可选 KEY=VALUE（如 BACKEND=udf|imgburn），旧作业文件（只有 4 行）不受影响
@@ -2250,7 +2264,7 @@ public partial class App : Application
                         backend = line[(eq + 1)..].Trim();
                 }
                 if (backend.Length > 0 && backend is not ("auto" or "udf" or "imgburn" or "imapi2" or "bdmv2iso"))
-                    sb.AppendLine($"⚠ 无法识别的 BACKEND={backend}，按 auto（先自写 UDF，失败回退 ImgBurn）处理");
+                    sb.AppendLine($"⚠ 无法识别的 BACKEND={backend}，按 auto（优先 ImgBurn，否则 IMAPI2）处理");
                 var r = IsoRunner.Run(new IsoRunner.Options
                 {
                     RootFolder = L[0],
@@ -2259,14 +2273,20 @@ public partial class App : Application
                     Backend = backend,
                     Log = s => sb.AppendLine(s),
                 });
+                ok = r.Ok;
                 sb.AppendLine(r.Ok ? $"完成：{r.Summary}" : $"失败：{r.Summary}");
             }
             catch (Exception ex)
             {
                 sb.AppendLine("ERROR: " + ex);
             }
-            WriteReport(rep, sb.ToString());
-            Shutdown(0);
+            try { WriteReport(rep, sb.ToString()); }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("ISO 报告写入失败：" + ex.Message);
+                ok = false;
+            }
+            Shutdown(ok ? 0 : 2);
             return;
         }
 
