@@ -1855,7 +1855,7 @@ public partial class App : Application
         // 盘体检： BDTool.exe --check <BDMV目录> <报告> [--deep]
         // 一次汇总文件完整性 / 结构一致性 / EP_map / PMT / 3D 交织 / 扩展段 / 章节 / BACKUP / CERTIFICATE /
         // TrueHD / 盘型检查，输出人类可读的结构化结论与可执行建议；--deep = EP_map 全扫 + SSIF 逐包 + TrueHD 逐帧。
-        // 退出码：0 = 没有错误（可刻盘，警告不影响播放），2 = 发现错误。
+        // 退出码：0 = 未发现错误（仍需查看警告和跳过项），2 = 发现错误。
         if (e.Args.Length >= 3 && e.Args[0] == "--check")
         {
             var sbC = new StringBuilder();

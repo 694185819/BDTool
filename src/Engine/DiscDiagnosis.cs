@@ -216,8 +216,8 @@ public static class DiscDiagnosis
         return result;
     }
 
-    /// <summary>在已解析的播放列表中挑选主播放列表：含视频流且总时长最长。</summary>
-    private static Playlist? FindMainPlaylist(List<Playlist> playlists, string bdmvDir)
+    /// <summary>在已解析的播放列表中挑选主播放列表：按主视频列表中的去重片段总大小排序，同权重时优先时长较长者。</summary>
+    internal static Playlist? FindMainPlaylist(List<Playlist> playlists, string bdmvDir)
     {
         Playlist? main = null;
         double bestWeight = -1;
@@ -225,7 +225,7 @@ public static class DiscDiagnosis
         foreach (var pl in playlists)
         {
             var hasVideo = pl.PlayItems.Any(pi =>
-                pi.Streams.Any(s => s.Kind.Contains("视频", StringComparison.Ordinal)));
+                pi.Streams.Any(s => s.Kind == "主视频"));
             if (!hasVideo) continue;
 
             // 权重 = 播放列表引用到的不同 clip 的文件大小合计。

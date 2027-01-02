@@ -51,7 +51,11 @@ public partial class MainWindow : Window
         GridNew.ItemsSource = _newTracks;
         InitializeLanguageCombo();
         L.LanguageChanged += OnLanguageChanged;
-        Closed += (_, _) => L.LanguageChanged -= OnLanguageChanged;
+        Closed += (_, _) =>
+        {
+            L.LanguageChanged -= OnLanguageChanged;
+            if (_cts == null) foreach (var path in _converted) SubtitleJob.Clean(path);
+        };
         ApplyLanguage();
         InitIsoBackend();
 
@@ -893,7 +897,11 @@ public partial class MainWindow : Window
 
         LogLine("");
         LogLine(L.T("log.loadDone", ok, fail));
-        if (_treeRoot.Items.Count > 0 && _treeRoot.Items[0] is TreeViewItem first) first.IsSelected = true;
+        var nodes = _treeRoot.Items.OfType<TreeViewItem>().Where(n => n.Tag is Playlist { PlayItems.Count: > 0 }).ToList();
+        var main = DiscDiagnosis.FindMainPlaylist(nodes.Select(n => (Playlist)n.Tag).ToList(), bdmv);
+        var selected = main == null ? nodes.FirstOrDefault() : nodes.First(n => ReferenceEquals(n.Tag, main));
+        if (selected != null) selected.IsSelected = true;
+        if (main != null) LogLine(L.T("log.mainCandidate", main.Name));
     }
 
     private void Tree_Selected(object sender, RoutedPropertyChangedEventArgs<object> e)
@@ -910,6 +918,14 @@ public partial class MainWindow : Window
             case Playlist pl:
                 _currentPlaylist = pl;
                 if (pl.PlayItems.Count > 0) ShowPlayItem(pl.PlayItems[0]);
+                else
+                {
+                    _currentPi = null;
+                    _currentPiIndex = -1;
+                    Grid1.ItemsSource = null;
+                    BtnExtract.IsEnabled = false;
+                    UpdateClipText();
+                }
                 break;
         }
     }
@@ -941,7 +957,7 @@ public partial class MainWindow : Window
 
     // ---------- 新增轨道 ----------
 
-    /// <summary>调用 sub2sup 把各种字幕格式转成 PGS（UHD 配置）。</summary>
+    /// <summary>调用 sub2sup 把各种字幕格式转成 PGS（按主视频选择配置）。</summary>
     private async void BtnConvert_Click(object sender, RoutedEventArgs e)
     {
         var dlg = new OpenFileDialog
@@ -955,8 +971,12 @@ public partial class MainWindow : Window
     }
 
     /// <summary>把 .ass / .srt 等字幕转成 PGS（sub2sup），成功后再作为新增字幕轨道加入。</summary>
+    private readonly List<string> _converted = new();
+
     private async Task ConvertAndAddSub(string input)
     {
+        var target = _currentPi;
+        var source = _bdmvRoot;
         var srcRoot = ReadSetting("Sub2SupSrc") ?? @"C:\BDTool\sub2sup\sub2sup-main\src";
         if (!Directory.Exists(srcRoot))
         {
@@ -973,14 +993,13 @@ public partial class MainWindow : Window
                 1 => 23.976, 2 => 24, 3 => 25, 4 => 29.97, 6 => 50, 7 => 59.94, _ => 23.976
             };
 
-        var outSup = Path.Combine(Path.GetTempPath(),
-            Path.GetFileNameWithoutExtension(input) + ".uhd.sup");
-
+        var (profile, brightness) = SubtitleJob.Profile(v);
         LogLine("");
-        LogLine(L.T("log.sub2supCall", Path.GetFileName(input), fps));
-
+        LogLine(L.T("log.sub2supCall", Path.GetFileName(input), fps, profile + " / Y=" + brightness));
+        string? outSup = null;
         try
         {
+            outSup = SubtitleJob.CreateOutput(input);
             var psi = new System.Diagnostics.ProcessStartInfo("py")
             {
                 UseShellExecute = false,
@@ -992,8 +1011,8 @@ public partial class MainWindow : Window
             {
                 "-3", "-m", "sub2sup", "--cli", input,
                 "--out", outSup,
-                "--profile", "uhd",
-                "--hdr-target", "140",
+                "--profile", profile,
+                "--hdr-target", brightness,
                 "--fps", fps.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture),
                 "--verify",
             }) psi.ArgumentList.Add(a);
@@ -1003,14 +1022,18 @@ public partial class MainWindow : Window
             var log = new System.Text.StringBuilder();
             using var p = System.Diagnostics.Process.Start(psi);
             if (p == null) { LogLine(L.T("log.pythonFail")); return; }
-            p.OutputDataReceived += (_, ev) => { if (ev.Data != null) log.AppendLine(ev.Data); };
-            p.ErrorDataReceived += (_, ev) => { if (ev.Data != null) log.AppendLine(ev.Data); };
-            p.BeginOutputReadLine();
-            p.BeginErrorReadLine();
-            await Task.Run(() => p.WaitForExit());
-
-            if (!File.Exists(outSup))
+            var stdout = p.StandardOutput.ReadToEndAsync();
+            var stderr = p.StandardError.ReadToEndAsync();
+            await p.WaitForExitAsync();
+            log.AppendLine(await stdout).AppendLine(await stderr);
+            if (!ReferenceEquals(target, _currentPi) || source != _bdmvRoot || !IsLoaded)
             {
+                LogLine(L.T("log.changedTarget"));
+                return;
+            }
+            if (!SubtitleJob.Accept(p.ExitCode, outSup))
+            {
+                LogLine("sub2sup exit=" + p.ExitCode);
                 LogLine(L.T("log.convertFail"));
                 foreach (var line in log.ToString().Split('\n').Take(12)) LogLine("   " + line.TrimEnd());
                 return;
@@ -1020,11 +1043,14 @@ public partial class MainWindow : Window
 
             LogLine(L.T("log.convertDone", outSup));
             AddSup(outSup);
+            _converted.Add(outSup);
+            outSup = null;
         }
         catch (Exception ex)
         {
             LogLine(L.T("log.convertError", ex.Message));
         }
+        finally { if (outSup != null) SubtitleJob.Clean(outSup); }
     }
 
     private void BtnAddSub_Click(object sender, RoutedEventArgs e)
@@ -1082,7 +1108,7 @@ public partial class MainWindow : Window
         var (vw, vh) = FormatToSize(v.RawFormat);
         var vfps = RateToFps(v.RawRate);
 
-        if (t.SupWidth > 0 && vw > 0 && (t.SupWidth != vw || t.SupHeight != vh))
+        if (t.SupWidth > 0 && vw > 0 && !SubtitleJob.Fits(t.SupWidth, t.SupHeight, vw, vh))
             LogLine(L.T("log.warnSupSize", t.SupWidth, t.SupHeight, vw, vh));
 
         if (t.SupFps > 0 && vfps > 0 && Math.Abs(t.SupFps - vfps) > 0.01)
@@ -1493,7 +1519,7 @@ public partial class MainWindow : Window
                 warn++;
             }
 
-            if (t.SupWidth > 0 && (t.SupWidth != vw || t.SupHeight != vh))
+            if (t.SupWidth > 0 && !SubtitleJob.Fits(t.SupWidth, t.SupHeight, vw, vh))
             {
                 LogLine(L.T("log.errRes", t.FileName, t.SupWidth, t.SupHeight, vw, vh));
                 err++;

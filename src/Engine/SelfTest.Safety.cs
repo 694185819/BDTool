@@ -18,6 +18,77 @@ public static partial class SelfTest
             new SynthPiSpec { Clip = "00002", OutTime = 90000 }
         }, marks: null));
 
+        c.Item("V117-1 SDR、UHD SDR 和 HDR 使用各自亮度", () =>
+        {
+            var v = new StreamEntry { RawFormat = 6, DynamicRangeType = 0 };
+            Must(SubtitleJob.Profile(v) == ("bluray","235"), "SDR");
+            v.RawFormat = 8;
+            Must(SubtitleJob.Profile(v) == ("uhd","235"), "UHD SDR");
+            foreach (int dr in new[] { 1, 2 })
+            {
+                v.DynamicRangeType = dr;
+                Must(SubtitleJob.Profile(v) == ("uhd","140"), "HDR");
+            }
+        });
+        c.Item("V117-2 UHD 可使用 1080p 字幕画布，其他不匹配仍提示", () =>
+        {
+            Must(SubtitleJob.Fits(1920,1080,3840,2160) && SubtitleJob.Fits(3840,2160,3840,2160)
+                && !SubtitleJob.Fits(1280,720,3840,2160) && !SubtitleJob.Fits(3840,2160,1920,1080), "画布匹配错误");
+        });
+        c.Item("V117-3 同名字幕隔离，拒绝非零退出码、缺失或损坏文件", () =>
+        {
+            var a = SubtitleJob.CreateOutput("a/test.srt");
+            var b = SubtitleJob.CreateOutput("b/test.ass");
+            try
+            {
+                File.WriteAllBytes(a, BuildSyntheticSup(new long[] { 90000 }, out _));
+                Must(a != b && SubtitleJob.Accept(0,a) && !SubtitleJob.Accept(1,a)
+                    && !SubtitleJob.Accept(0,b), "复用上次输出");
+                File.WriteAllBytes(b, File.ReadAllBytes(a)[..^13]);
+                Must(!SubtitleJob.Accept(0,b), "接受未写完的字幕");
+                File.WriteAllBytes(b, new byte[64]);
+                Must(!SubtitleJob.Accept(0,b), "接受损坏字幕");
+            }
+            finally { SubtitleJob.Clean(a); SubtitleJob.Clean(b); }
+        });
+        c.Item("V117-4 不完整的体检不判可刻盘", () =>
+        {
+            foreach (var r in new[] { new DiscCheckResult(), new DiscCheckResult { Warnings=1 },
+                         new DiscCheckResult { Oks=5, Skipped=1 }, new DiscCheckResult { Warnings=1, Skipped=2 } })
+                Must(!r.Verdict.Contains("可刻盘"), r.Verdict);
+        });
+        c.Item("V117-5 主片选择按实际片段去重，忽略无主视频的列表", () =>
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(root,"rank","STREAM")).FullName;
+            var loop = new Playlist();
+            var main = new Playlist();
+            var other = new Playlist();
+            PlayItem Video(string clip) => new PlayItem { Clip=clip, Streams={ new StreamEntry { Kind="主视频" } } };
+            File.WriteAllBytes(Path.Combine(folder,"00001.m2ts"), new byte[4]);
+            File.WriteAllBytes(Path.Combine(folder,"00002.m2ts"), new byte[7]);
+            for (int i=0; i<8; i++) loop.PlayItems.Add(Video("00001"));
+            main.PlayItems.Add(Video("00002"));
+            other.PlayItems.Add(new PlayItem { Clip="00002", Streams={ new StreamEntry { Kind="次视频" } } });
+            Must(DiscDiagnosis.FindMainPlaylist(new() { loop, other, main }, Path.Combine(root,"rank")) == main, "主片错误");
+        });
+        c.Item("V117-6 自动模式启动 ImgBurn 失败后改用 IMAPI2，手动指定时保留失败", () =>
+        {
+            if (Type.GetTypeFromProgID("IMAPI2FS.MsftFileSystemImage") == null)
+            {
+                c.Skip("V117-6", "未安装 IMAPI2FS");
+                return;
+            }
+            var bad = Path.Combine(root,"invalid-imgburn.exe");
+            File.WriteAllBytes(bad, new byte[32]);
+            var opts = new IsoRunner.Options { RootFolder = BuildUdfTree(root,"auto-iso"),
+                IsoPath = Path.Combine(root,"auto.iso"), ImgBurnPathOverride=bad, Backend="auto" };
+            var r = IsoRunner.Run(opts);
+            Must(r.Ok && r.Backend=="imapi2", r.Summary);
+            var hash = FileSha256(opts.IsoPath);
+            opts.Backend = "imgburn";
+            Must(!IsoRunner.Run(opts).Ok && FileSha256(opts.IsoPath)==hash, "手动模式意外覆盖");
+        });
+
         var previous = Path.Combine(root, "old");
         var marker = Path.Combine(Directory.CreateDirectory(Path.Combine(previous, "BDMV")).FullName, "keep");
         File.WriteAllText(marker, "existing");

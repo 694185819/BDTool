@@ -61,14 +61,11 @@ public sealed class DiscCheckResult
     /// <summary>明细行上限（超出截断并注明总数）。</summary>
     public int MaxDetailLines = 20;
 
-    /// <summary>一句话结论：有错误 → 不可刻盘；只有警告/全通过 → 可刻盘。</summary>
     public string Verdict => Errors > 0
         ? $"不可刻盘：{Errors} 项错误需先修复"
-        : Warnings > 0
-            ? $"可刻盘（{Warnings} 项警告，不影响播放）"
-            : Skipped > 0
-                ? $"可刻盘（{Oks} 项通过 / {Skipped} 项跳过）"
-                : $"可刻盘（全部 {Oks} 项检查通过）";
+        : Warnings > 0 || Skipped > 0
+            ? $"需复核：{Oks} 项通过、{Warnings} 项警告、{Skipped} 项跳过"
+            : Oks == 0 ? "未完成检查" : $"可刻盘（本次 {Oks} 项结构检查通过，未验证实播）";
 
     /// <summary>计数汇总行。</summary>
     public string CountLine =>
@@ -208,15 +205,11 @@ public static class DiscCheck
         result.DiscTitle = MakeTitle(ctx);
         result.Recount();
 
-        // 最后一条建议：刻盘结论（和前面的"先修 X"并列，放在末尾最醒目）
-        if (result.Errors > 0)
-            AddRecommendation(result, $"先修复上面 {result.Errors} 项错误再刻盘；{result.Warnings} 项警告可在刻盘后处理");
-        else if (result.Warnings > 0)
-            AddRecommendation(result, $"可刻盘：{result.Warnings} 项警告不影响播放（修正后更标准）");
-        else if (result.Skipped > 0)
-            AddRecommendation(result, $"可刻盘：{result.Oks} 项通过、{result.Skipped} 项跳过（跳过项需 --deep 或对应开关）");
-        else
-            AddRecommendation(result, "可刻盘：全部检查通过");
+        AddRecommendation(result, result.Verdict);
+        if (result.Skipped > 0)
+            AddRecommendation(result, "请核对跳过原因，按需使用 --deep 或补充对应素材。");
+        if (result.Warnings > 0)
+            AddRecommendation(result, "刻盘前请复核警告，实测选轨、跳章和菜单。");
 
         result.ElapsedSeconds = sw.Elapsed.TotalSeconds;
         SafeLog(log, $"[盘体检] 完成：{result.CountLine}（用时 {result.ElapsedSeconds:F1}s）");

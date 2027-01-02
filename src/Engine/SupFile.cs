@@ -14,6 +14,7 @@ public sealed class SupFile
     public long LastPts { get; private set; } = -1;
     public int SegmentCount { get; private set; }
     public List<string> Warnings { get; } = new();
+    internal bool EndsCleanly { get; private set; }
     public bool Valid { get; private set; }
 
     public double DurationSeconds => FirstPts < 0 ? 0 : (LastPts - FirstPts) / 90000.0;
@@ -67,6 +68,7 @@ public sealed class SupFile
             }
 
             p = data + size;
+            EndsCleanly = p == b.Length && type == 0x80 && size == 0;
         }
 
         Valid = Width > 0 && SegmentCount > 0;

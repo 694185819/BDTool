@@ -234,8 +234,8 @@ public static class Strings
         ["main.addAudio"] = ("添加音轨…", "Add Audio Track…"),
         ["main.convert"] = ("字幕→SUP…", "Subtitle→SUP…"),
         ["main.convertTip"] = (
-            "调用 sub2sup 把 ASS/SSA/SRT/VTT/VobSub 转成 PGS（UHD 配置，HDR 亮度 140）",
-            "Convert ASS/SSA/SRT/VTT/VobSub to PGS via sub2sup (UHD profile, HDR brightness 140)"),
+            "调用 sub2sup 把 ASS/SSA/SRT/VTT/VobSub 转成 PGS（按主视频选择 SDR 或 HDR 亮度）",
+            "Convert ASS/SSA/SRT/VTT/VobSub to PGS via sub2sup (SDR or HDR brightness based on the main video)"),
         ["main.replace"] = ("替换选中轨…", "Replace Selected Track…"),
         ["main.remove"] = ("移除", "Remove"),
         ["main.validate"] = ("校验", "Validate"),
@@ -526,8 +526,8 @@ public static class Strings
         ["status.iso"] = ("封装 ISO…", "Build ISO…"),
         ["iso.backend"] = ("封装后端", "ISO backend"),
         ["iso.backend.tip"] = (
-            "auto：有 ImgBurn 用 ImgBurn，没有则用系统 IMAPI2；\n自研 UDF 为最后备选（部分播放器可能不识别）",
-            "auto: ImgBurn when available, otherwise system IMAPI2.\nBuilt-in UDF writer is a last resort (some players may reject it)."),
+            "auto：找不到或无法启动 ImgBurn 时使用系统 IMAPI2；\n自研 UDF 为最后备选（部分播放器可能不识别）",
+            "Auto uses IMAPI2 if ImgBurn is missing or cannot start.\nBuilt-in UDF writer is a last resort (some players may reject it)."),
         ["iso.backend.auto"] = ("自动", "Auto"),
         ["iso.backend.imgburn"] = ("ImgBurn", "ImgBurn"),
         ["iso.backend.imapi2"] = ("IMAPI2", "IMAPI2"),
@@ -587,7 +587,7 @@ public static class Strings
         ["dlg.isoFilter"] = ("ISO 镜像 (*.iso)|*.iso", "ISO image (*.iso)|*.iso"),
 
         // ==== 日志（GUI 自己写的流程提示 / 校验结论；引擎产出的技术明细保持中文） ====
-        ["log.welcome"] = ("欢迎使用 BDTool 0.2", "Welcome to BDTool 0.2"),
+        ["log.welcome"] = ("欢迎使用 BDTool " + BDTool.Engine.UpdateChecker.CurrentVersion, "Welcome to BDTool " + BDTool.Engine.UpdateChecker.CurrentVersion),
         ["log.welcome1"] = ("  ① 打开或拖入包含 BDMV 的文件夹", "  ① Open or drag in a folder containing BDMV"),
         ["log.welcome2"] = (
             "  ② 左侧选播放列表，勾选要删除的轨道，或在下方「新增轨道」里添加字幕/音轨",
@@ -620,8 +620,10 @@ public static class Strings
             "   可在 settings.txt 里设置 Sub2SupSrc=<src 目录>",
             "   Set Sub2SupSrc=<src folder> in settings.txt"),
         ["log.sub2supCall"] = (
-            "调用 sub2sup：{0} → PGS（UHD 配置，{1} fps，HDR 亮度 140）…",
-            "Calling sub2sup: {0} → PGS (UHD profile, {1} fps, HDR brightness 140)…"),
+            "调用 sub2sup：{0} → PGS（{2}，{1} fps）…",
+            "Calling sub2sup: {0} → PGS ({2}, {1} fps)…"),
+        ["log.mainCandidate"] = ("主片候选 {0}，构建前请确认版本。", "Suggested main playlist {0}. Verify the edition before building."),
+        ["log.changedTarget"] = ("转换期间切换了片段，未添加字幕。", "Clip changed during conversion. Subtitle not added."),
         ["log.pythonFail"] = ("✗ 无法启动 python", "✗ Failed to start python"),
         ["log.convertFail"] = ("✗ 转换失败：", "✗ Conversion failed:"),
         ["log.convertDone"] = ("✔ 转换完成：{0}", "✔ Conversion complete: {0}"),
@@ -787,8 +789,8 @@ public static class Strings
 
         // ==== 命令行帮助 ====
         ["help.title"] = (
-            "BDTool 0.2 — 蓝光原盘编辑器（命令行模式）",
-            "BDTool 0.2 — Blu-ray disc editor (command line mode)"),
+            "BDTool " + BDTool.Engine.UpdateChecker.CurrentVersion + " — 蓝光原盘编辑器（命令行模式）",
+            "BDTool " + BDTool.Engine.UpdateChecker.CurrentVersion + " — Blu-ray disc editor (command line mode)"),
         ["help.usage"] = ("用法：BDTool.exe <命令> [参数...]", "Usage: BDTool.exe <command> [args...]"),
         ["help.groupCommon"] = ("【通用】", "[General]"),
         ["help.cmdHelp"] = (
@@ -882,8 +884,8 @@ public static class Strings
             "  --inject3d <作业文件> <报告>  3D 盘一键双路注入：2D 路径注入 m2ts，3D 路径用\"新 m2ts + 原 dependent 视图\"重新交织 SSIF（同一组新 PID），并更新 MPLS / CLPI",
             "  --inject3d <job file> <report>  One-step 3D dual-path injection: 2D path injects the m2ts, 3D path re-interleaves the SSIF from the new m2ts plus the original dependent view (same new PIDs), then updates MPLS / CLPI"),
         ["help.cmdIso"] = (
-            "  --iso <作业文件>  ISO 封装（自写 UDF 2.50 + 自动补 CERTIFICATE；作业文件第 5 行起可加 BACKEND=udf|imgburn）",
-            "  --iso <job file>  ISO packaging (self-written UDF 2.50 + auto-created CERTIFICATE; optional BACKEND=udf|imgburn from line 5)"),
+            "  --iso <作业文件>  ISO 封装（作业文件第 5 行起可加 BACKEND=auto|imapi2|udf|imgburn）",
+            "  --iso <job file>  ISO packaging (optional BACKEND=auto|imapi2|udf|imgburn from line 5)"),
         ["help.cmdGuiBuild"] = (
             "  --guibuild <作业文件>  界面流程的批量构建",
             "  --guibuild <job file>  Batch build equivalent to the GUI workflow"),

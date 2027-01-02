@@ -18,7 +18,7 @@ public static class IsoRunner
         public string Label = "BDAREA";   // 实测：BDROM 会被部分播放器/CD2 判为无法识别
     /// <summary>空值兜底：调用方传空串时也用 BDAREA（避免落到 BDROM）。</summary>
     public string EffectiveLabel => string.IsNullOrWhiteSpace(Label) ? "BDAREA" : Label;
-        /// <summary>后端：auto/udf（先自写，失败回退 ImgBurn）或 imgburn（只用 ImgBurn）。</summary>
+        /// <summary>后端：auto（ImgBurn 无法启动时使用 IMAPI2）、udf（失败回退 ImgBurn）、imgburn 或 imapi2。</summary>
         public string Backend = "auto";
         public Action<string>? Log;
         public Action<int, string>? Progress;
@@ -183,15 +183,16 @@ public static class IsoRunner
             var rawBackend = (o.Backend ?? "").Trim().ToLowerInvariant();
             if (rawBackend is "" or "auto")
             {
-                backend = FindImgBurn() != null ? "imgburn" : "imapi2";
+                backend = (o.ImgBurnPathOverride ?? FindImgBurn()) != null ? "imgburn" : "imapi2";
                 L(backend == "imgburn"
                     ? "后端：ImgBurn（自研 UDF 在部分播放器上兼容性不足，自动优先 ImgBurn）"
                     : "后端：IMAPI2（未找到 ImgBurn，改用系统 imapi2fs）");
             }
             L($"后端：{backend switch { "imgburn" => "ImgBurn", "imapi2" => "IMAPI2（系统 imapi2fs）", _ => "自写 UDF 2.50（失败自动回退 ImgBurn）" }}");
 
-            if (backend == "imapi2")
+            Result SystemIso()
             {
+                o.Token.ThrowIfCancellationRequested();
                 var ires = Imapi2Iso.Write(o.RootFolder, o.IsoPath, o.EffectiveLabel, L);
                 if (!ires.Ok) { r.Ok = false; r.Summary = ires.Message; return r; }
                 VerifyUdfVersion(o.IsoPath, L);
@@ -203,6 +204,7 @@ public static class IsoRunner
                 P(100, "完成");
                 return r;
             }
+            if (backend == "imapi2") return SystemIso();
             if (backend != "imgburn")
             {
                 try
@@ -265,7 +267,15 @@ public static class IsoRunner
             L($"源 {Gb(totalSrc)} → {o.IsoPath}");
             P(0, "封装中");
 
-            using (var p = Process.Start(psi) ?? throw new IOException("无法启动 ImgBurn"))
+            o.Token.ThrowIfCancellationRequested();
+            Process p;
+            try { p = Process.Start(psi) ?? throw new IOException("无法启动 ImgBurn"); }
+            catch (System.ComponentModel.Win32Exception ex) when (rawBackend is "" or "auto")
+            {
+                L("ImgBurn 无法启动，自动改用 IMAPI2：" + ex.Message);
+                return SystemIso();
+            }
+            using (p)
             {
                 while (!p.WaitForExit(500))
                 {
